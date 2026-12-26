@@ -1,0 +1,336 @@
+# Technical overview
+
+This document explains how the DLL works and why it works that way. The [README](../README.md) is enough to use it.
+
+- [The problem](#the-problem)
+- [Getting into the process](#getting-into-the-process)
+- [Replacing Windows functions](#replacing-windows-functions)
+- [Replacing Direct3D methods](#replacing-direct3d-methods)
+- [Windows on the monitor](#windows-on-the-monitor)
+- [Coordinates and the cursor](#coordinates-and-the-cursor)
+- [What the game believes](#what-the-game-believes)
+- [Threads and locks](#threads-and-locks)
+- [A real session, line by line](#a-real-session-line-by-line)
+- [Tests](#tests)
+- [Limitations](#limitations)
+
+## The problem
+
+An old game runs at 1024x768 because it switches the monitor to that mode. There are three ways to do it:
+
+| | Who changes the mode | How it is handled |
+| --- | --- | --- |
+| 1 | The game calls `ChangeDisplaySettings`. It often creates a *windowed* Direct3D device of the same size after that | The call is swallowed: it reports success and does nothing |
+| 2 | Direct3D does it, because the game asks for an exclusive fullscreen device (`Windowed = FALSE`) | The game gets a windowed device instead |
+| 3 | A launcher, or the game itself, before this DLL is loaded | Too late to prevent, so the desktop mode is restored |
+
+A wrapper that only replaces Direct3D sees nothing but the second way. That is why such wrappers do not help with some
+games: the monitor is switched by a function that has nothing to do with Direct3D.
+
+With the mode left alone, the picture is smaller than the monitor. The other half of the job is to stretch it over a
+borderless window and to keep the game from noticing: it still has to find its window, its screen and the mouse where
+they would be on a real 1024x768 screen.
+
+## Getting into the process
+
+A program that needs `d3d9.dll` looks for it in the folder of its `.exe` first and in the system folder later. The
+file name is not on the list of [known DLLs](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order),
+which are always taken from the system. A file next to the `.exe` therefore gets loaded instead of the system one, even
+when the module that asks for it is a plug-in in a subfolder.
+
+The DLL has to look like the real one, so it exports the same functions. `Direct3DCreate9` is wrapped. The other ten go
+straight to the system library, which is loaded by its full path (see `real()` in `lib.rs`).
+
+`DllMain` does as little as possible, because Windows holds the loader lock while it runs. It opens the log file, turns
+off DPI virtualisation (otherwise sizes and coordinates would be scaled when Windows display scaling is above 100%) and
+patches the import tables. Windows and Direct3D are not touched until the game creates a device.
+
+```mermaid
+sequenceDiagram
+    participant G as Game
+    participant P as This DLL
+    participant S as System d3d9.dll
+    participant W as Windows
+    G->>P: loads d3d9.dll
+    P->>G: patches the import tables of its modules
+    G->>P: ChangeDisplaySettings(1024x768)
+    P-->>G: success, nothing has happened
+    G->>P: Direct3DCreate9
+    P->>S: Direct3DCreate9
+    P->>P: replaces CreateDevice in the vtable
+    G->>P: CreateDevice(1024x768)
+    P->>W: rearranges the windows, creates the canvas
+    P->>S: CreateDevice(1024x768, windowed, canvas)
+    P-->>G: a device, "fullscreen" as requested
+    loop every frame
+        G->>P: Present
+        P->>S: Present to the canvas, stretched by Direct3D
+    end
+```
+
+## Replacing Windows functions
+
+*`iat.rs`, the replacements are in `screen.rs`*
+
+A call of a Windows function goes through the import address table (IAT) of the module that makes it: the loader fills
+the table with the addresses of the functions, and the code calls whatever is there. Writing another address into the
+table redirects the calls of this one module and of nobody else.
+
+That precision is the reason to do it this way. **Only modules from the folder of the `.exe` and its subfolders are
+patched.** The game has to live in a world with a 1024x768 screen, but Direct3D, the video driver and overlays have to
+see the real one. If `GetClientRect` lied to Direct3D too, `Present` would stretch the picture to the wrong size.
+
+Modules come and go, so the tables are patched
+
+- when the DLL is loaded, for everything that is already there;
+- after every `LoadLibrary*` of the game, because engines load renderers and plug-ins at run time;
+- in `CreateDevice`, in case something was loaded in another way.
+
+An import is recognized by its name. If the module keeps no names or imports by number, the address in the table is
+compared with that of the real function. `GetProcAddress` is replaced as well, so a game that looks functions up by
+name gets the replacements too.
+
+| Function | What the game gets |
+| --- | --- |
+| `ChangeDisplaySettings`, `…Ex` (A and W) | Success. The size is remembered as the mode of the game. `CDS_TEST` is not remembered, and `NULL` clears it |
+| `GetSystemMetrics` | The mode of the game for `SM_CXSCREEN` and `SM_CYSCREEN`, the truth for everything else |
+| `GetCursorPos` | The position on the game screen |
+| `SetCursorPos` | Moves the cursor to the matching point of the monitor |
+| `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
+| `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
+| `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window, the truth for other windows |
+| `LoadLibrary`, `…Ex` (A and W) | The module, with its imports already patched |
+| `GetProcAddress` | A replacement, if there is one |
+
+## Replacing Direct3D methods
+
+*`com.rs` and `device.rs`*
+
+A Direct3D object starts with a pointer to a table of its methods, the vtable. The methods are replaced right there, by
+their indices from `d3d9.h`:
+
+| Method | Index | Why |
+| --- | --- | --- |
+| `IDirect3D9::CreateDevice` | 16 | To turn fullscreen into a window |
+| `IDirect3DDevice9::Reset` | 16 | The same, when the resolution changes |
+| `IDirect3DDevice9::Present` | 17 | To send the frame to the canvas |
+| `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
+| `IDirect3DDevice9::Release` | 2 | To know when a device is gone |
+
+Whether two objects share a vtable is up to Direct3D, so the originals are remembered for each slot of each vtable.
+
+### Which device is meant for the whole screen
+
+1. A fullscreen device always is.
+2. A windowed one is, if its back buffer is exactly as large as the display mode that the game believes in. A zero size
+   means "as large as the window".
+
+Any other device belongs to a regular window and is created as requested. A windowed game stays windowed.
+
+Some games create a windowed device first and change the display mode later. `Present` notices that within 30 frames and
+makes the window borderless then.
+
+### What changes in the parameters
+
+| `D3DPRESENT_PARAMETERS` | Direct3D gets | The game finds after the call |
+| --- | --- | --- |
+| `Windowed` | `TRUE` | Its own value |
+| `hDeviceWindow` | The canvas | Its own value |
+| `FullScreen_RefreshRateInHz` | 0, as a window requires | Its own value |
+| `PresentationInterval` | `ONE`, unless it is one that works in a window | Its own value |
+| `BackBufferWidth`, `BackBufferHeight` | The resolution of the game | The same |
+| Everything else | Unchanged | What Direct3D has written back |
+
+The values in the last column matter because games keep the structure and hand it to the next `Reset`.
+
+If Direct3D refuses, the format of the back buffer is replaced with that of the desktop. If it refuses again, the game
+gets real fullscreen after all: an ugly mode change is better than a game that does not start.
+
+### More than one device
+
+A process can have several devices, for example a tiny one that the game or a library creates for its own needs. Exactly
+one device, the *owner*, draws into the borderless window. The rules are:
+
+- the last device created or reset for the whole screen becomes the owner;
+- other devices are left alone and cannot affect the window;
+- only the owner can turn the window back into a regular one, by a `Reset` to a windowed size;
+- after the owner is released, the next `CreateDevice` decides what becomes of the window. It is not restored right
+  away, because games often change the resolution by creating the device anew.
+
+## Windows on the monitor
+
+*`window.rs`*
+
+```text
+┌─ root ───────────────────────────────────────────┐  the top-level window of the game: covers
+│        ┌─ canvas ───────────────────────┐        │  the monitor, has no frame, black
+│        │                                │        │
+│ black  │   the picture, stretched by    │ black  │  target: the window that the game draws
+│        │   Direct3D from 1024x768       │        │  into, root itself or its child
+│        │   to 1440x1080                 │        │
+│        └────────────────────────────────┘        │  canvas: our child window of target,
+└──────────────────────────────────────────────────┘  exactly the size of the picture
+```
+
+Direct3D stretches the back buffer over the whole client area of the window that it presents to. The bars therefore
+need a window that is larger than the picture, and the picture needs a window of its own, the canvas. It is disabled
+(`WS_DISABLED`), so mouse messages pass through it to the game window behind. The game window has `WS_CLIPCHILDREN`, so
+its black background never covers the canvas.
+
+A window should only be rearranged by the thread that created it, and `CreateDevice` may be called by another one. The
+window procedure of the game is replaced (*subclassed*), and a private message makes it do the work on the right thread.
+From then on it also looks after the messages:
+
+| Message | What happens |
+| --- | --- |
+| Mouse messages | Their coordinates are converted to the game screen |
+| `WM_SIZE`, `WM_MOVE` | Carry the resolution of the game and (0, 0) |
+| `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects |
+| `WM_STYLECHANGING` | The frame does not come back |
+| `WM_ERASEBKGND` | Black |
+| `WM_ACTIVATEAPP` | The cursor is released when the player switches to another program |
+| `WM_NCDESTROY` | The window is forgotten, because Windows will use the handle again |
+
+ANSI and Unicode windows need different functions for subclassing, or their text gets garbled. The window is not made
+topmost, and a game that tries to do so is ignored: Alt+Tab should work as with any other window.
+
+## Coordinates and the cursor
+
+The picture is the largest rectangle with the aspect ratio of the game that fits the monitor, and it is centered. With
+`left` and `width` of the picture on the monitor and the horizontal resolution `size` of the game:
+
+```text
+monitor to game:   x_game = (x_monitor − left) · size / width,  rounded down, limited to 0 … size − 1
+game to monitor:   the middle of all the monitor pixels that the first formula maps to x_game
+```
+
+For example, x = 450 on a 1920x1080 monitor is (450 − 240) · 1024 / 1440 = 149 for a 1024x768 game.
+
+Converting there and back gives exactly the same point as long as the picture is not smaller than the game screen. This
+is more than neatness: games with mouse look put the cursor in the middle on every frame and measure how far it has
+moved since. An error of one pixel would make the view drift all the time.
+
+For the same reason `SetCursorPos` does nothing if the cursor is already on the requested game pixel. A game pixel
+covers more than one pixel of the monitor, and a slow movement would never get out of it otherwise.
+
+The cursor is confined to the picture while the game window is in the foreground. Windows lifts this limit whenever the
+foreground window changes, so `Present` renews it every 30 frames.
+
+## What the game believes
+
+| | On the monitor | In the eyes of the game |
+| --- | --- | --- |
+| Display mode | 1920x1080 | 1024x768 |
+| Main window | (0, 0) – (1920, 1080), no frame | (0, 0) – (1024, 768) |
+| Client area | 1920x1080, canvas (240, 0) – (1680, 1080) | 1024x768 |
+| Upper left corner of the picture | (240, 0) | (0, 0) |
+| Device | Windowed | As requested |
+
+When the game changes its mode later, it gets the same messages in the same order as on a real screen:
+
+1. `WM_DISPLAYCHANGE` with the new mode, before `ChangeDisplaySettings` returns;
+2. `WM_SIZE` with the new size, when it resizes its window; or during `Reset`, if the device is a fullscreen one, because
+   Direct3D would resize the window by itself.
+
+The real window does not change its size at that moment, so Windows would send neither of the two.
+
+A mode that a launcher has set before counts as if the game had asked for it. The game may never mention it again, but
+its next `Reset` still relies on it.
+
+## Threads and locks
+
+The state is kept in statics: a process has one game, and the functions have to look like those of Windows, with no
+place for a context. A game may call them from any thread.
+
+**No lock is held during a call that can send a message.** Such a call can run the window procedure of the game, which
+calls the replacements again and would wait for the same lock forever. That is why `window::current()` returns a copy.
+
+The release build aborts on a panic, because unwinding through the stack frames of the game is not allowed.
+
+## A real session, line by line
+
+This is `d3d9_borderless.log` of *Art of Murder: Hunt for the Puppeteer*, shortened. The numbers in brackets are seconds
+since the start.
+
+```text
+[   0.000] d3d9-borderless 0.1.0 loaded into …\player\player.exe
+[   0.001] patched player.exe: GetSystemMetrics, ChangeDisplaySettingsA
+[   0.236] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect
+[   0.244] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos
+[   0.263] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA
+```
+
+The player is a Virtools program. The renderer, the input manager and the game logic are plug-ins, and each is patched
+as soon as it is loaded.
+
+```text
+[   0.857] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
+[   0.858] the monitor is already in 1024x768, restoring the desktop mode
+[   1.211] windows: root=0x470cd0 target=0x470cd0 (same window), picture 1440x1080 at (240, 0)
+[   1.293] CreateDevice: ok, the device is windowed
+```
+
+The game asks for a *windowed* device of 1024x768, and the monitor is already in that mode although nobody in this
+process has requested it. The third way from the table above: the mode was set before the DLL got here.
+
+```text
+[   1.293] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
+[   1.363] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0x470cd0, focus 0x470cd0
+```
+
+One more reset, then a new device with multisampling. By now the monitor is back in 1920x1080, so only the remembered
+mode tells that these devices are meant for the whole screen.
+
+```text
+[   2.302] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
+[   2.304] window 0x470cd0 is 1280x720 now, as far as the game knows
+[   2.304] Reset: 1280x720, windowed, format 22, multisampling 4, window 0x470cd0, focus 0x470cd0
+[   2.305] windows: root=0x470cd0 target=0x470cd0 (same window), picture 1920x1080 at (0, 0)
+```
+
+The option "Save the aspect ratio" is on, so the game switches to 1280x720. It changes the mode, resizes its window and
+resets the device.
+
+```text
+[  11.780] click: monitor (499, 354) -> game (332, 236)
+[  11.822] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
+[  11.822] not the main device, left alone
+```
+
+"New game" is clicked. The game creates a device of 8x8 pixels with the desktop as the focus window, while the main one
+goes on drawing.
+
+```text
+[  55.753] ChangeDisplaySettingsA: original mode requested, nothing to restore
+```
+
+The game puts back a mode that has never changed, and ends.
+
+## Tests
+
+- **Unit tests** (`src/tests/`) call the functions one by one. They create real windows, and `fake_d3d.rs` plays the part
+  of Direct3D: it writes down how it is called.
+- **The integration test** (`scripts/integration_test.py`) starts a mock game (`tests/mock_game/`) that goes fullscreen in
+  every way described above, with real devices. Another program looks at the desktop from outside: display mode, colors
+  of pixels, results of clicks. The same game is also run without the DLL, to prove that the test can see a mode change.
+
+Both run on Windows, and under Wine on Linux. The README has the commands.
+
+A log of a real game is easy to turn into a test case, because the arguments of `player.exe` read like the log. This is
+the session above:
+
+```text
+launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768
+    device=windowed:1024x768:4 mode=1280x720 resize=1280x720 reset=windowed:1280x720 tiny-device
+```
+
+## Limitations
+
+- **Anything drawn past Direct3D is hidden by the canvas.** Some games play videos with GDI or DirectDraw right into their
+  window. The sound is there, but the screen shows the last frame or stays black.
+- `EnumDisplaySettings`, `GetDeviceCaps` and `IDirect3DDevice9::GetDisplayMode` still tell the truth about the monitor.
+- A function pointer that a game got before the DLL was loaded leads to the real function.
+- The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
+- `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
+- The filter that stretches the picture is chosen by the video driver.
+- Windows 10 or later: the Rust standard library does not support older versions.
