@@ -1,0 +1,85 @@
+name: Bug report
+description: A game does not start, looks wrong or does not understand the mouse
+labels: [bug]
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Its name and where it is from, because the versions differ.
+      placeholder: "Art of Murder: Hunt for the Puppeteer, Steam"
+    validations:
+      required: true
+
+  - type: input
+    id: folder
+    attributes:
+      label: Folder with d3d9.dll
+      description: The path inside the folder of the game.
+      placeholder: player
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What goes wrong
+      description: What you do, what happens and what you expected. Screenshots and videos help a lot.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: without-the-dll
+    attributes:
+      label: Is it the same without the DLL?
+      description: Rename `d3d9.dll` and start the game again to find out.
+      options:
+        - "No, it happens only with the DLL"
+        - "Yes, it is the same"
+        - I have not checked
+    validations:
+      required: true
+
+  - type: upload
+    id: log
+    attributes:
+      label: Log file
+      description: |
+        `d3d9_borderless.log` from the folder with `d3d9.dll`. Every launch overwrites it, so take it right after the problem. It contains the path to the game, which may include your Windows user name.
+
+        No such file? Then the DLL was not loaded, see [Troubleshooting](https://github.com/qwerty541/d3d9-borderless#troubleshooting). If that does not help, attach a screenshot of the folder.
+    validations:
+      required: true
+      accept: ".log,.txt,.zip,.png,.jpg"
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      description: Press Win + R and type `winver`.
+      placeholder: Windows 10, version 22H2
+    validations:
+      required: true
+
+  - type: input
+    id: graphics
+    attributes:
+      label: Graphics card
+      placeholder: GeForce GTX 750 Ti
+    validations:
+      required: true
+
+  - type: input
+    id: monitors
+    attributes:
+      label: Monitors
+      description: The resolution and the scale of each one, from the display settings of Windows.
+      placeholder: 1920x1080 at 100%
+    validations:
+      required: true
+
+  - type: input
+    id: other-programs
+    attributes:
+      label: Other programs that change the picture
+      placeholder: Steam overlay, RivaTuner Statistics Server

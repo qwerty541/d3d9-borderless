@@ -1,0 +1,47 @@
+name: Tested game
+description: You have tried a game that is not in the README yet
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Its name and where it is from, because the versions differ.
+      placeholder: "Art of Murder: Hunt for the Puppeteer, Steam"
+    validations:
+      required: true
+
+  - type: input
+    id: folder
+    attributes:
+      label: Folder with d3d9.dll
+      description: The path inside the folder of the game.
+      placeholder: player
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works, but something is wrong
+        - Does not work
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: What others should know
+      description: Settings of the game that matter, or what is wrong.
+
+  - type: upload
+    id: log
+    attributes:
+      label: Log file
+      description: |
+        `d3d9_borderless.log` from the folder with `d3d9.dll`. It contains the path to the game, which may include your Windows user name.
+    validations:
+      required: true
+      accept: ".log,.txt,.zip"

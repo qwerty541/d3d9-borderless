@@ -29,8 +29,8 @@ that use the same name, such as dgVoodoo2, DXVK or ReShade.
 | --- | --- | --- | --- |
 | Art of Murder: Hunt for the Puppeteer (Steam) | Virtools | `player` | Works on Windows 10, with "Save the aspect ratio" on and off. The cursor jumps for a moment when that option is changed, which also happens without the DLL |
 
-If you have tried another game, please [open an issue](https://github.com/qwerty541/d3d9-borderless/issues) with its
-name, the folder and the log file, whether it works or not.
+If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
+whether it works or not.
 
 ## Troubleshooting
 
@@ -47,6 +47,9 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 
 If there is sound but no picture during videos, the game probably draws them without Direct3D. This is not supported
 yet, see the [limitations](docs/technical-overview.md#limitations).
+
+If something else is wrong, please [report a bug](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml)
+with the log file.
 
 ## How it works
 
