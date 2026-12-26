@@ -25,12 +25,14 @@ use windows_sys::Win32::Foundation::WPARAM;
 use windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH;
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::Graphics::Gdi::FillRect;
+use windows_sys::Win32::Graphics::Gdi::GetDC;
 use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW;
 use windows_sys::Win32::Graphics::Gdi::GetStockObject;
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
@@ -51,6 +53,9 @@ unsafe impl Send for View {}
 unsafe impl Sync for View {}
 
 static VIEW: RwLock<Option<View>> = RwLock::new(None);
+
+/// How many more times `clean_bars` has something to do
+static BARS_TO_CLEAN: AtomicU32 = AtomicU32::new(0);
 
 /// The current state. Returns a copy so that no lock is held during Windows calls: they may
 /// synchronously re-enter our own window procedure.
@@ -120,6 +125,28 @@ impl View {
             }
         }
     }
+
+    /// Paints the bars black again. Frames that were on their way to the window while it was
+    /// rearranged land on them, and nothing else would ever remove that.
+    pub fn clean_bars(&self) {
+        let left = BARS_TO_CLEAN.load(Relaxed);
+        if left == 0 {
+            return;
+        }
+        BARS_TO_CLEAN.store(left - 1, Relaxed);
+        unsafe {
+            let dc = GetDC(self.target);
+            paint_black(self.target, dc);
+            ReleaseDC(self.target, dc);
+        }
+    }
+}
+
+/// Everything but the child windows, because of WS_CLIPCHILDREN
+unsafe fn paint_black(hwnd: HWND, dc: HDC) {
+    let mut rect = RECT::default();
+    GetClientRect(hwnd, &mut rect);
+    FillRect(dc, &rect, GetStockObject(BLACK_BRUSH));
 }
 
 /// The largest rectangle with the aspect ratio of the game that fits the monitor
@@ -337,6 +364,8 @@ unsafe fn arrange(mut view: View, fullscreen: bool) {
         SetWindowPos(view.canvas, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
     }
     InvalidateRect(view.root, null(), 1);
+    // By the second time every frame from before is through
+    BARS_TO_CLEAN.store(2, Relaxed);
     view.confine_cursor();
     if fullscreen {
         tell_size(view.root, view.game);
@@ -516,9 +545,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             }
         }
         WM_ERASEBKGND => {
-            let mut rect = RECT::default();
-            GetClientRect(hwnd, &mut rect);
-            FillRect(wp as HDC, &rect, GetStockObject(BLACK_BRUSH));
+            paint_black(hwnd, wp as HDC);
             return 1;
         }
         WM_ACTIVATEAPP if wp == 0 => {

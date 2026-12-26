@@ -12,7 +12,14 @@ use crate::window::pack;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
+use windows_sys::Win32::Graphics::Gdi::FillRect;
+use windows_sys::Win32::Graphics::Gdi::GetDC;
+use windows_sys::Win32::Graphics::Gdi::GetPixel;
+use windows_sys::Win32::Graphics::Gdi::GetStockObject;
+use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
+use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE;
 
 const X8R8G8B8: u32 = 22;
@@ -301,6 +308,34 @@ fn display_mode_can_be_requested_after_the_device() {
     }
     let view = window::current().expect("no borderless window");
     assert_eq!(device.present(), view.canvas);
+}
+
+/// A frame that was on its way to the window can land on the bars after they have been painted
+#[test]
+fn bars_are_black_even_if_a_frame_comes_late() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    // A square picture leaves bars on every monitor
+    let mut params = fullscreen(600, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let on_the_bar = unsafe {
+        let dc = GetDC(game.0);
+        let whole = RECT {
+            right: 400,
+            bottom: 400,
+            ..Default::default()
+        };
+        FillRect(dc, &whole, GetStockObject(WHITE_BRUSH));
+        assert_eq!(GetPixel(dc, 5, 5), 0xffffff);
+        // One second
+        for _ in 0..60 {
+            device.present();
+        }
+        let color = GetPixel(dc, 5, 5);
+        ReleaseDC(game.0, dc);
+        color
+    };
+    assert_eq!(on_the_bar, 0);
 }
 
 #[test]
