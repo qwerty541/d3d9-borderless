@@ -1,0 +1,196 @@
+//! Import table patching, on a module put together by hand.
+
+use crate::iat::Hook;
+use crate::iat::is_inside;
+use crate::iat::patch_module;
+use std::path::Path;
+use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
+use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
+use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
+
+#[derive(Clone, Copy)]
+enum Import {
+    Name(&'static str),
+    Ordinal(u32),
+}
+
+use Import::Name;
+use Import::Ordinal;
+
+/// A module as the loader leaves it in memory: the headers, the import table and what it refers to
+struct Image {
+    /// Not bytes, because the tables need alignment
+    memory: Vec<u32>,
+    used: usize,
+}
+
+impl Image {
+    fn new() -> Self {
+        let mut image = Self {
+            memory: vec![0; 2048],
+            used: 1024,
+        };
+        unsafe { (*(image.base() as *mut IMAGE_DOS_HEADER)).e_lfanew = 0x40 };
+        image
+    }
+
+    fn base(&mut self) -> *mut u8 {
+        self.memory.as_mut_ptr() as *mut u8
+    }
+
+    /// Puts data into the module and returns its address relative to the start of the module
+    fn put<T: Copy>(&mut self, data: &[T]) -> u32 {
+        let at = self.used;
+        self.used = (at + size_of_val(data)).next_multiple_of(4);
+        unsafe {
+            let target = self.base().add(at) as *mut T;
+            target.copy_from_nonoverlapping(data.as_ptr(), data.len());
+        }
+        at as u32
+    }
+
+    /// The name table entry of one import
+    fn name_entry(&mut self, import: Import) -> u32 {
+        match import {
+            Ordinal(number) => 0x8000_0000 | number,
+            Name(name) => {
+                // Two bytes of a hint come before the name
+                let entry = [&[0, 0], name.as_bytes(), &[0]].concat();
+                self.put(&entry)
+            }
+        }
+    }
+
+    /// Fills the import table: the DLL, what is imported from it and the addresses that the loader
+    /// has found. Returns the places of the addresses.
+    fn import(&mut self, dlls: &[(&str, &[(Import, usize)])], keep_names: bool) -> Vec<u32> {
+        let mut descriptors = Vec::new();
+        let mut addresses = Vec::new();
+        for (dll, imports) in dlls {
+            let mut names = imports
+                .iter()
+                .map(|i| self.name_entry(i.0))
+                .collect::<Vec<_>>();
+            names.push(0);
+            let mut slots = imports.iter().map(|i| i.1).collect::<Vec<_>>();
+            slots.push(0);
+            let mut descriptor = IMAGE_IMPORT_DESCRIPTOR::default();
+            if keep_names {
+                descriptor.Anonymous.OriginalFirstThunk = self.put(&names);
+            }
+            descriptor.FirstThunk = self.put(&slots);
+            descriptor.Name = self.put(&[dll.as_bytes(), &[0]].concat());
+            addresses.extend((0..imports.len() as u32).map(|i| descriptor.FirstThunk + i * 4));
+            descriptors.push(descriptor);
+        }
+        descriptors.push(IMAGE_IMPORT_DESCRIPTOR::default());
+        let table = self.put(&descriptors);
+        unsafe {
+            let nt = self.base().add(0x40) as *mut IMAGE_NT_HEADERS32;
+            let directories = &mut (*nt).OptionalHeader.DataDirectory;
+            directories[IMAGE_DIRECTORY_ENTRY_IMPORT as usize].VirtualAddress = table;
+        }
+        addresses
+    }
+
+    fn values(&self, addresses: &[u32]) -> Vec<u32> {
+        addresses
+            .iter()
+            .map(|a| self.memory[*a as usize / 4])
+            .collect()
+    }
+
+    fn patch(&mut self) -> Vec<String> {
+        unsafe { patch_module(self.base(), &hooks()) }
+    }
+}
+
+/// Replacements paired with the addresses of the real functions, as `iat::init` prepares them
+fn hooks() -> Vec<(Hook, usize)> {
+    let hook = |dll, name, replacement| Hook {
+        dll,
+        name,
+        replacement,
+    };
+    vec![
+        (hook(c"user32.dll", c"GetCursorPos", 0xA1), 0x11),
+        (hook(c"user32.dll", c"ClipCursor", 0xA2), 0x12),
+        (hook(c"kernel32.dll", c"LoadLibraryA", 0xA3), 0x13),
+    ]
+}
+
+#[test]
+fn imports_are_replaced_by_name() {
+    let mut image = Image::new();
+    let slots = image.import(
+        &[
+            // The case of the name is up to the linker
+            (
+                "USER32.dll",
+                &[(Name("GetCursorPos"), 0x11), (Name("GetDC"), 0x77)],
+            ),
+            ("KERNEL32.dll", &[(Name("LoadLibraryA"), 0x13)]),
+        ],
+        true,
+    );
+    assert_eq!(image.patch(), ["GetCursorPos", "LoadLibraryA"]);
+    assert_eq!(image.values(&slots), [0xA1, 0x77, 0xA3]);
+}
+
+/// Another module may export a function with the same name
+#[test]
+fn same_name_from_another_library_is_left_alone() {
+    let mut image = Image::new();
+    let slots = image.import(&[("game.dll", &[(Name("GetCursorPos"), 0x11)])], true);
+    assert!(image.patch().is_empty());
+    assert_eq!(image.values(&slots), [0x11]);
+}
+
+#[test]
+fn imports_without_a_name_are_replaced_by_address() {
+    let mut image = Image::new();
+    let imports = [(Ordinal(5), 0x12), (Ordinal(6), 0x78)];
+    let slots = image.import(&[("user32.dll", &imports)], true);
+    assert_eq!(image.patch(), ["ClipCursor"]);
+    assert_eq!(image.values(&slots), [0xA2, 0x78]);
+
+    // Some linkers and packers keep no table of names at all
+    let mut image = Image::new();
+    let imports = [(Name("GetCursorPos"), 0x11), (Name("GetDC"), 0x77)];
+    let slots = image.import(&[("user32.dll", &imports)], false);
+    assert_eq!(image.patch(), ["GetCursorPos"]);
+    assert_eq!(image.values(&slots), [0xA1, 0x77]);
+}
+
+/// The game modules are walked through again after every LoadLibrary
+#[test]
+fn second_pass_changes_nothing() {
+    let mut image = Image::new();
+    let slots = image.import(&[("user32.dll", &[(Name("ClipCursor"), 0x12)])], true);
+    assert_eq!(image.patch(), ["ClipCursor"]);
+    assert!(image.patch().is_empty());
+    assert_eq!(image.values(&slots), [0xA2]);
+}
+
+#[test]
+fn module_without_imports_is_fine() {
+    assert!(Image::new().patch().is_empty());
+}
+
+#[test]
+fn only_modules_from_the_game_folder_count() {
+    let game = Path::new(r"D:\Games\Some Game\player");
+    for (path, expected) in [
+        (r"D:\Games\Some Game\player\player.exe", true),
+        (
+            r"d:\games\some game\PLAYER\RenderEngines\CKDX9Rasterizer.dll",
+            true,
+        ),
+        (r"D:\Games\Some Game\player2\other.dll", false),
+        (r"D:\Games\Some Game\launcher.exe", false),
+        (r"C:\Windows\SysWOW64\d3d9.dll", false),
+    ] {
+        assert_eq!(is_inside(Path::new(path), game), expected, "{path}");
+    }
+}

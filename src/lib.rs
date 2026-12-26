@@ -24,6 +24,8 @@ mod device;
 mod iat;
 mod log;
 mod screen;
+#[cfg(test)]
+mod tests;
 mod window;
 
 use std::ffi::CStr;
@@ -95,6 +97,9 @@ macro_rules! forward {
             f($($arg),*)
         }
     )+
+
+    #[cfg(test)]
+    const FORWARDED: &[&CStr] = &[$($c_name),+];
     };
 }
 

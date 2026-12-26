@@ -1,0 +1,22 @@
+//! The unit tests.
+//!
+//! The whole tree is compiled only under `#[cfg(test)]`, via the gated `mod tests;` declaration in
+//! [`lib.rs`](../lib.rs), so the submodules need no `cfg` attribute of their own.
+//!
+//! The tests of a module go in the file of the same name; those of `lib.rs` itself are in
+//! `exports`. `helpers` and `fake_d3d` hold what the tests share.
+//!
+//! This is 32-bit Windows code, so the tests run on Windows, or under Wine on Linux. They create
+//! real windows but no Direct3D devices: `fake_d3d` stands in for Direct3D and writes down how it
+//! is called. The compiled DLL inside a running game is the subject of
+//! `scripts/integration_test.py`.
+
+mod com;
+mod device;
+mod exports;
+mod fake_d3d;
+mod helpers;
+mod iat;
+mod log;
+mod screen;
+mod window;
