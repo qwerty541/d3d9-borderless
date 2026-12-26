@@ -399,11 +399,13 @@ class Test:
                 fail(f"[{case}] the messages are {messages}", game.output())
 
     def test_switching_to_another_window(self):
+        """The game wants its window to be topmost, but must not get in the way."""
         case = "switching to another window"
         if not self.wanted(case):
             return
         desktop, size = self.desktop, (1024, 768)
-        with self.game(case, "window=1024x768 renderer device=fullscreen:1024x768") as game:
+        steps = "window=1024x768 topmost renderer device=fullscreen:1024x768 topmost"
+        with self.game(case, steps) as game:
             check_picture(case, game, desktop, size)
             everywhere = f"0 0 {desktop.width} {desktop.height}"
             desktop.ask("leave")

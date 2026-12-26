@@ -186,13 +186,14 @@ From then on it also looks after the messages:
 | Mouse messages | Their coordinates are converted to the game screen |
 | `WM_SIZE`, `WM_MOVE` | Carry the resolution of the game and (0, 0) |
 | `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects |
+| `WM_WINDOWPOSCHANGED` | The window does not stay topmost |
 | `WM_STYLECHANGING` | The frame does not come back |
 | `WM_ERASEBKGND` | Black |
 | `WM_ACTIVATEAPP` | The cursor is released when the player switches to another program |
 | `WM_NCDESTROY` | The window is forgotten, because Windows will use the handle again |
 
-ANSI and Unicode windows need different functions for subclassing, or their text gets garbled. The window is not made
-topmost, and a game that tries to do so is ignored: Alt+Tab should work as with any other window.
+ANSI and Unicode windows need different functions for subclassing, or their text gets garbled. The window is never
+topmost, even if the game wants it to be: Alt+Tab should work as with any other window.
 
 ## Coordinates and the cursor
 

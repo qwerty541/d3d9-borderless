@@ -473,7 +473,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             lp = pack(view.game.0, view.game.1);
         }
         WM_MOVE => lp = 0,
-        // Attempts to move or resize the window, or to make it topmost
+        // Attempts to move or resize the window
         WM_WINDOWPOSCHANGING => {
             let result = pass(lp);
             let pos = &mut *(lp as *mut WINDOWPOS);
@@ -489,9 +489,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
                     (0, 0)
                 };
                 (pos.cx, pos.cy) = (m.right - m.left, m.bottom - m.top);
-                if pos.hwndInsertAfter == HWND_TOPMOST {
-                    pos.hwndInsertAfter = HWND_TOP;
-                }
+            }
+            return result;
+        }
+        // Attempts to make the window topmost, which would keep it over every other program.
+        // Windows does not let the message above prevent that, so it is undone here.
+        WM_WINDOWPOSCHANGED if hwnd == view.root => {
+            let result = pass(lp);
+            if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
             }
             return result;
         }

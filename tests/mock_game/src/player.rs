@@ -4,7 +4,7 @@
 //! - `window=1024x768` creates the main window, `child` a window for the picture inside it;
 //! - `renderer` loads the renderer, and `d3d9.dll` together with it;
 //! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=1024x768` looks it up by name;
-//! - `resize=1280x720` resizes the main window;
+//! - `resize=1280x720` resizes the main window, `topmost` puts it over all others;
 //! - `device=fullscreen:1024x768` or `device=windowed:1024x768` creates the device, `:4` at the end
 //!   asks for multisampling; `reset=` takes the same values;
 //! - `tiny-device` creates one more device, as some games do for their own needs;
@@ -288,6 +288,11 @@ fn run(step: &str) -> String {
         "resize" => {
             let (w, h) = size(value);
             let _ = unsafe { SetWindowPos(main_window(), None, 0, 0, w, h, SWP_NOZORDER) };
+        }
+        "topmost" => {
+            let flags = SWP_NOMOVE | SWP_NOSIZE;
+            let topmost = Some(HWND_TOPMOST);
+            let _ = unsafe { SetWindowPos(main_window(), topmost, 0, 0, 0, 0, flags) };
         }
         "device" => return result(set_device(value, false)),
         "reset" => return result(set_device(value, true)),
