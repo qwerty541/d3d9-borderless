@@ -224,6 +224,7 @@ impl OtherWindow {
 fn main() {
     // Coordinates on a monitor with display scaling should be real too
     let _ = unsafe { SetProcessDPIAware() };
+    MODES.lock().unwrap().push(mode());
     thread::spawn(watch_modes);
     let mut other = None;
     for line in io::stdin().lock().lines() {
