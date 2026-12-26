@@ -124,10 +124,11 @@ def windows(folder, show):
         key = r"HKCU\Software\Wine\Explorer"
         wine("wine", "reg", "add", key, "/v", "Desktop", "/d", "test", "/f")
         wine("wine", "reg", "add", key + r"\Desktops", "/v", "test", "/d", VIRTUAL_DESKTOP, "/f")
-        wine("wineserver", "--wait")
+        # The desktop is created once and stays, so start over
+        wine("wineboot", "--kill")
         yield lambda command, **kwargs: popen(["wine"] + command, env=env, **kwargs)
     finally:
-        wine("wineserver", "--kill", check=False)
+        wine("wineboot", "--kill", check=False)
         if display:
             display.terminate()
             display.wait()
