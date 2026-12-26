@@ -356,6 +356,7 @@ unsafe extern "system" fn present(
     // Windows drops the cursor clip when the active window changes, so put it back
     if time_to_check {
         view.confine_cursor();
+        view.clean_bars();
     }
     // The whole frame goes to the canvas; Direct3D itself stretches it to the size of that window
     let hr = real(this, null(), null(), view.canvas, null());

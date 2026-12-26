@@ -177,6 +177,9 @@ need a window that is larger than the picture, and the picture needs a window of
 (`WS_DISABLED`), so mouse messages pass through it to the game window behind. The game window has `WS_CLIPCHILDREN`, so
 its black background never covers the canvas.
 
+Direct3D draws with a delay, so a frame from before the change can land on the window after it has been painted black.
+`Present` therefore cleans the bars twice more, half a second apart.
+
 A window should only be rearranged by the thread that created it, and `CreateDevice` may be called by another one. The
 window procedure of the game is replaced (*subclassed*), and a private message makes it do the work on the right thread.
 If that thread is too busy to answer within three seconds, the device is created the way the game wants it.

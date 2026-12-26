@@ -182,11 +182,16 @@ class Game:
         shutil.rmtree(folder, ignore_errors=True)
         player = os.path.join(folder, "player")
         os.makedirs(os.path.join(player, "plugins"))
-        copies = [("launcher.exe", folder), ("player.exe", player)]
-        copies += [("renderer.dll", os.path.join(player, "plugins"))]
-        copies += [("d3d9.dll", player)] if dll else []
-        for name, destination in copies:
-            shutil.copy(os.path.join(binaries, name), destination)
+        files = {
+            "launcher.exe": "launcher.exe",
+            "player/player.exe": "player.exe",
+            "player/plugins/renderer.dll": "renderer.dll",
+            "player/plugins/logic.dll": "renderer.dll",  # the same code, but another module
+        }
+        if dll:
+            files["player/d3d9.dll"] = "d3d9.dll"
+        for destination, name in files.items():
+            shutil.copy(os.path.join(binaries, name), os.path.join(folder, destination))
 
         self.log_path = os.path.join(player, "d3d9_borderless.log")
         command = [os.path.join(player, "player.exe")] + steps.split()
@@ -216,10 +221,11 @@ class Game:
         return "\n".join(["-- the game"] + self.lines + ["-- d3d9_borderless.log", self.log()])
 
     def wait_until_ready(self, case):
-        ready = wait_until(lambda: self.find("ready") or self.process.poll() is not None,
-                           START_TIMEOUT)
-        if not ready or not self.find("ready"):
-            fail(f"[{case}] the game did not start", self.output())
+        wait_until(lambda: self.find("ready") or self.process.poll() is not None, START_TIMEOUT)
+        if not self.find("ready"):
+            code = self.process.poll()
+            what = "hangs" if code is None else f"ended with code {code}"
+            fail(f"[{case}] the game did not start, it {what}", self.output())
         for found in self.find(r"step (.+): (.+)"):
             step, result = found.groups()
             if result not in ("ok", "0", "0x00000000"):
@@ -249,7 +255,9 @@ def expect_click(case, game, desktop, square, x, y, expected):
     message and by the position of the cursor."""
     pattern = r"click message (-?\d+),(-?\d+) (\w+) screen \S+ client (-?\d+),(-?\d+) (\w+)"
     before = len(game.find(pattern))
-    desktop.ask("click", x, y)
+    cursor = desktop.ask("click", x, y)
+    if cursor != f"{x} {y}":
+        fail(f"[{case}] the cursor is moved from {x} {y} to {cursor}", game.output())
     if not wait_until(lambda: len(game.find(pattern)) > before):
         fail(f"[{case}] the click at {x},{y} is lost", game.output())
     found = game.find(pattern)[-1].groups()
@@ -329,9 +337,9 @@ CASES = [
      "window=1024x768 child renderer mode=1024x768 device=windowed:0x0"),
     ("mode change by a function pointer", (1024, 768),
      "window=1024x768 renderer dynamic-mode=1024x768 device=windowed:1024x768"),
+    ("mode change by a plug-in", (1024, 768),
+     "window=1024x768 renderer plugin-mode=1024x768 device=windowed:1024x768"),
     ("another resolution later", (1280, 720), CHANGE_RESOLUTION),
-    ("hardware cursor", (1024, 768),
-     "window=1024x768 renderer device=fullscreen:1024x768 hardware-cursor"),
     ("tiny device next to the main one", (1024, 768),
      "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5 tiny-device"),
 ]
@@ -406,6 +414,21 @@ class Test:
             if messages[-2:] != ["message display 1280x720", "message size 1280x720"]:
                 fail(f"[{case}] the messages are {messages}", game.output())
 
+    def test_hardware_cursor(self):
+        """The game tells Direct3D on every frame where the cursor is, and Direct3D puts it there.
+        If the two do not mean the same place, the cursor runs away."""
+        case = "hardware cursor"
+        if not self.wanted(case):
+            return
+        middle = f"{self.desktop.width // 2} {self.desktop.height // 2}"
+        self.desktop.ask("move", middle)
+        steps = "window=1024x768 renderer device=fullscreen:1024x768 hardware-cursor"
+        with self.game(case, steps) as game:
+            cursor = self.desktop.ask("cursor")
+            if cursor != middle:
+                fail(f"[{case}] the cursor has run from {middle} to {cursor}", game.output())
+            check_picture(case, game, self.desktop, (1024, 768))
+
     def test_switching_to_another_window(self):
         """The game wants its window to be topmost, but must not get in the way."""
         case = "switching to another window"
@@ -462,6 +485,7 @@ def main():
             test.test_borderless()
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()
+            test.test_hardware_cursor()
             test.test_switching_to_another_window()
             test.test_regular_window()
             desktop.close()
