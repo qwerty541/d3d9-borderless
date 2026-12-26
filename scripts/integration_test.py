@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""Black-box integration test for ``d3d9.dll``.
+
+The unit tests in ``src/tests/`` call the functions of the DLL one by one. This script checks the
+*compiled DLL* inside a running program. The program is a mock game (``tests/mock_game``) that goes
+fullscreen in every way old games are known to do it, with real Direct3D devices. Another program,
+the observer, looks at the desktop from outside and uses the mouse.
+
+For each way the script checks that
+
+  * the monitor keeps its display mode,
+  * the picture is as large as it can be, in the middle of the monitor and black around,
+  * a click on what the player sees hits what the game has drawn there,
+  * the cursor cannot leave the picture, unless the player switches to another window.
+
+It uses only the Python standard library. On Windows the programs run as they are, so expect windows
+and a moving cursor for a minute or two. On Linux they run under Wine, in a temporary prefix with a
+virtual desktop, on an invisible display if Xvfb is installed.
+
+Usage:
+
+    python3 scripts/integration_test.py [--show] [WORD ...]
+
+With words, only the cases that have one of them in the name are run. ``--show`` uses the current
+display on Linux instead of an invisible one.
+
+By default the DLL and the mock game are built with ``cargo build --release`` first. To test what is
+already built, point the script at the folder:
+
+    D3D9_BORDERLESS_BIN=target/i686-pc-windows-gnu/release python3 scripts/integration_test.py
+
+Exits 0 if every case passes, non-zero otherwise.
+"""
+
+import contextlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WINDOWS = os.name == "nt"
+TARGET = "i686-pc-windows-msvc" if WINDOWS else "i686-pc-windows-gnu"
+
+VIRTUAL_DESKTOP = "1920x1080"  # the monitor under Wine
+START_TIMEOUT = 60.0           # seconds for a program to start, which is slow the first time
+TIMEOUT = 10.0                 # seconds for anything else
+
+RED, GREEN, BLUE, BLACK = "e04040", "40c040", "14285a", "000000"  # see renderer.rs
+
+
+def fail(message, output=None):
+    """Print the failure and exit non-zero, with whatever helps to understand it before the
+    message, so that the `FAIL:` line stays last."""
+    if output:
+        print(f"---- output for {message} ----\n{output.strip()}\n----------------------")
+    print("FAIL: " + message)
+    sys.exit(1)
+
+
+def wait_until(condition, timeout=TIMEOUT):
+    """Poll `condition` until it returns something true. Returns the last result."""
+    deadline = time.monotonic() + timeout
+    while True:
+        result = condition()
+        if result or time.monotonic() >= deadline:
+            return result
+        time.sleep(0.05)
+
+
+def binaries():
+    """The folder with the DLL and the programs of the mock game, built if necessary."""
+    folder = os.environ.get("D3D9_BORDERLESS_BIN")
+    if not folder:
+        print("building with `cargo build --release` ...")
+        command = ["cargo", "build", "--release", "--workspace", "--target", TARGET]
+        subprocess.run(command, cwd=ROOT, check=True)
+        folder = os.path.join(ROOT, "target", TARGET, "release")
+    for name in ("d3d9.dll", "launcher.exe", "player.exe", "renderer.dll", "observer.exe"):
+        if not os.path.isfile(os.path.join(folder, name)):
+            fail(f"no {name} in {folder}")
+    return folder
+
+
+# --- Running Windows programs ---------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def windows(folder, show):
+    """Everything needed to run Windows programs. Yields a function that starts one."""
+    if WINDOWS:
+        yield lambda command, **kwargs: popen(command, **kwargs)
+        return
+
+    if not shutil.which("wine"):
+        fail("Wine is needed to run the DLL on this system")
+    env = dict(os.environ)
+    env.update(
+        WINEPREFIX=os.path.join(folder, "wine"),
+        WINEDEBUG="-all",
+        # Do without .NET, a browser engine and entries in the desktop menu
+        WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d",
+    )
+    display = None
+    if shutil.which("Xvfb") and not show:
+        command = ["Xvfb", "-displayfd", "1", "-screen", "0", VIRTUAL_DESKTOP + "x24"]
+        display = popen(command, stderr=subprocess.DEVNULL)
+        env["DISPLAY"] = ":" + display.stdout.readline().strip()
+    elif not env.get("DISPLAY"):
+        fail("there is no display, and no Xvfb to make one")
+
+    def wine(*command, check=True):
+        return subprocess.run(command, env=env, check=check, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    try:
+        print("preparing Wine ...")
+        wine("wineboot", "--init")
+        # In a virtual desktop Wine changes the display mode for its programs only
+        key = r"HKCU\Software\Wine\Explorer"
+        wine("wine", "reg", "add", key, "/v", "Desktop", "/d", "test", "/f")
+        wine("wine", "reg", "add", key + r"\Desktops", "/v", "test", "/d", VIRTUAL_DESKTOP, "/f")
+        wine("wineserver", "--wait")
+        yield lambda command, **kwargs: popen(["wine"] + command, env=env, **kwargs)
+    finally:
+        wine("wineserver", "--kill", check=False)
+        if display:
+            display.terminate()
+            display.wait()
+
+
+def popen(command, stderr=None, **kwargs):
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                            text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs)
+
+
+class Desktop:
+    """What the player sees and does, by way of the observer (see observer.rs)."""
+
+    def __init__(self, start, folder):
+        self.observer = start([os.path.join(folder, "observer.exe")], stderr=subprocess.DEVNULL)
+        self.mode = self.ask("mode")
+        self.width, self.height = (int(n) for n in self.mode.split("x"))
+
+    def ask(self, *command):
+        command = " ".join(str(word) for word in command)
+        self.observer.stdin.write(command + "\n")
+        answer = self.observer.stdout.readline().strip()
+        if not answer or answer.startswith("error"):
+            fail(f"the observer cannot do `{command}`: {answer}")
+        return answer
+
+    def picture(self, width, height):
+        """Where a picture of this size should be: (left, top, right, bottom)."""
+        if self.width * height > self.height * width:
+            w, h = self.height * width // height, self.height
+        else:
+            w, h = self.width, self.width * height // width
+        left, top = (self.width - w) // 2, (self.height - h) // 2
+        return left, top, left + w, top + h
+
+    def close(self):
+        self.observer.stdin.close()
+        self.observer.wait(TIMEOUT)
+
+
+class Game:
+    """One launch of the mock game, in a new folder. `steps` are the arguments of the player (see
+    player.rs). With `launcher`, the game is started by a program that sets this mode first."""
+
+    def __init__(self, start, binaries, folder, steps, launcher=None, dll=True):
+        shutil.rmtree(folder, ignore_errors=True)
+        player = os.path.join(folder, "player")
+        os.makedirs(os.path.join(player, "plugins"))
+        copies = [("launcher.exe", folder), ("player.exe", player)]
+        copies += [("renderer.dll", os.path.join(player, "plugins"))]
+        copies += [("d3d9.dll", player)] if dll else []
+        for name, destination in copies:
+            shutil.copy(os.path.join(binaries, name), destination)
+
+        self.log_path = os.path.join(player, "d3d9_borderless.log")
+        command = [os.path.join(player, "player.exe")] + steps.split()
+        if launcher:
+            command = [os.path.join(folder, "launcher.exe"), launcher] + command
+            if not WINDOWS:
+                command[2] = "Z:" + command[2].replace("/", "\\")
+        self.process = start(command, cwd=folder, stderr=subprocess.DEVNULL)
+        self.lines = []
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.process.stdout:
+            self.lines.append(line.rstrip())
+
+    def find(self, pattern):
+        """All matches of `pattern` at the start of a line, in order."""
+        return [found for found in (re.match(pattern, line) for line in self.lines[:]) if found]
+
+    def log(self):
+        if not os.path.exists(self.log_path):
+            return ""
+        with open(self.log_path, encoding="utf-8", errors="replace") as file:
+            return file.read()
+
+    def output(self):
+        return "\n".join(["-- the game"] + self.lines + ["-- d3d9_borderless.log", self.log()])
+
+    def wait_until_ready(self, case):
+        ready = wait_until(lambda: self.find("ready") or self.process.poll() is not None,
+                           START_TIMEOUT)
+        if not ready or not self.find("ready"):
+            fail(f"[{case}] the game did not start", self.output())
+        for found in self.find(r"step (.+): (.+)"):
+            step, result = found.groups()
+            if result not in ("ok", "0", "0x00000000"):
+                fail(f"[{case}] step `{step}` ended with {result}", self.output())
+
+    def close(self, case, desktop):
+        desktop.ask("close")
+        try:
+            self.process.wait(TIMEOUT)
+        except subprocess.TimeoutExpired:
+            fail(f"[{case}] the game did not close", self.output())
+        if not wait_until(lambda: self.find(r"drew \d+ frames, the last result is 0x00000000")):
+            fail(f"[{case}] the game could not draw to the end", self.output())
+
+
+# --- Checks ---------------------------------------------------------------------------------------
+
+
+def expect_pixel(case, game, desktop, what, x, y, color):
+    if not wait_until(lambda: desktop.ask("pixel", x, y) == color):
+        seen = desktop.ask("pixel", x, y)
+        fail(f"[{case}] {what} at {x},{y} is {seen}, not {color}", game.output())
+
+
+def expect_click(case, game, desktop, square, x, y, expected):
+    """Click at a point of the monitor and compare it with where the game believes it to be: by the
+    message and by the position of the cursor."""
+    pattern = r"click message (-?\d+),(-?\d+) (\w+) screen \S+ client (-?\d+),(-?\d+) (\w+)"
+    before = len(game.find(pattern))
+    desktop.ask("click", x, y)
+    if not wait_until(lambda: len(game.find(pattern)) > before):
+        fail(f"[{case}] the click at {x},{y} is lost", game.output())
+    found = game.find(pattern)[-1].groups()
+    for got_x, got_y, hit in (found[:3], found[3:]):
+        near = abs(int(got_x) - expected[0]) <= 1 and abs(int(got_y) - expected[1]) <= 1
+        if hit != square or not near:
+            fail(f"[{case}] the click on the {square} square came to {got_x},{got_y} ({hit}), "
+                 f"not to {expected[0]},{expected[1]}", game.output())
+
+
+def check_picture(case, game, desktop, size):
+    """The picture and the mouse, while the game is running."""
+    left, top, right, bottom = desktop.picture(*size)
+    width, height = size
+
+    squares = [("red", 150, 150, RED), ("green", width - 150, height - 150, GREEN)]
+    on_monitor = {
+        square: (left + x * (right - left) // width, top + y * (bottom - top) // height)
+        for square, x, y, _ in squares
+    }
+    for square, _, _, color in squares:
+        expect_pixel(case, game, desktop, f"the {square} square", *on_monitor[square], color)
+    for x in (left + 2, right - 3):
+        for y in (top + 2, bottom - 3):
+            expect_pixel(case, game, desktop, "a corner of the picture", x, y, BLUE)
+    if left > 0:
+        for x in (0, left - 2, right + 2, desktop.width - 1):
+            expect_pixel(case, game, desktop, "the bar", x, desktop.height // 2, BLACK)
+
+    expected = f"0 0 {desktop.width} {desktop.height} normal"
+    window = desktop.ask("game")
+    if window != expected:
+        fail(f"[{case}] the window is {window}, not {expected}", game.output())
+    expected = f"{left} {top} {right} {bottom}"
+    if not wait_until(lambda: desktop.ask("clip") == expected):
+        clip = desktop.ask("clip")
+        fail(f"[{case}] the cursor can move in {clip}, not in {expected}", game.output())
+
+    for square, x, y, _ in squares:
+        expect_click(case, game, desktop, square, *on_monitor[square], (x, y))
+
+
+def check_modes(case, game, desktop, expected):
+    modes = desktop.ask("modes").split()
+    if modes != expected:
+        fail(f"[{case}] the monitor went through {' -> '.join(modes)}, "
+             f"not {' -> '.join(expected)}", game.output())
+
+
+def mode_was_changed_too_early(desktop, mode):
+    """Nobody could stop the change, but the DLL takes it back."""
+    return [desktop.mode, mode, desktop.mode]
+
+
+CHANGE_RESOLUTION = ("window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5"
+                     " mode=1280x720 resize=1280x720 reset=windowed:1280x720")
+
+# What the game does (see player.rs), and how large its picture is in the end
+CASES = [
+    ("fullscreen device", (1024, 768),
+     "window=1024x768 renderer mode=1024x768 device=fullscreen:1024x768"),
+    ("fullscreen device alone", (1024, 768),
+     "window=1024x768 renderer device=fullscreen:1024x768"),
+    ("fullscreen device in 16:9", (1280, 720),
+     "window=1280x720 renderer mode=1280x720 device=fullscreen:1280x720"),
+    ("fullscreen device with multisampling and a reset", (1024, 768),
+     "window=1024x768 renderer device=fullscreen:1024x768:4 frames=5 reset=fullscreen:1024x768"),
+    ("fullscreen device in a child window", (1024, 768),
+     "window=1024x768 child renderer mode=1024x768 device=fullscreen:1024x768"),
+    ("windowed device after a mode change", (1024, 768),
+     "window=1024x768 renderer mode=1024x768 device=windowed:1024x768"),
+    ("windowed device before a mode change", (1024, 768),
+     "window=1024x768 renderer device=windowed:1024x768 frames=5 mode=1024x768 frames=35"),
+    ("windowed device without a size", (1024, 768),
+     "window=1024x768 child renderer mode=1024x768 device=windowed:0x0"),
+    ("mode change by a function pointer", (1024, 768),
+     "window=1024x768 renderer dynamic-mode=1024x768 device=windowed:1024x768"),
+    ("another resolution later", (1280, 720), CHANGE_RESOLUTION),
+    ("hardware cursor", (1024, 768),
+     "window=1024x768 renderer device=fullscreen:1024x768 hardware-cursor"),
+    ("tiny device next to the main one", (1024, 768),
+     "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5 tiny-device"),
+]
+
+# What the logs of Art of Murder: Hunt for the Puppeteer show, see docs/technical-overview.md
+ART_OF_MURDER = ("window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768"
+                 " device=windowed:1024x768:4 ")
+ART_OF_MURDER_IN_16_9 = (ART_OF_MURDER + "mode=1280x720 resize=1280x720 reset=windowed:1280x720"
+                         " frames=5 mode=1280x720 tiny-device")
+
+# The same after a launcher that has already changed the mode
+CASES_WITH_LAUNCHER = [
+    ("mode set by a launcher", (1024, 768),
+     "window=1024x768 renderer device=windowed:1024x768"),
+    ("Art of Murder 2 in 4:3", (1024, 768), ART_OF_MURDER + "tiny-device"),
+    ("Art of Murder 2 in 16:9", (1280, 720), ART_OF_MURDER_IN_16_9),
+]
+
+
+class Test:
+    def __init__(self, start, binaries, folder, desktop, words):
+        self.start, self.binaries, self.desktop = start, binaries, desktop
+        self.folder = os.path.join(folder, "game")
+        self.words = words
+        self.passed = 0
+
+    def wanted(self, case):
+        return not self.words or any(word.lower() in case.lower() for word in self.words)
+
+    @contextlib.contextmanager
+    def game(self, case, steps, modes=None, **kwargs):
+        """Start the game, let the caller look at it, close it and check what has become of the
+        display mode meanwhile."""
+        self.desktop.ask("modes")
+        game = Game(self.start, self.binaries, self.folder, steps, **kwargs)
+        game.wait_until_ready(case)
+        yield game
+        game.close(case, self.desktop)
+        check_modes(case, game, self.desktop, modes or [self.desktop.mode])
+        print("OK   " + case)
+        self.passed += 1
+
+    def test_borderless(self):
+        for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES):
+            with self.game(case, steps) as game:
+                check_picture(case, game, self.desktop, size)
+        early = mode_was_changed_too_early(self.desktop, "1024x768")
+        for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_LAUNCHER):
+            with self.game(case, steps, modes=early, launcher="1024x768") as game:
+                check_picture(case, game, self.desktop, size)
+
+    def test_mode_changed_before_the_dll_is_loaded(self):
+        case = "mode set before the DLL is loaded"
+        steps = "window=1024x768 mode=1024x768 renderer device=windowed:1024x768"
+        early = mode_was_changed_too_early(self.desktop, "1024x768")
+        if self.wanted(case):
+            with self.game(case, steps, modes=early) as game:
+                check_picture(case, game, self.desktop, (1024, 768))
+
+    def test_what_the_game_believes(self):
+        """The game asks Windows about its screen and its window, and gets the answers that it would
+        get on a real 1280x720 screen. The messages come in the same order as there, too."""
+        case = "screen in the eyes of the game"
+        if not self.wanted(case):
+            return
+        with self.game(case, CHANGE_RESOLUTION + " exports") as game:
+            seen = game.find(r"screen .*")[0].group()
+            expected = "screen 1280x720 client 1280x720 window 0,0,1280,720"
+            if seen != expected:
+                fail(f"[{case}] it is `{seen}`, not `{expected}`", game.output())
+            messages = [found.group() for found in game.find(r"message .*")]
+            if messages[-2:] != ["message display 1280x720", "message size 1280x720"]:
+                fail(f"[{case}] the messages are {messages}", game.output())
+
+    def test_switching_to_another_window(self):
+        case = "switching to another window"
+        if not self.wanted(case):
+            return
+        desktop, size = self.desktop, (1024, 768)
+        with self.game(case, "window=1024x768 renderer device=fullscreen:1024x768") as game:
+            check_picture(case, game, desktop, size)
+            everywhere = f"0 0 {desktop.width} {desktop.height}"
+            desktop.ask("leave")
+            if not wait_until(lambda: desktop.ask("clip") == everywhere):
+                fail(f"[{case}] the cursor cannot leave the game", game.output())
+            desktop.ask("return")
+            check_picture(case, game, desktop, size)
+
+    def test_regular_window(self):
+        """A game that wants a window gets a window, as if the DLL were not there."""
+        case = "regular window"
+        if not self.wanted(case):
+            return
+        with self.game(case, "window=800x600 renderer device=windowed:800x600") as game:
+            window = self.desktop.ask("game")
+            if window != "0 0 800 600 normal":
+                fail(f"[{case}] it is {window} now", game.output())
+            if "windows:" in game.log():
+                fail(f"[{case}] the DLL has touched it", game.output())
+
+    def test_without_the_dll(self):
+        """The same game without the DLL changes the display mode. If it did not, the other cases
+        would prove nothing."""
+        case = "the game without the DLL"
+        steps = "window=1024x768 renderer mode=1024x768 device=windowed:1024x768"
+        changed = [self.desktop.mode, "1024x768", self.desktop.mode]
+        if self.wanted(case):
+            with self.game(case, steps, modes=changed, dll=False):
+                pass
+
+
+def main():
+    # Show the progress even if the output goes to a pipe, as in CI
+    sys.stdout.reconfigure(line_buffering=True)
+    words = [word for word in sys.argv[1:] if word != "--show"]
+    folder = binaries()
+    print("testing " + os.path.join(folder, "d3d9.dll"))
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+        with windows(temporary, show="--show" in sys.argv) as start:
+            desktop = Desktop(start, folder)
+            print("the monitor is " + desktop.mode)
+            if desktop.width <= 1280 or desktop.height <= 768:
+                fail("the monitor has to be larger than the screen of the game")
+            test = Test(start, folder, temporary, desktop, words)
+            test.test_without_the_dll()
+            test.test_borderless()
+            test.test_mode_changed_before_the_dll_is_loaded()
+            test.test_what_the_game_believes()
+            test.test_switching_to_another_window()
+            test.test_regular_window()
+            desktop.close()
+    if not test.passed:
+        fail("no case has any of these words in its name: " + " ".join(words))
+    print(f"integration test passed: {test.passed} cases")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,352 @@
+//! The mock game itself. It does what the arguments say, one by one, then draws frames until its
+//! window is closed.
+//!
+//! - `window=1024x768` creates the main window, `child` a window for the picture inside it;
+//! - `renderer` loads the renderer, and `d3d9.dll` together with it;
+//! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=1024x768` looks it up by name;
+//! - `resize=1280x720` resizes the main window;
+//! - `device=fullscreen:1024x768` or `device=windowed:1024x768` creates the device, `:4` at the end
+//!   asks for multisampling; `reset=` takes the same values;
+//! - `tiny-device` creates one more device, as some games do for their own needs;
+//! - `exports` looks for every function that `d3d9.dll` should have;
+//! - `hardware-cursor` lets Direct3D draw the cursor;
+//! - `frames=30` draws some frames before the next step.
+//!
+//! What happens is written to the standard output, a line for each event.
+
+use std::env;
+use std::mem::transmute;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
+use std::thread::sleep;
+use std::time::Duration;
+use std::time::Instant;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::LPARAM;
+use windows::Win32::Foundation::LRESULT;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
+use windows::Win32::Graphics::Gdi::CDS_TYPE;
+use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
+use windows::Win32::Graphics::Gdi::DEVMODEA;
+use windows::Win32::Graphics::Gdi::DISP_CHANGE;
+use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
+use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
+use windows::Win32::System::LibraryLoader::GetModuleHandleA;
+use windows::Win32::System::LibraryLoader::GetProcAddress;
+use windows::Win32::System::LibraryLoader::LoadLibraryA;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::HRESULT;
+use windows::core::PCSTR;
+use windows::core::s;
+
+/// A test that hangs should not leave the game behind
+const TIME_LIMIT: Duration = Duration::from_secs(60);
+
+/// The functions of `renderer.dll`, looked up by name
+macro_rules! renderer {
+    ($(fn $name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
+        struct Renderer {
+            $($name: extern "system" fn($($arg),*) $(-> $ret)?),+
+        }
+
+        impl Renderer {
+            #[allow(clippy::missing_transmute_annotations)]
+            unsafe fn find(module: HMODULE) -> Self {
+                Self {$(
+                    $name: unsafe {
+                        let name = concat!(stringify!($name), "\0");
+                        transmute(GetProcAddress(module, PCSTR(name.as_ptr())).expect(name))
+                    }
+                ),+}
+            }
+        }
+    };
+}
+
+renderer! {
+    fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
+    fn create_tiny_device(HWND) -> HRESULT;
+    fn draw(i32, i32) -> HRESULT;
+    fn read_mouse(HWND, &mut POINT, &mut POINT);
+    fn enable_hardware_cursor() -> HRESULT;
+    fn move_hardware_cursor(i32, i32);
+}
+
+// The window procedure has no other way to get to these. Everything runs on one thread.
+static RENDERER: OnceLock<Renderer> = OnceLock::new();
+static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The window that the picture goes to
+static TARGET_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The size of the picture
+static WIDTH: AtomicI32 = AtomicI32::new(0);
+static HEIGHT: AtomicI32 = AtomicI32::new(0);
+static HARDWARE_CURSOR: AtomicBool = AtomicBool::new(false);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+fn renderer() -> &'static Renderer {
+    RENDERER.get().expect("the renderer comes first")
+}
+
+fn main_window() -> HWND {
+    HWND(MAIN_WINDOW.load(Relaxed) as _)
+}
+
+fn target_window() -> HWND {
+    HWND(TARGET_WINDOW.load(Relaxed) as _)
+}
+
+fn picture_size() -> (i32, i32) {
+    (WIDTH.load(Relaxed), HEIGHT.load(Relaxed))
+}
+
+fn set_picture_size((w, h): (i32, i32)) {
+    WIDTH.store(w, Relaxed);
+    HEIGHT.store(h, Relaxed);
+}
+
+fn mouse() -> (POINT, POINT) {
+    let (mut screen, mut client) = Default::default();
+    (renderer().read_mouse)(target_window(), &mut screen, &mut client);
+    (screen, client)
+}
+
+/// Which square is at this point of the picture
+fn square_at(x: i32, y: i32) -> &'static str {
+    let (w, h) = picture_size();
+    let inside = |left, top| (left..left + 100).contains(&x) && (top..top + 100).contains(&y);
+    if inside(100, 100) {
+        "red"
+    } else if inside(w - 200, h - 200) {
+        "green"
+    } else {
+        "nothing"
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    match msg {
+        WM_LBUTTONDOWN => {
+            // A game may take the point from the message or ask for the position of the cursor
+            let (screen, client) = mouse();
+            let (by_message, by_cursor) = (square_at(x, y), square_at(client.x, client.y));
+            println!(
+                "click message {x},{y} {by_message} screen {},{} client {},{} {by_cursor}",
+                screen.x, screen.y, client.x, client.y
+            );
+        }
+        WM_SIZE if hwnd == main_window() => println!("message size {x}x{y}"),
+        WM_DISPLAYCHANGE if hwnd == main_window() => println!("message display {x}x{y}"),
+        WM_CLOSE => {
+            CLOSED.store(true, Relaxed);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcA(hwnd, msg, wp, lp) }
+}
+
+fn create_window(parent: Option<HWND>, style: WINDOW_STYLE, (w, h): (i32, i32)) -> HWND {
+    let class = s!("MockGame");
+    unsafe {
+        RegisterClassA(&WNDCLASSA {
+            lpfnWndProc: Some(window_proc),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        });
+        let (ex_style, title) = (WINDOW_EX_STYLE(0), s!("Mock game"));
+        let style = style | WS_VISIBLE;
+        CreateWindowExA(
+            ex_style, class, title, style, 0, 0, w, h, parent, None, None, None,
+        )
+        .expect("cannot create a window")
+    }
+}
+
+fn load_renderer() {
+    let mut path = env::current_exe().unwrap();
+    path.set_file_name(r"plugins\renderer.dll");
+    let path = format!("{}\0", path.display());
+    unsafe {
+        let module = LoadLibraryA(PCSTR(path.as_ptr())).expect("cannot load the renderer");
+        let _ = RENDERER.set(Renderer::find(module));
+    }
+}
+
+fn size(value: &str) -> (i32, i32) {
+    let (w, h) = value.split_once('x').expect("not a size");
+    (
+        w.parse().expect("not a width"),
+        h.parse().expect("not a height"),
+    )
+}
+
+fn devmode(value: &str) -> DEVMODEA {
+    let (w, h) = size(value);
+    DEVMODEA {
+        dmSize: size_of::<DEVMODEA>() as u16,
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+        dmPelsWidth: w as u32,
+        dmPelsHeight: h as u32,
+        ..Default::default()
+    }
+}
+
+fn change_mode_by_name(mode: &DEVMODEA) -> DISP_CHANGE {
+    type Function = unsafe extern "system" fn(*const DEVMODEA, CDS_TYPE) -> DISP_CHANGE;
+    unsafe {
+        let user32 = GetModuleHandleA(s!("user32.dll")).unwrap();
+        let function = GetProcAddress(user32, s!("ChangeDisplaySettingsA")).unwrap();
+        transmute::<unsafe extern "system" fn() -> isize, Function>(function)(mode, CDS_FULLSCREEN)
+    }
+}
+
+/// `fullscreen:1024x768` or `windowed:1024x768:4`
+fn set_device(value: &str, reset: bool) -> HRESULT {
+    let mut parts = value.split(':');
+    let windowed = parts.next() == Some("windowed");
+    let (w, h) = size(parts.next().expect("a device needs a size"));
+    let samples = parts.next().map_or(0, |n| n.parse().expect("not a number"));
+    if (w, h) != (0, 0) {
+        set_picture_size((w, h));
+    }
+    let (focus, window) = (main_window(), target_window());
+    (renderer().set_device)(focus, window, w as u32, h as u32, windowed, samples, reset)
+}
+
+fn draw_frame() -> HRESULT {
+    let mut message = MSG::default();
+    unsafe {
+        while PeekMessageA(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageA(&message);
+        }
+    }
+    if HARDWARE_CURSOR.load(Relaxed) {
+        let (_, p) = mouse();
+        (renderer().move_hardware_cursor)(p.x, p.y);
+    }
+    let (w, h) = picture_size();
+    let result = (renderer().draw)(w, h);
+    sleep(Duration::from_millis(10));
+    result
+}
+
+/// Everything that games may import from `d3d9.dll`
+const EXPORTS: [&str; 11] = [
+    "Direct3DCreate9",
+    "Direct3DCreate9Ex",
+    "Direct3DShaderValidatorCreate9",
+    "DebugSetMute",
+    "D3DPERF_BeginEvent",
+    "D3DPERF_EndEvent",
+    "D3DPERF_GetStatus",
+    "D3DPERF_QueryRepeatFrame",
+    "D3DPERF_SetMarker",
+    "D3DPERF_SetOptions",
+    "D3DPERF_SetRegion",
+];
+
+fn has_export(name: &str) -> bool {
+    let name = format!("{name}\0");
+    unsafe {
+        let d3d9 = GetModuleHandleA(s!("d3d9.dll")).expect("d3d9.dll is not loaded");
+        GetProcAddress(d3d9, PCSTR(name.as_ptr())).is_some()
+    }
+}
+
+/// Returns what the step has led to
+fn run(step: &str) -> String {
+    let (name, value) = step.split_once('=').unwrap_or((step, ""));
+    let result = |result: HRESULT| format!("{:#010x}", result.0);
+    match name {
+        "window" => {
+            set_picture_size(size(value));
+            let window = create_window(None, WS_POPUP | WS_CAPTION, size(value));
+            MAIN_WINDOW.store(window.0 as usize, Relaxed);
+            TARGET_WINDOW.store(window.0 as usize, Relaxed);
+        }
+        "child" => {
+            let window = create_window(Some(main_window()), WS_CHILD, picture_size());
+            TARGET_WINDOW.store(window.0 as usize, Relaxed);
+        }
+        "renderer" => load_renderer(),
+        "mode" => {
+            let mode = devmode(value);
+            let result = unsafe { ChangeDisplaySettingsA(Some(&mode), CDS_FULLSCREEN) };
+            return result.0.to_string();
+        }
+        "dynamic-mode" => return change_mode_by_name(&devmode(value)).0.to_string(),
+        "resize" => {
+            let (w, h) = size(value);
+            let _ = unsafe { SetWindowPos(main_window(), None, 0, 0, w, h, SWP_NOZORDER) };
+        }
+        "device" => return result(set_device(value, false)),
+        "reset" => return result(set_device(value, true)),
+        "tiny-device" => {
+            // Nobody knows why, but the real game that does this passes the desktop as the window
+            return result((renderer().create_tiny_device)(unsafe {
+                GetDesktopWindow()
+            }));
+        }
+        "exports" => {
+            if let Some(missing) = EXPORTS.into_iter().find(|name| !has_export(name)) {
+                return format!("no {missing}");
+            }
+        }
+        "hardware-cursor" => {
+            HARDWARE_CURSOR.store(true, Relaxed);
+            return result((renderer().enable_hardware_cursor)());
+        }
+        "frames" => {
+            let count = value.parse().expect("not a number");
+            return result((0..count).fold(HRESULT(0), |_, _| draw_frame()));
+        }
+        _ => panic!("unknown step: {step}"),
+    }
+    "ok".to_string()
+}
+
+/// How large the screen and the window are in the eyes of the game
+fn describe_screen() -> String {
+    let (mut client, mut window) = (RECT::default(), RECT::default());
+    let (w, h) = unsafe {
+        let _ = GetClientRect(target_window(), &mut client);
+        let _ = GetWindowRect(main_window(), &mut window);
+        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+    };
+    let (left, top, right, bottom) = (window.left, window.top, window.right, window.bottom);
+    format!(
+        "screen {w}x{h} client {}x{} window {left},{top},{right},{bottom}",
+        client.right, client.bottom
+    )
+}
+
+fn main() {
+    let start = Instant::now();
+    for step in env::args().skip(1) {
+        println!("step {step}: {}", run(&step));
+    }
+    println!("step last: {:#010x}", draw_frame().0);
+    println!("{}", describe_screen());
+    println!("ready");
+
+    let (mut frames, mut result) = (0, HRESULT(0));
+    while !CLOSED.load(Relaxed) && start.elapsed() < TIME_LIMIT {
+        result = draw_frame();
+        frames += 1;
+    }
+    println!(
+        "drew {frames} frames, the last result is {:#010x}",
+        result.0
+    );
+    unsafe { ChangeDisplaySettingsA(None, CDS_TYPE(0)) };
+}
