@@ -196,6 +196,11 @@ pub unsafe fn enter(
     ask_to_arrange(root, fullscreen);
 
     let view = current()?;
+    if view.canvas.is_null() {
+        crate::log!("window {root:p} does not respond");
+        leave();
+        return None;
+    }
     let p = view.picture;
     crate::log!(
         "windows: root={root:p} target={target:p}{}, picture {}x{} at ({}, {})",
@@ -209,12 +214,11 @@ pub unsafe fn enter(
         p.left,
         p.top
     );
-    (!view.canvas.is_null()).then_some(view.canvas)
+    Some(view.canvas)
 }
 
 /// Windows should be rearranged by the thread that created them, so ask the window procedure to do
-/// it. The timeout covers a busy thread: then there is no canvas, and the game is left in real
-/// fullscreen.
+/// it. A thread that is busy for too long leaves the view without a canvas.
 unsafe fn ask_to_arrange(root: HWND, fullscreen: bool) {
     let message = arrange_message();
     let (flags, timeout) = (SMTO_NORMAL, 3000);

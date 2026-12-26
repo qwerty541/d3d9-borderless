@@ -13,6 +13,9 @@ use crate::window;
 use crate::window::fit;
 use crate::window::pack;
 use std::ptr::null_mut;
+use std::sync::mpsc;
+use std::thread;
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -181,6 +184,29 @@ fn window_that_does_not_exist_is_refused() {
         "null"
     );
     assert!(window::current().is_none());
+}
+
+/// A window can only be rearranged by its own thread. Waiting for it forever would hang the game.
+#[test]
+fn window_that_does_not_respond_is_given_up() {
+    let _guard = exclusive();
+    let (sender, receiver) = mpsc::channel();
+    let (finish, finished) = mpsc::channel();
+    let busy = thread::spawn(move || {
+        let game = GameWindow::new();
+        sender.send(game.0 as usize).unwrap();
+        // No message gets through in the meantime
+        finished.recv().unwrap();
+    });
+    let hwnd = receiver.recv().unwrap() as HWND;
+    let (monitor, _) = primary_monitor();
+    assert_eq!(
+        unsafe { window::enter(hwnd, monitor, (1024, 768), false) },
+        None
+    );
+    assert!(window::current().is_none());
+    finish.send(()).unwrap();
+    busy.join().unwrap();
 }
 
 #[test]

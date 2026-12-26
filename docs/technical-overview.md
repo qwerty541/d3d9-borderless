@@ -179,7 +179,9 @@ its black background never covers the canvas.
 
 A window should only be rearranged by the thread that created it, and `CreateDevice` may be called by another one. The
 window procedure of the game is replaced (*subclassed*), and a private message makes it do the work on the right thread.
-From then on it also looks after the messages:
+If that thread is too busy to answer within three seconds, the device is created the way the game wants it.
+
+From then on the window procedure also looks after the messages:
 
 | Message | What happens |
 | --- | --- |
