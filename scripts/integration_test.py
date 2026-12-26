@@ -102,8 +102,9 @@ def windows(folder, show):
     env.update(
         WINEPREFIX=os.path.join(folder, "wine"),
         WINEDEBUG="-all",
-        # Do without .NET, a browser engine and entries in the desktop menu
-        WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d",
+        # Take d3d9.dll from the folder of the game first. Do without .NET, a browser engine and
+        # entries in the desktop menu.
+        WINEDLLOVERRIDES="d3d9=n,b;mscoree=;mshtml=;winemenubuilder.exe=d",
     )
     display = None
     if shutil.which("Xvfb") and not show:
