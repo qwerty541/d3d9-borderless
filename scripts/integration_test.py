@@ -125,6 +125,10 @@ def windows(folder, show):
         key = r"HKCU\Software\Wine\Explorer"
         wine("wine", "reg", "add", key, "/v", "Desktop", "/d", "test", "/f")
         wine("wine", "reg", "add", key + r"\Desktops", "/v", "test", "/d", VIRTUAL_DESKTOP, "/f")
+        # While a program confines the cursor, the X server lets nobody else move it. Wine can do
+        # without the help of the server.
+        key = r"HKCU\Software\Wine\X11 Driver"
+        wine("wine", "reg", "add", key, "/v", "GrabPointer", "/d", "N", "/f")
         # The desktop is created once and stays, so start over
         wine("wineboot", "--kill")
         yield lambda command, **kwargs: popen(["wine"] + command, env=env, **kwargs)
@@ -289,6 +293,8 @@ def check_picture(case, game, desktop, size):
 
 
 def check_modes(case, game, desktop, expected):
+    # The system takes back what a program has done to the mode shortly after the program is gone
+    wait_until(lambda: desktop.ask("mode") == expected[-1])
     modes = desktop.ask("modes").split()
     if modes != expected:
         fail(f"[{case}] the monitor went through {' -> '.join(modes)}, "

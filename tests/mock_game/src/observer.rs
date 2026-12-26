@@ -52,6 +52,12 @@ use windows::core::s;
 /// The display modes that there have been, without repetitions in a row
 static MODES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+fn remember(modes: &mut Vec<String>, mode: String) {
+    if modes.last() != Some(&mode) {
+        modes.push(mode);
+    }
+}
+
 fn mode() -> String {
     let mut mode = DEVMODEA {
         dmSize: size_of::<DEVMODEA>() as u16,
@@ -63,12 +69,7 @@ fn mode() -> String {
 
 fn watch_modes() {
     loop {
-        let now = mode();
-        let mut modes = MODES.lock().unwrap();
-        if modes.last() != Some(&now) {
-            modes.push(now);
-        }
-        drop(modes);
+        remember(&mut MODES.lock().unwrap(), mode());
         sleep(Duration::from_millis(10));
     }
 }
@@ -235,9 +236,10 @@ fn main() {
             "mode" => Ok(mode()),
             "modes" => {
                 let mut modes = MODES.lock().unwrap();
+                remember(&mut modes, mode());
                 let answer = modes.join(" ");
-                modes.clear();
-                modes.push(mode());
+                let last = modes.len() - 1;
+                modes.drain(..last);
                 Ok(answer)
             }
             "pixel" => Ok(pixel(number(1), number(2))),
