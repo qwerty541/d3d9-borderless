@@ -1,0 +1,36 @@
+[package]
+name = "d3d9-borderless"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/qwerty541/d3d9-borderless"
+description = "A d3d9.dll proxy that runs old exclusive-fullscreen Direct3D 9 games in a borderless window"
+
+[lib]
+name = "d3d9"            # the file has to be called d3d9.dll
+crate-type = ["cdylib"]
+
+[dependencies.windows-sys]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+panic = "abort"          # a panic must not unwind through the game's stack frames
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+
+[workspace]
+members = ["tests/mock_game"]

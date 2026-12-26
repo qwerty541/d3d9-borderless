@@ -1,0 +1,10 @@
+# The target games are 32-bit, so the DLL has to be 32-bit too
+[build]
+target = "i686-pc-windows-gnu"
+
+[target.i686-pc-windows-gnu]
+linker = "i686-w64-mingw32-gcc"
+# For `cargo test` on Linux
+runner = "wine"
+# Lets the linker match undecorated export names to stdcall symbols such as _Direct3DCreate9@4
+rustflags = ["-C", "link-arg=-Wl,--enable-stdcall-fixup"]

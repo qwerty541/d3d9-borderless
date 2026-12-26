@@ -1,0 +1,175 @@
+name: check
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - "*"
+  workflow_dispatch: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  actions: write
+  artifact-metadata: none
+  attestations: none
+  checks: none
+  contents: read
+  deployments: none
+  discussions: none
+  id-token: none
+  issues: none
+  models: none
+  packages: none
+  pages: none
+  pull-requests: none
+  repository-projects: none
+  security-events: none
+  statuses: none
+
+jobs:
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    strategy:
+      matrix:
+        rust: [stable, beta, nightly]
+      # A failing job must not cancel the rest of the matrix.
+      fail-fast: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rust (${{ matrix.rust }})
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          components: clippy
+          targets: i686-pc-windows-gnu
+          toolchain: ${{ matrix.rust }}
+
+      # `--workspace` adds the mock game, `--all-targets` adds the unit tests.
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    strategy:
+      matrix:
+        rust: [stable, beta, nightly]
+      # A failing job must not cancel the rest of the matrix.
+      fail-fast: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rust (${{ matrix.rust }})
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          components: rustfmt
+          toolchain: ${{ matrix.rust }}
+
+      - name: Run rustfmt
+        run: cargo fmt --all --check
+
+  build_and_test:
+    name: Build and test
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 15
+
+    strategy:
+      matrix:
+        os: [ubuntu, windows]
+        rust: [stable, beta, nightly]
+        include:
+          - os: ubuntu
+            target: i686-pc-windows-gnu
+          - os: windows
+            target: i686-pc-windows-msvc
+      # A failing job must not cancel the rest of the matrix.
+      fail-fast: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rust (${{ matrix.rust }})
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          targets: ${{ matrix.target }}
+          toolchain: ${{ matrix.rust }}
+
+      - name: Install the cross-compiler and Wine
+        if: matrix.os == 'ubuntu'
+        uses: ./.github/actions/wine
+
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target
+          key: ${{ matrix.os }}-${{ matrix.rust }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.os }}-${{ matrix.rust }}-
+
+      - name: Build
+        run: cargo build --workspace --all-targets --target ${{ matrix.target }}
+
+      # The tests create windows, so they need a display.
+      - name: Tests
+        run: ${{ matrix.os == 'ubuntu' && 'xvfb-run' || '' }} cargo test --target ${{ matrix.target }}
+
+  integration:
+    name: DLL integration test
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 15
+
+    strategy:
+      matrix:
+        os: [ubuntu, windows]
+        include:
+          - os: ubuntu
+            target: i686-pc-windows-gnu
+          - os: windows
+            target: i686-pc-windows-msvc
+      # A failing job must not cancel the rest of the matrix.
+      fail-fast: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rust (stable)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          targets: ${{ matrix.target }}
+          toolchain: stable
+
+      - name: Install the cross-compiler and Wine
+        if: matrix.os == 'ubuntu'
+        uses: ./.github/actions/wine
+
+      # The monitor has to be larger than the screen of the mock game.
+      - name: Set the resolution of the monitor
+        if: matrix.os == 'windows'
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      # Builds the release DLL and checks it inside a mock game. Python 3 is preinstalled on every
+      # runner; it is `python3` on Ubuntu and `python` on Windows.
+      - name: Run black-box integration test
+        shell: bash
+        run: |
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/integration_test.py

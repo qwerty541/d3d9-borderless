@@ -1,0 +1,345 @@
+//! The borderless window: the arithmetic of the picture and of the mouse, then the behavior of real
+//! windows and of the messages that the game gets.
+
+use crate::screen;
+use crate::tests::helpers::GameWindow;
+use crate::tests::helpers::edges;
+use crate::tests::helpers::exclusive;
+use crate::tests::helpers::primary_monitor;
+use crate::tests::helpers::rect;
+use crate::tests::helpers::view;
+use crate::tests::helpers::window_rect;
+use crate::window;
+use crate::window::fit;
+use crate::window::pack;
+use std::ptr::null_mut;
+use std::sync::mpsc;
+use std::thread;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+fn point(p: POINT) -> (i32, i32) {
+    (p.x, p.y)
+}
+
+#[test]
+fn picture_keeps_the_aspect_ratio_and_stays_in_the_middle() {
+    let full_hd = (0, 0, 1920, 1080);
+    for (monitor, game, picture) in [
+        (full_hd, (1024, 768), (240, 0, 1680, 1080)),
+        (full_hd, (1280, 720), full_hd),
+        (full_hd, (1920, 1080), full_hd),
+        (full_hd, (1280, 1024), (285, 0, 1635, 1080)),
+        // wider than the monitor: bars above and below
+        (full_hd, (2560, 1080), (0, 135, 1920, 945)),
+        // a game that asks for more than the monitor has
+        (full_hd, (3840, 2160), full_hd),
+        // a monitor to the left of the main one, and one that stands on its side
+        ((-1920, 0, 0, 1080), (1024, 768), (-1680, 0, -240, 1080)),
+        ((1920, 0, 3000, 1920), (1024, 768), (1920, 555, 3000, 1365)),
+    ] {
+        let (l, t, r, b) = monitor;
+        let got = edges(fit(rect(l, t, r, b), game));
+        assert_eq!(got, picture, "{game:?} on {monitor:?}");
+    }
+}
+
+#[test]
+fn every_game_pixel_maps_to_the_monitor_and_back() {
+    for monitor in [rect(0, 0, 1920, 1080), rect(-2560, 300, 0, 1740)] {
+        for game in [(640, 480), (1024, 768), (1280, 720), (1280, 1024)] {
+            let view = view(monitor, game);
+            for x in 0..game.0 {
+                for y in [0, 1, game.1 / 2, game.1 - 2, game.1 - 1] {
+                    let there = view.to_screen(POINT { x, y });
+                    assert_eq!(point(view.to_game(there)), (x, y), "{game:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn points_outside_the_picture_map_to_its_edges() {
+    let view = view(rect(0, 0, 1920, 1080), (1024, 768));
+    for (monitor, game) in [
+        ((0, 0), (0, 0)),
+        ((239, 540), (0, 384)),
+        ((240, 540), (0, 384)),
+        ((960, 540), (512, 384)),
+        ((1679, 1079), (1023, 767)),
+        ((1919, 1079), (1023, 767)),
+        ((-500, 5000), (0, 767)),
+    ] {
+        let (x, y) = monitor;
+        assert_eq!(point(view.to_game(POINT { x, y })), game, "{monitor:?}");
+    }
+}
+
+/// A game may put the cursor where it already is, every frame. A game pixel covers more than one
+/// pixel of the monitor, so a slow movement would never leave it if the cursor were moved.
+#[test]
+fn cursor_that_is_already_there_is_not_moved() {
+    let view = view(rect(0, 0, 1920, 1080), (640, 480));
+    let (now, p) = (POINT { x: 961, y: 541 }, POINT { x: 320, y: 240 });
+    assert_eq!(point(view.to_game(now)), (320, 240));
+    assert_eq!(point(view.cursor_target_from(now, p)), (961, 541));
+
+    let elsewhere = POINT { x: 10, y: 20 };
+    let there = view.to_screen(p);
+    assert_eq!(point(view.cursor_target_from(elsewhere, p)), point(there));
+}
+
+#[test]
+fn coordinates_are_packed_like_windows_does() {
+    assert_eq!(pack(1024, 768), (768 << 16) | 1024);
+    assert_eq!(pack(0, 0), 0);
+    let packed = pack(-3, -7);
+    assert_eq!((packed as i16, (packed >> 16) as i16), (-3, -7));
+}
+
+#[test]
+fn window_covers_the_monitor_without_a_frame() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let (_, monitor) = primary_monitor();
+    let view = game.enter((1024, 768));
+
+    assert_eq!(window_rect(game.0), edges(monitor));
+    assert_eq!(view.root, game.0);
+    assert_eq!(view.target, game.0);
+    let style = unsafe { GetWindowLongW(game.0, GWL_STYLE) } as u32;
+    assert_eq!(style & (WS_THICKFRAME | WS_SYSMENU), 0);
+    assert_ne!(style & WS_CAPTION, WS_CAPTION);
+    let ex_style = unsafe { GetWindowLongW(game.0, GWL_EXSTYLE) } as u32;
+    assert_eq!(ex_style & (WS_EX_TOPMOST | WS_EX_WINDOWEDGE), 0);
+
+    let mut client = Default::default();
+    unsafe { GetClientRect(game.0, &mut client) };
+    let (w, h) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
+    assert_eq!((client.right, client.bottom), (w, h));
+}
+
+#[test]
+fn canvas_is_as_large_as_the_picture_and_lets_the_mouse_through() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let view = game.enter((1024, 768));
+
+    assert_eq!(window_rect(view.canvas), edges(view.picture));
+    assert_eq!(unsafe { GetParent(view.canvas) }, game.0);
+    let style = unsafe { GetWindowLongW(view.canvas, GWL_STYLE) } as u32;
+    assert_ne!(style & WS_DISABLED, 0);
+    assert_ne!(style & WS_VISIBLE, 0);
+}
+
+#[test]
+fn another_resolution_reuses_the_canvas() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let first = game.enter((1024, 768));
+    let second = game.enter((1280, 720));
+
+    assert_eq!(first.canvas, second.canvas);
+    assert_eq!(window_rect(second.canvas), edges(second.picture));
+    assert_eq!(window::current().unwrap().game, (1280, 720));
+}
+
+/// Virtools, for one, can render into a child of its main window
+#[test]
+fn child_window_is_stretched_together_with_its_parent() {
+    let _guard = exclusive();
+    let main = GameWindow::new();
+    let render = GameWindow::child_of(&main);
+    let view = render.enter((1024, 768));
+
+    assert_eq!((view.root, view.target), (main.0, render.0));
+    let (_, monitor) = primary_monitor();
+    assert_eq!(window_rect(main.0), edges(monitor));
+    assert_eq!(window_rect(render.0), edges(monitor));
+    assert_eq!(unsafe { GetParent(view.canvas) }, render.0);
+    for hwnd in [main.0, render.0] {
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        assert_ne!(style & WS_CLIPCHILDREN, 0);
+        assert!(view.manages(hwnd));
+    }
+    assert!(!view.manages(view.canvas));
+}
+
+#[test]
+fn window_that_does_not_exist_is_refused() {
+    let _guard = exclusive();
+    let gone = GameWindow::new().0;
+    let (monitor, _) = primary_monitor();
+    assert_eq!(
+        unsafe { window::enter(gone, monitor, (1024, 768), false) },
+        None,
+        "destroyed"
+    );
+    assert_eq!(
+        unsafe { window::enter(null_mut(), monitor, (1024, 768), false) },
+        None,
+        "null"
+    );
+    assert!(window::current().is_none());
+}
+
+/// A window can only be rearranged by its own thread. Waiting for it forever would hang the game.
+#[test]
+fn window_that_does_not_respond_is_given_up() {
+    let _guard = exclusive();
+    let (sender, receiver) = mpsc::channel();
+    let (finish, finished) = mpsc::channel();
+    let busy = thread::spawn(move || {
+        let game = GameWindow::new();
+        sender.send(game.0 as usize).unwrap();
+        // No message gets through in the meantime
+        finished.recv().unwrap();
+    });
+    let hwnd = receiver.recv().unwrap() as HWND;
+    let (monitor, _) = primary_monitor();
+    assert_eq!(
+        unsafe { window::enter(hwnd, monitor, (1024, 768), false) },
+        None
+    );
+    assert!(window::current().is_none());
+    finish.send(()).unwrap();
+    busy.join().unwrap();
+}
+
+#[test]
+fn mouse_messages_carry_game_coordinates() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let view = game.enter((1024, 768));
+    let (x, y) = (200, 100);
+    let there = view.to_screen(POINT { x, y });
+    let client = pack(there.x - view.monitor.left, there.y - view.monitor.top);
+
+    // Client coordinates in ordinary messages, but screen coordinates in those of the wheel
+    let screen = pack(there.x, there.y);
+    for (msg, lp) in [
+        (WM_MOUSEMOVE, client),
+        (WM_LBUTTONDOWN, client),
+        (WM_RBUTTONUP, client),
+        (WM_MOUSEWHEEL, screen),
+    ] {
+        unsafe { SendMessageA(game.0, msg, 0, lp) };
+        assert_eq!(game.received(msg)[0].1, pack(x, y), "message {msg:#x}");
+    }
+}
+
+#[test]
+fn game_is_told_its_own_resolution() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter((1024, 768));
+    let told = |msg| game.received(msg)[0];
+
+    let monitor = pack(1920, 1080);
+    unsafe { SendMessageA(game.0, WM_SIZE, SIZE_RESTORED as usize, monitor) };
+    assert_eq!(told(WM_SIZE), (SIZE_RESTORED as usize, pack(1024, 768)));
+    unsafe { SendMessageA(game.0, WM_MOVE, 0, pack(5, 6)) };
+    assert_eq!(told(WM_MOVE), (0, 0));
+    // A minimised window has no size, and the game should know that it is minimised
+    unsafe { SendMessageA(game.0, WM_SIZE, SIZE_MINIMIZED as usize, 0) };
+    assert_eq!(told(WM_SIZE), (SIZE_MINIMIZED as usize, 0));
+}
+
+/// The real window is always as large as the monitor, so Windows has nothing to report when the
+/// game goes from one resolution to another. The game still waits for the usual messages.
+#[test]
+fn new_mode_and_size_are_reported_as_windows_would() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let view = game.enter((1024, 768));
+    let sizes = || game.received(WM_SIZE).len();
+    let before = sizes();
+
+    let mode = DEVMODEA {
+        dmPelsWidth: 1280,
+        dmPelsHeight: 720,
+        ..Default::default()
+    };
+    unsafe { screen::change_display_settings_a(&mode, 0) };
+    assert_eq!(game.received(WM_DISPLAYCHANGE)[0].1, pack(1280, 720));
+    let now = window::current().unwrap();
+    assert_eq!((now.game, now.canvas), ((1280, 720), view.canvas));
+    assert_eq!(window_rect(now.canvas), edges(now.picture));
+    assert_eq!(sizes(), before, "the window has not been resized yet");
+
+    let resize = || unsafe { SetWindowPos(game.0, null_mut(), 0, 0, 1280, 720, SWP_NOZORDER) };
+    resize();
+    let restored = (SIZE_RESTORED as usize, pack(1280, 720));
+    assert_eq!(game.received(WM_SIZE)[0], restored);
+    resize();
+    assert_eq!(sizes(), before + 1, "the second time the size is the same");
+}
+
+#[test]
+fn game_cannot_move_resize_or_frame_the_window() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let (_, monitor) = primary_monitor();
+    game.enter((1024, 768));
+
+    unsafe {
+        SetWindowPos(game.0, HWND_TOPMOST, 10, 20, 300, 200, 0);
+        assert_eq!(window_rect(game.0), edges(monitor));
+        MoveWindow(game.0, 0, 0, 1024, 768, 1);
+        assert_eq!(window_rect(game.0), edges(monitor));
+        let topmost = GetWindowLongW(game.0, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST;
+        assert_eq!(topmost, 0);
+
+        SetWindowLongA(game.0, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as i32);
+        let style = GetWindowLongW(game.0, GWL_STYLE) as u32;
+        assert_eq!(style & (WS_THICKFRAME | WS_SYSMENU), 0);
+        assert_ne!(style & WS_CLIPCHILDREN, 0);
+    }
+}
+
+#[test]
+fn regular_window_gets_its_messages_untouched_again() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let view = game.enter((1024, 768));
+    unsafe { window::leave() };
+
+    assert!(window::current().is_none());
+    let style = unsafe { GetWindowLongW(view.canvas, GWL_STYLE) } as u32;
+    assert_eq!(style & WS_VISIBLE, 0, "the canvas is still in the way");
+    unsafe {
+        SendMessageA(game.0, WM_LBUTTONDOWN, 0, pack(300, 200));
+        assert_eq!(game.received(WM_LBUTTONDOWN)[0].1, pack(300, 200));
+        SetWindowPos(game.0, null_mut(), 10, 20, 800, 600, SWP_NOZORDER);
+    }
+    assert_eq!(window_rect(game.0), (10, 20, 810, 620));
+}
+
+/// Subclassing with the wrong family of functions would turn the window into one of the other kind
+/// and garble its text.
+#[test]
+fn window_stays_ansi_or_unicode() {
+    let _guard = exclusive();
+    for (game, unicode) in [(GameWindow::new(), 0), (GameWindow::unicode(), 1)] {
+        assert_eq!(unsafe { IsWindowUnicode(game.0) }, unicode);
+        game.enter((1024, 768));
+        assert!(window::subclassed(game.0).is_some());
+        assert_eq!(unsafe { IsWindowUnicode(game.0) }, unicode);
+        unsafe { window::leave() };
+    }
+}
+
+/// Windows hands out the handles of destroyed windows again
+#[test]
+fn destroyed_window_is_forgotten() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter((1024, 768));
+    let hwnd = game.0;
+    assert!(window::subclassed(hwnd).is_some());
+    drop(game);
+    assert!(window::subclassed(hwnd).is_none());
+}

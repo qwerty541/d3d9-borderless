@@ -1,0 +1,189 @@
+//! The renderer of the mock game: a DLL that the player loads at run time, as Virtools does with
+//! its plug-ins. It owns the Direct3D device and reads the mouse.
+//!
+//! The picture is a blue screen with a red square near the upper left corner and a green one near
+//! the lower right corner.
+
+use std::ptr::null;
+use std::ptr::null_mut;
+use std::sync::Mutex;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Direct3D9::*;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::core::HRESULT;
+use windows::core::Result;
+
+const BACKGROUND: u32 = 0xff14285a;
+const RED: u32 = 0xffe04040;
+const GREEN: u32 = 0xff40c040;
+
+struct Renderer {
+    direct3d: IDirect3D9,
+    device: Option<IDirect3DDevice9>,
+    /// Devices that have nothing to do with the picture
+    tiny: Vec<IDirect3DDevice9>,
+    params: D3DPRESENT_PARAMETERS,
+}
+
+// The player calls everything from one thread
+unsafe impl Send for Renderer {}
+
+static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
+
+fn with_renderer(f: impl FnOnce(&mut Renderer) -> Result<()>) -> HRESULT {
+    let mut renderer = RENDERER.lock().unwrap();
+    let renderer = renderer.get_or_insert_with(|| Renderer {
+        direct3d: unsafe { Direct3DCreate9(D3D_SDK_VERSION) }.expect("no Direct3D 9"),
+        device: None,
+        tiny: Vec::new(),
+        params: D3DPRESENT_PARAMETERS::default(),
+    });
+    f(renderer).into()
+}
+
+impl Renderer {
+    fn create_device(
+        &self,
+        focus: HWND,
+        params: &mut D3DPRESENT_PARAMETERS,
+    ) -> Result<Option<IDirect3DDevice9>> {
+        let flags = D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED;
+        let mut device = None;
+        unsafe {
+            self.direct3d.CreateDevice(
+                D3DADAPTER_DEFAULT,
+                D3DDEVTYPE_HAL,
+                focus,
+                flags as u32,
+                params,
+                &mut device,
+            )?
+        };
+        Ok(device)
+    }
+
+    fn device(&self) -> &IDirect3DDevice9 {
+        self.device.as_ref().expect("the device comes first")
+    }
+}
+
+/// Creates the main device, or resets it if `reset` is true
+#[unsafe(no_mangle)]
+extern "system" fn set_device(
+    focus: HWND,
+    window: HWND,
+    width: u32,
+    height: u32,
+    windowed: bool,
+    samples: i32,
+    reset: bool,
+) -> HRESULT {
+    with_renderer(|renderer| {
+        let params = &mut renderer.params;
+        params.BackBufferWidth = width;
+        params.BackBufferHeight = height;
+        params.BackBufferFormat = D3DFMT_X8R8G8B8;
+        params.BackBufferCount = 1;
+        params.SwapEffect = D3DSWAPEFFECT_DISCARD;
+        params.hDeviceWindow = window;
+        params.Windowed = windowed.into();
+        params.PresentationInterval = D3DPRESENT_INTERVAL_ONE as u32;
+        if reset {
+            let device = renderer.device.as_ref().expect("the device comes first");
+            return unsafe { device.Reset(params) };
+        }
+        params.MultiSampleType = D3DMULTISAMPLE_TYPE(samples);
+        // The old device goes first: there is one picture on the screen
+        renderer.device = None;
+        let mut params = renderer.params;
+        renderer.device = renderer.create_device(focus, &mut params)?;
+        renderer.params = params;
+        Ok(())
+    })
+}
+
+/// Creates one more device, 8x8 and without a window, and keeps it
+#[unsafe(no_mangle)]
+extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {
+    with_renderer(|renderer| {
+        let mut params = D3DPRESENT_PARAMETERS {
+            BackBufferWidth: 8,
+            BackBufferHeight: 8,
+            BackBufferFormat: D3DFMT_X8R8G8B8,
+            SwapEffect: D3DSWAPEFFECT_DISCARD,
+            Windowed: true.into(),
+            ..Default::default()
+        };
+        let device = renderer.create_device(focus, &mut params)?;
+        renderer.tiny.extend(device);
+        Ok(())
+    })
+}
+
+/// Draws a frame of the game that believes its screen to be this large
+#[unsafe(no_mangle)]
+extern "system" fn draw(width: i32, height: i32) -> HRESULT {
+    with_renderer(|renderer| {
+        let device = renderer.device();
+        let square = |x, y| D3DRECT {
+            x1: x,
+            y1: y,
+            x2: x + 100,
+            y2: y + 100,
+        };
+        let clear = |count, area: *const D3DRECT, color| unsafe {
+            device.Clear(count, area, D3DCLEAR_TARGET as u32, color, 1.0, 0)
+        };
+        unsafe {
+            device.TestCooperativeLevel()?;
+            device.BeginScene()?;
+            clear(0, null(), BACKGROUND)?;
+            clear(1, &square(100, 100), RED)?;
+            clear(1, &square(width - 200, height - 200), GREEN)?;
+            device.EndScene()?;
+            device.Present(null(), null(), HWND::default(), null())
+        }
+    })
+}
+
+/// The mouse as a plug-in sees it: on the screen and in the window
+#[unsafe(no_mangle)]
+extern "system" fn read_mouse(window: HWND, screen: &mut POINT, client: &mut POINT) {
+    unsafe {
+        let _ = GetCursorPos(screen);
+        *client = *screen;
+        let _ = ScreenToClient(window, client);
+    }
+}
+
+/// Lets Direct3D draw the cursor
+#[unsafe(no_mangle)]
+extern "system" fn enable_hardware_cursor() -> HRESULT {
+    with_renderer(|renderer| {
+        let device = renderer.device();
+        let mut surface = None;
+        unsafe {
+            device.CreateOffscreenPlainSurface(
+                32,
+                32,
+                D3DFMT_A8R8G8B8,
+                D3DPOOL_SCRATCH,
+                &mut surface,
+                null_mut(),
+            )?;
+            device.SetCursorProperties(0, 0, surface.as_ref())?;
+            let _ = device.ShowCursor(true);
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn move_hardware_cursor(x: i32, y: i32) {
+    let _ = with_renderer(|renderer| {
+        unsafe { renderer.device().SetCursorPosition(x, y, 0) };
+        Ok(())
+    });
+}

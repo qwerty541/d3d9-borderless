@@ -1,1 +1,95 @@
 # d3d9-borderless
+
+[![check](https://github.com/qwerty541/d3d9-borderless/actions/workflows/check.yml/badge.svg)](https://github.com/qwerty541/d3d9-borderless/actions/workflows/check.yml)
+
+A `d3d9.dll` for old 32-bit Direct3D 9 games that insist on changing the display mode. The game runs in a borderless
+window that covers the whole monitor instead:
+
+- the display mode never changes;
+- the picture is as large as possible and keeps its aspect ratio, with black bars around;
+- clicks land where they should;
+- Alt+Tab works as with any other window.
+
+Unlike wrappers that only replace Direct3D, it also handles games that switch the display mode by themselves.
+
+## Installation
+
+1. Download `d3d9.dll` from the [latest release](https://github.com/qwerty541/d3d9-borderless/releases/latest).
+2. Put it into the folder of the program that draws the game. It is not always the one that you start: a launcher may
+   start another `.exe` from a subfolder.
+
+To uninstall, delete the file.
+
+Windows 10 or later is required. Only one `d3d9.dll` fits into a folder, so it cannot be combined with other wrappers
+that use the same name, such as dgVoodoo2, DXVK or ReShade.
+
+## Tested games
+
+| Game | Engine | Folder for `d3d9.dll` | Result |
+| --- | --- | --- | --- |
+| Art of Murder: Hunt for the Puppeteer (Steam) | Virtools | `player` | Works on Windows 10, with "Save the aspect ratio" on and off. The cursor jumps for a moment when that option is changed, which also happens without the DLL |
+
+If you have tried another game, please [open an issue](https://github.com/qwerty541/d3d9-borderless/issues) with its
+name, the folder and the log file, whether it works or not.
+
+## Troubleshooting
+
+The DLL writes `d3d9_borderless.log` next to the program and overwrites it on every launch.
+
+| What you see | What it means |
+| --- | --- |
+| No log file | The DLL was not loaded: it is in the wrong folder, or the game does not use Direct3D 9 |
+| `1024x768 requested …, ignored` | The game tried to change the display mode |
+| `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored |
+| `ok, the device is windowed` | Direct3D has accepted the borderless window |
+| `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
+| `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse |
+
+If there is sound but no picture during videos, the game probably draws them without Direct3D. This is not supported
+yet, see the [limitations](docs/technical-overview.md#limitations).
+
+## How it works
+
+The [technical overview](docs/technical-overview.md) describes everything in detail. In short:
+
+| File | Purpose |
+| --- | --- |
+| [`src/lib.rs`](src/lib.rs) | The entry point and the exported functions |
+| [`src/screen.rs`](src/screen.rs) | Windows functions as the game sees them: display mode, window size, mouse |
+| [`src/device.rs`](src/device.rs) | Direct3D methods that turn fullscreen into a window |
+| [`src/window.rs`](src/window.rs) | The borderless window and the mapping of coordinates |
+| [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
+| [`src/log.rs`](src/log.rs) | The log file |
+
+## Building and testing
+
+The DLL has to be 32-bit, like the games.
+
+On Ubuntu, with Wine for the tests:
+
+```sh
+sudo dpkg --add-architecture i386 && sudo apt update
+sudo apt install gcc-mingw-w64-i686 wine wine32:i386 xvfb
+rustup target add i686-pc-windows-gnu
+
+cargo build --release                 # target/i686-pc-windows-gnu/release/d3d9.dll
+xvfb-run cargo test                   # unit tests
+python3 scripts/integration_test.py   # the DLL inside a mock game
+```
+
+On Windows, with the Visual Studio Build Tools:
+
+```sh
+rustup target add i686-pc-windows-msvc
+
+cargo build --release --target i686-pc-windows-msvc
+cargo test --target i686-pc-windows-msvc
+python scripts/integration_test.py
+```
+
+The tests open windows and move the cursor. On Linux `xvfb-run` hides that, and the integration test takes care of it by
+itself.
+
+## License
+
+[MIT](LICENSE)

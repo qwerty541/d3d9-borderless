@@ -1,0 +1,211 @@
+//! What two or more test files use.
+
+use crate::screen;
+use crate::window;
+use crate::window::View;
+use std::ptr::null;
+use std::ptr::null_mut;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::LPARAM;
+use windows_sys::Win32::Foundation::LRESULT;
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::WPARAM;
+use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW;
+use windows_sys::Win32::Graphics::Gdi::HMONITOR;
+use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
+use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+use windows_sys::Win32::Graphics::Gdi::MonitorFromPoint;
+use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExA;
+use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW;
+use windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcA;
+use windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW;
+use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows_sys::Win32::UI::WindowsAndMessaging::RegisterClassA;
+use windows_sys::Win32::UI::WindowsAndMessaging::RegisterClassW;
+use windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSA;
+use windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSW;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_CHILD;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
+use windows_sys::core::w;
+
+/// The DLL keeps its state in statics, because there is one game per process. A test that touches
+/// this state holds the guard: such tests run one at a time, and each starts from scratch.
+pub fn exclusive() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    // A failed test poisons the lock, which means nothing to the next one
+    let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    unsafe {
+        window::leave();
+        screen::change_display_settings_a(null(), 0);
+    }
+    guard
+}
+
+/// (left, top, right, bottom), because `RECT` can neither be compared nor printed
+pub fn edges(r: RECT) -> (i32, i32, i32, i32) {
+    (r.left, r.top, r.right, r.bottom)
+}
+
+pub fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+/// A view without windows, for the arithmetic
+pub fn view(monitor: RECT, game: (i32, i32)) -> View {
+    View {
+        root: null_mut(),
+        target: null_mut(),
+        canvas: null_mut(),
+        game,
+        monitor,
+        picture: window::fit(monitor, game),
+    }
+}
+
+pub fn primary_monitor() -> (HMONITOR, RECT) {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        assert_ne!(GetMonitorInfoW(monitor, &mut info), 0);
+        (monitor, info.rcMonitor)
+    }
+}
+
+pub fn window_rect(hwnd: HWND) -> (i32, i32, i32, i32) {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) };
+    edges(r)
+}
+
+type Message = (u32, WPARAM, LPARAM);
+
+/// What the window procedures of the test windows got, by window
+static MESSAGES: Mutex<Vec<(usize, Message)>> = Mutex::new(Vec::new());
+
+fn write_down(hwnd: HWND, message: Message) {
+    let mut messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    messages.push((hwnd as usize, message));
+}
+
+unsafe extern "system" fn proc_a(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    write_down(hwnd, (msg, wp, lp));
+    DefWindowProcA(hwnd, msg, wp, lp)
+}
+
+unsafe extern "system" fn proc_w(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    write_down(hwnd, (msg, wp, lp));
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// A window of the game, 640x480 at first. Remembers the messages that reach its own procedure.
+pub struct GameWindow(pub HWND);
+
+impl GameWindow {
+    /// A framed window of an ANSI program, as old games have
+    pub fn new() -> Self {
+        Self::create(null_mut(), WS_OVERLAPPEDWINDOW)
+    }
+
+    pub fn child_of(parent: &GameWindow) -> Self {
+        Self::create(parent.0, WS_CHILD | WS_VISIBLE)
+    }
+
+    fn create(parent: HWND, style: u32) -> Self {
+        let class = c"D3D9BorderlessTestA".as_ptr() as *const u8;
+        let hwnd = unsafe {
+            RegisterClassA(&WNDCLASSA {
+                lpfnWndProc: Some(proc_a),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let (none, title) = (null_mut(), c"game".as_ptr() as *const u8);
+            CreateWindowExA(
+                0,
+                class,
+                title,
+                style,
+                30,
+                40,
+                640,
+                480,
+                parent,
+                none,
+                none,
+                null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "a test needs a desktop to create windows");
+        Self(hwnd)
+    }
+
+    pub fn unicode() -> Self {
+        let class = w!("D3D9BorderlessTestW");
+        let hwnd = unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(proc_w),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let (none, title) = (null_mut(), w!("game"));
+            CreateWindowExW(
+                0,
+                class,
+                title,
+                WS_CAPTION,
+                30,
+                40,
+                640,
+                480,
+                none,
+                none,
+                none,
+                null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "a test needs a desktop to create windows");
+        Self(hwnd)
+    }
+
+    /// What the game was told in messages of this kind, the last one first
+    pub fn received(&self, msg: u32) -> Vec<(WPARAM, LPARAM)> {
+        let messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
+        messages
+            .iter()
+            .rev()
+            .filter(|(hwnd, message)| *hwnd == self.0 as usize && message.0 == msg)
+            .map(|(_, (_, wp, lp))| (*wp, *lp))
+            .collect()
+    }
+
+    /// Turns the window into a borderless one, as for a device of this size
+    pub fn enter(&self, game: (i32, i32)) -> View {
+        let canvas = unsafe { window::enter(self.0, primary_monitor().0, game, false) };
+        let view = window::current().expect("no borderless window");
+        assert_eq!(canvas, Some(view.canvas));
+        view
+    }
+}
+
+impl Drop for GameWindow {
+    fn drop(&mut self) {
+        // The handle may go to another window later, so its messages must not stay
+        unsafe { DestroyWindow(self.0) };
+        let mut messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
+        messages.retain(|(hwnd, _)| *hwnd != self.0 as usize);
+    }
+}
