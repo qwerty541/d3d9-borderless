@@ -71,6 +71,7 @@ pub fn view(monitor: RECT, game: (i32, i32)) -> View {
         game,
         monitor,
         picture: window::fit(monitor, game),
+        area: window::whole(game),
     }
 }
 

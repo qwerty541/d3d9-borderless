@@ -115,6 +115,7 @@ their indices from `d3d9.h`:
 | `IDirect3DDevice9::Reset` | 16 | The same, when the resolution changes |
 | `IDirect3DDevice9::Present` | 17 | To send the frame to the canvas |
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
+| `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
 | `IDirect3DDevice9::Release` | 2 | To know when a device is gone |
 
 Whether two objects share a vtable is up to Direct3D, so the originals are remembered for each slot of each vtable.
@@ -221,6 +222,15 @@ covers more than one pixel of the monitor, and a slow movement would never get o
 
 The cursor is confined to the picture while the game window is in the foreground. Windows lifts this limit whenever the
 foreground window changes, so `Present` renews it every 30 frames.
+
+Some games ask for a wide mode and draw a 4:3 picture in the middle of it, with black bars of their own. To the game
+these bars are a part of the screen, but it may have no idea what to do with the cursor there: in *Art of Murder: Hunt
+for the Puppeteer* the cursor vanishes or flies into a corner. So the cursor is confined to the part between the bars,
+and the positions that the game gets are limited in the same way.
+
+`SetViewport` tells where that part is. A viewport as high as the screen, in the middle of it and at least 5:4 wide means
+a picture between two bars. The game also uses the whole screen in the same frame, to clear the bars and to draw sprites,
+so one such viewport within 30 frames is enough.
 
 ## What the game believes
 
@@ -338,5 +348,7 @@ launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x7
 - A function pointer that a game got before the DLL was loaded leads to the real function.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
+- Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below the
+  picture there may be a text to click on.
 - The filter that stretches the picture is chosen by the video driver.
 - Windows 10 or later: the Rust standard library does not support older versions.

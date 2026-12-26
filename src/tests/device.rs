@@ -1,11 +1,14 @@
 //! What Direct3D and the game get to see when a device is created, reset and used.
 
 use crate::device::PresentParams;
+use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::INVALID_CALL;
+use crate::tests::fake_d3d::viewport;
 use crate::tests::helpers::GameWindow;
+use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::window;
 use crate::window::pack;
@@ -336,6 +339,64 @@ fn bars_are_black_even_if_a_frame_comes_late() {
         color
     };
     assert_eq!(on_the_bar, 0);
+}
+
+#[test]
+fn bars_that_the_game_draws_are_recognized() {
+    let (hd, full_hd) = ((1280, 720), (1920, 1080));
+    for ((x, y, w, h), game, expected) in [
+        ((160, 0, 960, 720), hd, true),
+        ((240, 0, 1440, 1080), full_hd, true),
+        // 5:4
+        ((285, 0, 1350, 1080), full_hd, true),
+        // The size is rounded, and the bars differ by one pixel
+        ((171, 0, 1024, 768), (1366, 768), true),
+        ((106, 0, 1067, 800), (1280, 800), true),
+        // No bars
+        ((0, 0, 1280, 720), hd, false),
+        // Something else at the left side only
+        ((160, 0, 1120, 720), hd, false),
+        // Above and below: the text of a dialogue may be there
+        ((0, 90, 1280, 540), hd, false),
+        // A playing field, a picture in the picture and a shadow
+        ((400, 0, 480, 720), hd, false),
+        ((160, 10, 960, 700), hd, false),
+        ((0, 0, 512, 512), hd, false),
+        ((u32::MAX, 0, 960, 720), hd, false),
+    ] {
+        let got = between_bars(viewport(x, y, w, h), game).map(edges);
+        let area = (x as i32, 0, (x.wrapping_add(w)) as i32, h as i32);
+        assert_eq!(got, expected.then_some(area), "{w}x{h} at ({x}, {y})");
+    }
+}
+
+/// Art of Murder draws like this when its option "Save the aspect ratio" is on
+#[test]
+fn cursor_area_follows_what_the_game_draws() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(1280, 720, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let area_after = |viewports: &[(u32, u32, u32, u32)]| {
+        for _ in 0..30 {
+            viewports.iter().for_each(|&v| device.set_viewport(v));
+            device.present();
+        }
+        edges(window::current().unwrap().area)
+    };
+    let (whole, middle) = ((0, 0, 1280, 720), (160, 0, 960, 720));
+    assert_eq!(area_after(&[whole]), (0, 0, 1280, 720));
+    // The bars are cleared first, and sprites come last
+    assert_eq!(area_after(&[whole, middle, whole]), (160, 0, 1120, 720));
+    // Nothing is known about frames without a viewport, so nothing changes
+    assert_eq!(area_after(&[]), (160, 0, 1120, 720));
+    assert_eq!(area_after(&[whole]), (0, 0, 1280, 720));
+
+    // The option is turned off, and the game has another display mode
+    assert_eq!(area_after(&[middle]), (160, 0, 1120, 720));
+    params = fullscreen(1024, 768, game.0);
+    assert_eq!(device.reset(&mut params), 0);
+    assert_eq!(area_after(&[]), (0, 0, 1024, 768));
 }
 
 #[test]

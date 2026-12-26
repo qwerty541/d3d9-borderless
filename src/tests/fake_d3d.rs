@@ -7,6 +7,7 @@ use crate::com;
 use crate::com::Object;
 use crate::device;
 use crate::device::PresentParams;
+use crate::device::Viewport;
 use crate::tests::helpers::primary_monitor;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -31,6 +32,8 @@ pub enum Call {
     /// With the window that the frame goes to, if it is not the default one
     Present(HWND),
     SetCursorPosition(i32, i32),
+    /// With the left edge and the width
+    SetViewport(u32, u32),
 }
 
 // Nothing but numbers and window handles inside
@@ -42,6 +45,18 @@ static RESULTS: Mutex<VecDeque<HRESULT>> = Mutex::new(VecDeque::new());
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn viewport(x: u32, y: u32, width: u32, height: u32) -> Viewport {
+    let (min_z, max_z) = (0.0, 1.0);
+    Viewport {
+        x,
+        y,
+        width,
+        height,
+        min_z,
+        max_z,
+    }
 }
 
 #[repr(C)]
@@ -93,6 +108,7 @@ unsafe extern "system" fn create_device(
                 (11, set_cursor_position as *const ()),
                 (16, reset as *const ()),
                 (17, present as *const ()),
+                (47, set_viewport as *const ()),
             ],
         );
     }
@@ -122,6 +138,12 @@ unsafe extern "system" fn present(
     _: *const c_void,
 ) -> HRESULT {
     lock(&CALLS).push((this as usize, Call::Present(window)));
+    0
+}
+
+unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) -> HRESULT {
+    let call = Call::SetViewport((*viewport).x, (*viewport).width);
+    lock(&CALLS).push((this as usize, call));
     0
 }
 
@@ -211,6 +233,20 @@ impl Device {
         match lock(&CALLS).last() {
             Some((device, Call::Present(window))) if *device == self.0 as usize => *window,
             _ => panic!("the frame got lost"),
+        }
+    }
+
+    /// Draws into this part of the screen, as (left, top, width, height)
+    pub fn set_viewport(&self, (x, y, width, height): (u32, u32, u32, u32)) {
+        type Method = unsafe extern "system" fn(Object, *const Viewport) -> HRESULT;
+        let viewport = viewport(x, y, width, height);
+        unsafe {
+            let method: Method = transmute(com::method(self.0, 47));
+            assert_eq!(method(self.0, &viewport), 0);
+        }
+        match lock(&CALLS).last() {
+            Some((_, Call::SetViewport(left, w))) if (*left, *w) == (x, width) => {}
+            _ => panic!("the viewport got lost"),
         }
     }
 
