@@ -1,0 +1,524 @@
+//! The borderless window that covers the monitor, and the mapping between it and the game screen.
+//!
+//! Windows while the game is running:
+//! - `root` is the top-level game window, stretched over the whole monitor, black around the
+//!   picture;
+//! - `target` is the window that the game meant to draw into (`root` itself or its child);
+//! - `canvas` is our own child window, exactly the size of the picture; Direct3D presents into it.
+//!
+//! Meanwhile the game believes that it runs on, say, a 1024x768 screen with the origin at (0, 0).
+
+use crate::screen;
+use std::ptr::null;
+use std::ptr::null_mut;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::RwLock;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::LPARAM;
+use windows_sys::Win32::Foundation::LRESULT;
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::WPARAM;
+use windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH;
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::Graphics::Gdi::FillRect;
+use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW;
+use windows_sys::Win32::Graphics::Gdi::GetStockObject;
+use windows_sys::Win32::Graphics::Gdi::HDC;
+use windows_sys::Win32::Graphics::Gdi::HMONITOR;
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::w;
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub root: HWND,
+    pub target: HWND,
+    pub canvas: HWND,
+    /// The resolution that the game asked for
+    pub game: (i32, i32),
+    pub monitor: RECT,
+    /// Where the picture is on the monitor
+    pub picture: RECT,
+}
+
+// An HWND is just an identifier, so it can be shared between threads
+unsafe impl Send for View {}
+unsafe impl Sync for View {}
+
+static VIEW: RwLock<Option<View>> = RwLock::new(None);
+
+/// The current state. Returns a copy so that no lock is held during Windows calls: they may
+/// synchronously re-enter our own window procedure.
+pub fn current() -> Option<View> {
+    *VIEW.read().unwrap()
+}
+
+impl View {
+    pub fn manages(&self, hwnd: HWND) -> bool {
+        hwnd == self.root || hwnd == self.target
+    }
+
+    /// A point on the monitor -> a point on the game screen
+    pub fn to_game(self, p: POINT) -> POINT {
+        let axis = |v: i32, from: i32, to: i32, size: i32| {
+            ((v - from) * size / (to - from).max(1)).clamp(0, size - 1)
+        };
+        POINT {
+            x: axis(p.x, self.picture.left, self.picture.right, self.game.0),
+            y: axis(p.y, self.picture.top, self.picture.bottom, self.game.1),
+        }
+    }
+
+    /// A point on the game screen -> the middle of the matching area on the monitor. `to_game`
+    /// leads back to exactly the same point, unless the monitor is smaller than the game screen.
+    pub fn to_screen(self, p: POINT) -> POINT {
+        let axis = |v: i32, from: i32, to: i32, size: i32| {
+            // The first pixel that belongs to `v`, with the division rounded up
+            let first = |v: i32| -(-v * (to - from)).div_euclid(size);
+            let last = (first(v + 1) - 1).max(first(v));
+            from + (first(v) + last).div_euclid(2)
+        };
+        POINT {
+            x: axis(p.x, self.picture.left, self.picture.right, self.game.0),
+            y: axis(p.y, self.picture.top, self.picture.bottom, self.game.1),
+        }
+    }
+
+    /// Where to put the cursor when the game asks for point `p` on its screen. A cursor that is
+    /// already there stays where it is: a game pixel is larger than a monitor pixel, and slow
+    /// mouse movements would get lost.
+    pub fn cursor_target(self, p: POINT) -> POINT {
+        let mut now = POINT::default();
+        unsafe { GetCursorPos(&mut now) };
+        self.cursor_target_from(now, p)
+    }
+
+    pub fn cursor_target_from(self, now: POINT, p: POINT) -> POINT {
+        let game = self.to_game(now);
+        if (game.x, game.y) == (p.x, p.y) {
+            now
+        } else {
+            self.to_screen(p)
+        }
+    }
+
+    /// Keeps the cursor inside the picture while the game is active
+    pub fn confine_cursor(&self) {
+        unsafe {
+            if GetForegroundWindow() != self.root {
+                return;
+            }
+            let mut now = RECT::default();
+            GetClipCursor(&mut now);
+            if edges(&now) != edges(&self.picture) {
+                ClipCursor(&self.picture);
+            }
+        }
+    }
+}
+
+/// The largest rectangle with the aspect ratio of the game that fits the monitor
+pub fn fit(monitor: RECT, game: (i32, i32)) -> RECT {
+    let (mw, mh) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
+    let (w, h) = if mw * game.1 > mh * game.0 {
+        (mh * game.0 / game.1, mh)
+    } else {
+        (mw, mw * game.1 / game.0)
+    };
+    let left = monitor.left + (mw - w) / 2;
+    let top = monitor.top + (mh - h) / 2;
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+/// The window that a device draws into: its own, or the focus window if it has none
+pub fn target(focus: HWND, device_window: HWND) -> HWND {
+    if device_window.is_null() {
+        focus
+    } else {
+        device_window
+    }
+}
+
+/// The real size of the client area
+pub fn client_size(hwnd: HWND) -> (i32, i32) {
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rect) };
+    (rect.right, rect.bottom)
+}
+
+/// Makes the game window borderless and returns the canvas that Direct3D should present into.
+/// `fullscreen` tells that the device is a fullscreen one, so Direct3D would have resized the
+/// window by itself.
+pub unsafe fn enter(
+    target: HWND,
+    monitor: HMONITOR,
+    game: (i32, i32),
+    fullscreen: bool,
+) -> Option<HWND> {
+    if IsWindow(target) == 0 {
+        return None;
+    }
+    screen::restore_desktop_mode();
+
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(monitor, &mut info) == 0 {
+        return None;
+    }
+    let root = GetAncestor(target, GA_ROOT);
+    let old_canvas = current()
+        .map(|view| view.canvas)
+        .filter(|&canvas| IsWindow(canvas) != 0 && GetParent(canvas) == target);
+    let view = View {
+        root,
+        target,
+        canvas: old_canvas.unwrap_or_default(),
+        game,
+        monitor: info.rcMonitor,
+        picture: fit(info.rcMonitor, game),
+    };
+    *VIEW.write().unwrap() = Some(view);
+
+    subclass(root);
+    subclass(target);
+    ask_to_arrange(root, fullscreen);
+
+    let view = current()?;
+    let p = view.picture;
+    crate::log!(
+        "windows: root={root:p} target={target:p}{}, picture {}x{} at ({}, {})",
+        if root == target {
+            " (same window)"
+        } else {
+            " (child)"
+        },
+        p.right - p.left,
+        p.bottom - p.top,
+        p.left,
+        p.top
+    );
+    (!view.canvas.is_null()).then_some(view.canvas)
+}
+
+/// Windows should be rearranged by the thread that created them, so ask the window procedure to do
+/// it. The timeout covers a busy thread: then there is no canvas, and the game is left in real
+/// fullscreen.
+unsafe fn ask_to_arrange(root: HWND, fullscreen: bool) {
+    let message = arrange_message();
+    let (flags, timeout) = (SMTO_NORMAL, 3000);
+    SendMessageTimeoutW(
+        root,
+        message,
+        fullscreen as usize,
+        0,
+        flags,
+        timeout,
+        null_mut(),
+    );
+}
+
+/// The game has changed the display mode. Its window fills the screen, so it has a new size too.
+pub unsafe fn change_mode(game: (i32, i32)) {
+    let Some(mut view) = current().filter(|view| view.game != game) else {
+        return;
+    };
+    view.game = game;
+    view.picture = fit(view.monitor, game);
+    *VIEW.write().unwrap() = Some(view);
+    ask_to_arrange(view.root, false);
+    // Windows tells every window about a new mode before ChangeDisplaySettings returns
+    let (colors, size, flags) = (32, pack(game.0, game.1), SMTO_NORMAL);
+    SendMessageTimeoutW(
+        view.root,
+        WM_DISPLAYCHANGE,
+        colors,
+        size,
+        flags,
+        3000,
+        null_mut(),
+    );
+}
+
+/// The game switched to a regular window on its own: stop interfering
+pub unsafe fn leave() {
+    let old = VIEW.write().unwrap().take();
+    if let Some(view) = old {
+        ClipCursor(null());
+        ShowWindow(view.canvas, SW_HIDE);
+    }
+}
+
+const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU;
+const FRAME_EX: u32 = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE;
+
+/// Runs on the thread that owns the windows, see `ask_to_arrange`
+unsafe fn arrange(mut view: View, fullscreen: bool) {
+    let (m, p) = (view.monitor, view.picture);
+    let (w, h) = (m.right - m.left, m.bottom - m.top);
+    // A window that is in place already does not have to be moved, and must not look as if the game
+    // were moving it
+    let flags = |hwnd| {
+        let place = if covers(hwnd, m) {
+            SWP_NOMOVE | SWP_NOSIZE
+        } else {
+            0
+        };
+        SWP_FRAMECHANGED | SWP_SHOWWINDOW | place
+    };
+
+    let style = GetWindowLongW(view.root, GWL_STYLE) as u32;
+    let style = (style & !FRAME) | WS_POPUP | WS_CLIPCHILDREN;
+    SetWindowLongW(view.root, GWL_STYLE, style as i32);
+    let ex = GetWindowLongW(view.root, GWL_EXSTYLE) as u32;
+    SetWindowLongW(view.root, GWL_EXSTYLE, (ex & !FRAME_EX) as i32);
+    SetWindowPos(
+        view.root,
+        HWND_NOTOPMOST,
+        m.left,
+        m.top,
+        w,
+        h,
+        flags(view.root),
+    );
+
+    let mut child = view.target;
+    while child != view.root && !child.is_null() {
+        let style = GetWindowLongW(child, GWL_STYLE) as u32;
+        SetWindowLongW(child, GWL_STYLE, (style | WS_CLIPCHILDREN) as i32);
+        SetWindowPos(child, HWND_TOP, 0, 0, w, h, flags(child));
+        child = GetAncestor(child, GA_PARENT);
+    }
+
+    let (x, y) = (p.left - m.left, p.top - m.top);
+    let (w, h) = (p.right - p.left, p.bottom - p.top);
+    if view.canvas.is_null() {
+        let class = w!("D3D9BorderlessCanvas");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            lpszClassName: class,
+            hbrBackground: GetStockObject(BLACK_BRUSH),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        view.canvas = CreateWindowExW(
+            WS_EX_NOPARENTNOTIFY,
+            class,
+            null(),
+            // WS_DISABLED lets mouse input through to the game window
+            WS_CHILD | WS_VISIBLE | WS_DISABLED,
+            x,
+            y,
+            w,
+            h,
+            view.target,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        *VIEW.write().unwrap() = Some(view);
+        SetForegroundWindow(view.root);
+    } else {
+        SetWindowPos(view.canvas, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
+    }
+    InvalidateRect(view.root, null(), 1);
+    view.confine_cursor();
+    if fullscreen {
+        tell_size(view.root, view.game);
+        tell_size(view.target, view.game);
+    }
+}
+
+unsafe fn covers(hwnd: HWND, monitor: RECT) -> bool {
+    let mut rect = RECT::default();
+    GetWindowRect(hwnd, &mut rect);
+    edges(&rect) == edges(&monitor)
+}
+
+fn edges(r: &RECT) -> (i32, i32, i32, i32) {
+    (r.left, r.top, r.right, r.bottom)
+}
+
+/// A window of the game with our window procedure in front of its own
+#[derive(Clone, Copy)]
+pub struct Subclassed {
+    hwnd: usize,
+    /// The original procedure, and whether it belongs to a Unicode window
+    proc: WNDPROC,
+    unicode: bool,
+    /// The size from the last WM_SIZE
+    told: (i32, i32),
+}
+
+static SUBCLASSED: Mutex<Vec<Subclassed>> = Mutex::new(Vec::new());
+
+pub fn subclassed(hwnd: HWND) -> Option<Subclassed> {
+    let list = SUBCLASSED.lock().unwrap();
+    list.iter().copied().find(|s| s.hwnd == hwnd as usize)
+}
+
+/// Sends the WM_SIZE that Windows would have sent if the window had really changed its size
+unsafe fn tell_size(hwnd: HWND, game: (i32, i32)) {
+    if subclassed(hwnd).is_some_and(|s| s.told != game) {
+        crate::log!(
+            "window {hwnd:p} is {}x{} now, as far as the game knows",
+            game.0,
+            game.1
+        );
+        SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED as usize, pack(game.0, game.1));
+    }
+}
+
+unsafe fn subclass(hwnd: HWND) {
+    if subclassed(hwnd).is_some() {
+        return;
+    }
+    let ours = window_proc as *const () as i32;
+    let unicode = IsWindowUnicode(hwnd) != 0;
+    let old = if unicode {
+        GetWindowLongW(hwnd, GWLP_WNDPROC)
+    } else {
+        GetWindowLongA(hwnd, GWLP_WNDPROC)
+    };
+    SUBCLASSED.lock().unwrap().push(Subclassed {
+        hwnd: hwnd as usize,
+        proc: std::mem::transmute::<usize, WNDPROC>(old as usize),
+        unicode,
+        told: client_size(hwnd),
+    });
+    if unicode {
+        SetWindowLongW(hwnd, GWLP_WNDPROC, ours);
+    } else {
+        SetWindowLongA(hwnd, GWLP_WNDPROC, ours);
+    }
+}
+
+fn arrange_message() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("D3D9BorderlessArrange")) })
+}
+
+/// The first few clicks are logged to show whether the coordinates are mapped correctly
+static CLICKS_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Undocumented: the window is being minimised or restored
+const SWP_STATECHANGED: u32 = 0x8000;
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: LPARAM) -> LRESULT {
+    let Some(window) = subclassed(hwnd) else {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    };
+    let pass = |lp| {
+        if window.unicode {
+            CallWindowProcW(window.proc, hwnd, msg, wp, lp)
+        } else {
+            CallWindowProcA(window.proc, hwnd, msg, wp, lp)
+        }
+    };
+    if msg == WM_NCDESTROY {
+        // The handle may be reused by another window, so forget it
+        let result = pass(lp);
+        let mut list = SUBCLASSED.lock().unwrap();
+        list.retain(|s| s.hwnd != hwnd as usize);
+        return result;
+    }
+    let Some(view) = current() else {
+        return pass(lp);
+    };
+    if msg == arrange_message() {
+        arrange(view, wp != 0);
+        return 1;
+    }
+
+    match msg {
+        // Mouse coordinates in messages
+        WM_MOUSEFIRST..=WM_MOUSELAST => {
+            let mut p = POINT {
+                x: lp as i16 as i32,
+                y: (lp >> 16) as i16 as i32,
+            };
+            if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL {
+                ClientToScreen(hwnd, &mut p);
+            }
+            let g = view.to_game(p);
+            if msg == WM_LBUTTONDOWN && CLICKS_LOGGED.fetch_add(1, Relaxed) < 10 {
+                crate::log!(
+                    "click: monitor ({}, {}) -> game ({}, {})",
+                    p.x,
+                    p.y,
+                    g.x,
+                    g.y
+                );
+            }
+            lp = pack(g.x, g.y);
+        }
+        // The game must see its own resolution, not the size of the monitor
+        WM_SIZE if wp != SIZE_MINIMIZED as usize => {
+            let mut list = SUBCLASSED.lock().unwrap();
+            for window in list.iter_mut().filter(|s| s.hwnd == hwnd as usize) {
+                window.told = view.game;
+            }
+            drop(list);
+            lp = pack(view.game.0, view.game.1);
+        }
+        WM_MOVE => lp = 0,
+        // Attempts to move or resize the window, or to make it topmost
+        WM_WINDOWPOSCHANGING => {
+            let result = pass(lp);
+            let pos = &mut *(lp as *mut WINDOWPOS);
+            if pos.flags & SWP_STATECHANGED == 0 {
+                let m = view.monitor;
+                if pos.flags & SWP_NOSIZE == 0 && covers(hwnd, m) {
+                    // Nothing is going to change, but the game expects a new size
+                    tell_size(hwnd, view.game);
+                }
+                (pos.x, pos.y) = if hwnd == view.root {
+                    (m.left, m.top)
+                } else {
+                    (0, 0)
+                };
+                (pos.cx, pos.cy) = (m.right - m.left, m.bottom - m.top);
+                if pos.hwndInsertAfter == HWND_TOPMOST {
+                    pos.hwndInsertAfter = HWND_TOP;
+                }
+            }
+            return result;
+        }
+        // Attempts to bring the frame back. WS_CLIPCHILDREN keeps the black background from
+        // painting over the canvas
+        WM_STYLECHANGING if wp as i32 == GWL_STYLE => {
+            let style = &mut *(lp as *mut STYLESTRUCT);
+            style.styleNew |= WS_CLIPCHILDREN;
+            if hwnd == view.root {
+                style.styleNew &= !FRAME;
+            }
+        }
+        WM_ERASEBKGND => {
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect);
+            FillRect(wp as HDC, &rect, GetStockObject(BLACK_BRUSH));
+            return 1;
+        }
+        WM_ACTIVATEAPP if wp == 0 => {
+            ClipCursor(null());
+        }
+        _ => {}
+    }
+    pass(lp)
+}
+
+/// Two coordinates in one message parameter
+pub fn pack(x: i32, y: i32) -> LPARAM {
+    (((y as u16 as u32) << 16) | x as u16 as u32) as LPARAM
+}
