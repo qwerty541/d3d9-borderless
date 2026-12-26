@@ -1,0 +1,14 @@
+## Release checklist
+
+This document is a checklist for the release process of the `d3d9-borderless` project.
+
+- Ensure that the [CHANGELOG.md](./CHANGELOG.md) contains all unreleased changes and adheres to the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
+- Ensure that the [README.md](./README.md) contains all the necessary information about the new version, including the table of tested games.
+- Define a new version according to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and update it in the following files:
+  - Update the `version` property in [Cargo.toml](./Cargo.toml) to the new version.
+  - Rename the `Unreleased` section in [CHANGELOG.md](./CHANGELOG.md) to the new version and current date.
+- Rebuild [Cargo.lock](./Cargo.lock) by running `cargo build`.
+- Commit changes with message `v<version>` and merge them into `master` after GitHub Actions checks have passed.
+- Run the [release](https://github.com/qwerty541/d3d9-borderless/actions/workflows/release.yml) workflow. It builds `d3d9.dll`, runs the integration test on that very file and attaches it to a draft release with the notes from the changelog. If something is wrong with the draft, the workflow can be run again: it replaces the draft.
+- Download `d3d9.dll` from the draft in the repository's "Releases" section on GitHub and try it in a real game.
+- Publish the draft.

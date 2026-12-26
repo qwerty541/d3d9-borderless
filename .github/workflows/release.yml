@@ -1,0 +1,80 @@
+name: release
+
+# Started by hand from the "Actions" tab, see RELEASE.md. The result is a draft that only the
+# maintainers can see, until they publish it.
+on:
+  workflow_dispatch: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  actions: none
+  artifact-metadata: none
+  attestations: none
+  checks: none
+  contents: write
+  deployments: none
+  discussions: none
+  id-token: none
+  issues: none
+  models: none
+  packages: none
+  pages: none
+  pull-requests: none
+  repository-projects: none
+  security-events: none
+  statuses: none
+
+jobs:
+  draft:
+    name: Draft a release
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rust (stable)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          targets: i686-pc-windows-msvc
+          toolchain: stable
+
+      # The monitor has to be larger than the screen of the mock game.
+      - name: Set the resolution of the monitor
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      # The file that is tested here is the one that goes to the release.
+      - name: Build the DLL and run black-box integration test
+        run: python scripts/integration_test.py
+
+      - name: Draft a release with the DLL
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(cargo metadata --no-deps --format-version 1 \
+            | jq --raw-output '.packages[] | select(.name == "d3d9-borderless") | .version')"
+
+          # The notes are the section of this version in the changelog.
+          awk -v title="## $version " \
+            '/^## / { found = index($0, title) == 1; next } found' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          readme="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY#installation"
+          printf '\nWhere to put the file: [installation](%s).\n' "$readme" >> notes.md
+
+          # A draft is replaced, a published release is never touched.
+          case "$(gh release view "$version" --json isDraft --jq .isDraft 2> /dev/null)" in
+            true) gh release delete "$version" --yes ;;
+            false)
+              echo "::error::$version is already released, change the version in Cargo.toml"
+              exit 1
+              ;;
+          esac
+          gh release create "$version" target/i686-pc-windows-msvc/release/d3d9.dll \
+            --draft --title "$version" --notes-file notes.md --target "$GITHUB_SHA"
