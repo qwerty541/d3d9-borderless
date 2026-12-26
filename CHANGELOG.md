@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The cursor no longer gets into the black bars that a game draws by itself at the sides of a 4:3 picture. In Art of Murder: Hunt for the Puppeteer with the option "Save the aspect ratio" it disappeared there or flew into a corner of the screen.
 
+### Documentation
+
+- Added issue forms for bug reports and for games that have been tested. They ask for the log file and everything else that is needed.
+
 ## v0.1.0 (26.12.2026)
 
 Initial release
