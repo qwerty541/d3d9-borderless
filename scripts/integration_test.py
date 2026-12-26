@@ -86,6 +86,33 @@ def binaries():
     return folder
 
 
+def dependencies(dll):
+    """The DLLs that this one cannot be loaded without, from its import table."""
+    with open(dll, "rb") as file:
+        data = file.read()
+
+    def number(at, size=4):
+        return int.from_bytes(data[at:at + size], "little")
+
+    header = number(0x3C)
+    optional_header = header + 24
+    first_section = optional_header + number(header + 20, 2)
+    sections = [first_section + 40 * i for i in range(number(header + 6, 2))]
+
+    def offset(address):
+        """Where the byte with this address in memory is in the file."""
+        for section in sections:
+            start, size, in_file = (number(section + field) for field in (12, 16, 20))
+            if start <= address < start + size:
+                return address - start + in_file
+
+    entry = offset(number(optional_header + 104))
+    while number(entry + 12):
+        name = offset(number(entry + 12))
+        yield data[name:data.index(b"\0", name)].decode()
+        entry += 20
+
+
 # --- Running Windows programs ---------------------------------------------------------------------
 
 
@@ -382,6 +409,19 @@ class Test:
         print("OK   " + case)
         self.passed += 1
 
+    def test_dependencies(self):
+        """The player has Windows and nothing else. If the DLL needed the runtime of the compiler,
+        the other cases would not notice: it is installed wherever the DLL is built."""
+        case = "no dependencies"
+        if not self.wanted(case):
+            return
+        needed = list(dependencies(os.path.join(self.binaries, "d3d9.dll")))
+        extra = [name for name in needed if re.match("vcruntime|msvcp|lib", name, re.IGNORECASE)]
+        if extra or "kernel32.dll" not in map(str.lower, needed):
+            fail(f"[{case}] the DLL needs {', '.join(needed)}")
+        print("OK   " + case)
+        self.passed += 1
+
     def test_borderless(self):
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES):
             with self.game(case, steps) as game:
@@ -481,6 +521,7 @@ def main():
             if desktop.width <= 1280 or desktop.height <= 768:
                 fail("the monitor has to be larger than the screen of the game")
             test = Test(start, folder, temporary, desktop, words)
+            test.test_dependencies()
             test.test_without_the_dll()
             test.test_borderless()
             test.test_mode_changed_before_the_dll_is_loaded()
