@@ -4,13 +4,35 @@ description: Installs what it takes to build 32-bit Windows programs on Ubuntu a
 runs:
   using: composite
   steps:
-    - name: Install packages
+    - name: Prepare apt
+      id: apt
       shell: bash
       run: |
         sudo dpkg --add-architecture i386
+        # The cache is restored without root privileges
+        sudo chown "$USER" /var/cache/apt/archives
+        echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    # 300 MB, and the mirror of Ubuntu is very slow at times. The packages have to match those that
+    # the image of the runner already contains, so every image needs its own, without `restore-keys`.
+    - name: Cache packages
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: wine-${{ steps.apt.outputs.image }}-${{ hashFiles('.github/actions/wine/action.yml') }}
+
+    - name: Download packages
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
         sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends \
-          gcc-mingw-w64-i686 wine wine32:i386 libgl1:i386 libgl1-mesa-dri:i386 xvfb
+        sudo apt-get install --yes --no-install-recommends --download-only \
+          gcc-mingw-w64-i686-win32 wine wine32:i386 libgl1:i386 libgl1-mesa-dri:i386 xvfb
+
+    - name: Install packages
+      shell: bash
+      run: sudo apt-get install --yes --no-install-recommends /var/cache/apt/archives/*.deb
 
     - name: Configure Wine
       shell: bash
