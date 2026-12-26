@@ -10,6 +10,7 @@
 //!   asks for multisampling; `reset=` takes the same values;
 //! - `tiny-device` creates one more device, as some games do for their own needs;
 //! - `exports` looks for every function that `d3d9.dll` should have;
+//! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `frames=30` draws some frames before the next step.
 //!
@@ -75,7 +76,7 @@ renderer! {
     fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
     fn create_tiny_device(HWND) -> HRESULT;
     fn change_mode(&DEVMODEA) -> i32;
-    fn draw(i32, i32) -> HRESULT;
+    fn draw(i32, i32, i32) -> HRESULT;
     fn release();
     fn read_mouse(HWND, &mut POINT, &mut POINT);
     fn enable_hardware_cursor() -> HRESULT;
@@ -87,9 +88,11 @@ static RENDERER: OnceLock<Renderer> = OnceLock::new();
 static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// The window that the picture goes to
 static TARGET_WINDOW: AtomicUsize = AtomicUsize::new(0);
-/// The size of the picture
+/// The size of the picture, together with the bars
 static WIDTH: AtomicI32 = AtomicI32::new(0);
 static HEIGHT: AtomicI32 = AtomicI32::new(0);
+/// Whether the game draws a 4:3 picture and black bars at its sides
+static BARS: AtomicBool = AtomicBool::new(false);
 static HARDWARE_CURSOR: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
@@ -114,6 +117,16 @@ fn set_picture_size((w, h): (i32, i32)) {
     HEIGHT.store(h, Relaxed);
 }
 
+/// How wide each of the bars is
+fn bar_width() -> i32 {
+    let (w, h) = picture_size();
+    if BARS.load(Relaxed) {
+        (w - h * 4 / 3) / 2
+    } else {
+        0
+    }
+}
+
 fn mouse() -> (POINT, POINT) {
     let (mut screen, mut client) = Default::default();
     (renderer().read_mouse)(target_window(), &mut screen, &mut client);
@@ -122,11 +135,11 @@ fn mouse() -> (POINT, POINT) {
 
 /// Which square is at this point of the picture
 fn square_at(x: i32, y: i32) -> &'static str {
-    let (w, h) = picture_size();
+    let ((w, h), bar) = (picture_size(), bar_width());
     let inside = |left, top| (left..left + 100).contains(&x) && (top..top + 100).contains(&y);
-    if inside(100, 100) {
+    if inside(bar + 100, 100) {
         "red"
-    } else if inside(w - 200, h - 200) {
+    } else if inside(w - bar - 200, h - 200) {
         "green"
     } else {
         "nothing"
@@ -236,7 +249,7 @@ fn draw_frame() -> HRESULT {
         (renderer().move_hardware_cursor)(p.x, p.y);
     }
     let (w, h) = picture_size();
-    let result = (renderer().draw)(w, h);
+    let result = (renderer().draw)(w, h, bar_width());
     sleep(Duration::from_millis(10));
     result
 }
@@ -315,6 +328,7 @@ fn run(step: &str) -> String {
                 return format!("no {missing}");
             }
         }
+        "bars" => BARS.store(true, Relaxed),
         "hardware-cursor" => {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());

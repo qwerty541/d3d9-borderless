@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::HRESULT;
 use windows::core::Result;
 
+const BLACK: u32 = 0xff000000;
 const BACKGROUND: u32 = 0xff14285a;
 const RED: u32 = 0xffe04040;
 const GREEN: u32 = 0xff40c040;
@@ -125,9 +126,10 @@ extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {
     })
 }
 
-/// Draws a frame of the game that believes its screen to be this large
+/// Draws a frame of the game that believes its screen to be this large. If `bar` is not zero, the
+/// game leaves so much of the screen black at each side.
 #[unsafe(no_mangle)]
-extern "system" fn draw(width: i32, height: i32) -> HRESULT {
+extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
     with_renderer(|renderer| {
         let device = renderer.device();
         let square = |x, y| D3DRECT {
@@ -136,15 +138,31 @@ extern "system" fn draw(width: i32, height: i32) -> HRESULT {
             x2: x + 100,
             y2: y + 100,
         };
+        let draw_into = |left: i32, right: i32| {
+            let viewport = D3DVIEWPORT9 {
+                X: left as u32,
+                Y: 0,
+                Width: (right - left) as u32,
+                Height: height as u32,
+                MinZ: 0.0,
+                MaxZ: 1.0,
+            };
+            unsafe { device.SetViewport(&viewport) }
+        };
         let clear = |count, area: *const D3DRECT, color| unsafe {
             device.Clear(count, area, D3DCLEAR_TARGET as u32, color, 1.0, 0)
         };
         unsafe {
             device.TestCooperativeLevel()?;
             device.BeginScene()?;
+            draw_into(0, width)?;
+            clear(0, null(), BLACK)?;
+            draw_into(bar, width - bar)?;
             clear(0, null(), BACKGROUND)?;
-            clear(1, &square(100, 100), RED)?;
-            clear(1, &square(width - 200, height - 200), GREEN)?;
+            clear(1, &square(bar + 100, 100), RED)?;
+            clear(1, &square(width - bar - 200, height - 200), GREEN)?;
+            // For sprites, if there were any
+            draw_into(0, width)?;
             device.EndScene()?;
             device.Present(null(), null(), HWND::default(), null())
         }

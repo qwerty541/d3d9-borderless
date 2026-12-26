@@ -295,18 +295,22 @@ def expect_click(case, game, desktop, square, x, y, expected):
                  f"not to {expected[0]},{expected[1]}", game.output())
 
 
-def check_picture(case, game, desktop, size):
-    """The picture and the mouse, while the game is running."""
-    left, top, right, bottom = desktop.picture(*size)
+def check_picture(case, game, desktop, size, bar=0):
+    """The picture and the mouse, while the game is running. `size` is how large the screen is for
+    the game, `bar` is how much of it the game leaves black at each side by itself."""
     width, height = size
+    screen = desktop.picture(width, height)
 
-    squares = [("red", 150, 150, RED), ("green", width - 150, height - 150, GREEN)]
-    on_monitor = {
-        square: (left + x * (right - left) // width, top + y * (bottom - top) // height)
-        for square, x, y, _ in squares
-    }
-    for square, _, _, color in squares:
-        expect_pixel(case, game, desktop, f"the {square} square", *on_monitor[square], color)
+    def on_monitor(x, y):
+        """Where a point of the game screen is on the monitor, rounded up."""
+        left, top, right, bottom = screen
+        return left - -x * (right - left) // width, top - -y * (bottom - top) // height
+
+    squares = [("red", bar + 150, 150, RED), ("green", width - bar - 150, height - 150, GREEN)]
+    for square, x, y, color in squares:
+        expect_pixel(case, game, desktop, f"the {square} square", *on_monitor(x, y), color)
+    left, top = on_monitor(bar, 0)
+    right, bottom = on_monitor(width - bar, height)
     for x in (left + 2, right - 3):
         for y in (top + 2, bottom - 3):
             expect_pixel(case, game, desktop, "a corner of the picture", x, y, BLUE)
@@ -324,7 +328,7 @@ def check_picture(case, game, desktop, size):
         fail(f"[{case}] the cursor can move in {clip}, not in {expected}", game.output())
 
     for square, x, y, _ in squares:
-        expect_click(case, game, desktop, square, *on_monitor[square], (x, y))
+        expect_click(case, game, desktop, square, *on_monitor(x, y), (x, y))
 
 
 def check_modes(case, game, desktop, expected):
@@ -375,14 +379,13 @@ CASES = [
 ART_OF_MURDER = ("window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768"
                  " device=windowed:1024x768:4 ")
 ART_OF_MURDER_IN_16_9 = (ART_OF_MURDER + "mode=1280x720 resize=1280x720 reset=windowed:1280x720"
-                         " frames=5 mode=1280x720 tiny-device")
+                         " frames=5 mode=1280x720 tiny-device bars")
 
 # The same after a launcher that has already changed the mode
 CASES_WITH_LAUNCHER = [
     ("mode set by a launcher", (1024, 768),
      "window=1024x768 renderer device=windowed:1024x768"),
     ("Art of Murder 2 in 4:3", (1024, 768), ART_OF_MURDER + "tiny-device"),
-    ("Art of Murder 2 in 16:9", (1280, 720), ART_OF_MURDER_IN_16_9),
 ]
 
 
@@ -430,6 +433,22 @@ class Test:
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_LAUNCHER):
             with self.game(case, steps, modes=early, launcher="1024x768") as game:
                 check_picture(case, game, self.desktop, size)
+
+    def test_bars_drawn_by_the_game(self):
+        """The game draws a 4:3 picture in the middle of a wide screen, and black bars at its
+        sides. The cursor has nothing to do there, and the game does not expect it."""
+        case = "Art of Murder 2 in 16:9"
+        if not self.wanted(case):
+            return
+        desktop, early = self.desktop, mode_was_changed_too_early(self.desktop, "1024x768")
+        with self.game(case, ART_OF_MURDER_IN_16_9, modes=early, launcher="1024x768") as game:
+            check_picture(case, game, desktop, (1280, 720), bar=160)
+            left, _, right, _ = (int(edge) for edge in desktop.ask("clip").split())
+            y = desktop.height // 2
+            for x, edge in ((left // 2, left), (right + left // 2, right - 1)):
+                cursor = desktop.ask("move", x, y)
+                if cursor != f"{edge} {y}":
+                    fail(f"[{case}] the cursor gets to {cursor} in the bar", game.output())
 
     def test_mode_changed_before_the_dll_is_loaded(self):
         case = "mode set before the DLL is loaded"
@@ -524,6 +543,7 @@ def main():
             test.test_dependencies()
             test.test_without_the_dll()
             test.test_borderless()
+            test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()
             test.test_hardware_cursor()

@@ -186,6 +186,48 @@ fn window_that_does_not_exist_is_refused() {
     assert!(window::current().is_none());
 }
 
+/// The game draws a 4:3 picture in the middle of a wide screen, and black bars at its sides
+#[test]
+fn cursor_does_not_get_into_the_bars_of_the_game() {
+    let mut view = view(rect(0, 0, 1920, 1080), (1280, 720));
+    assert_eq!(edges(view.cursor_rect()), (0, 0, 1920, 1080));
+    view.area = rect(160, 0, 1120, 720);
+    assert_eq!(edges(view.cursor_rect()), (240, 0, 1680, 1080));
+    for (monitor, game) in [
+        ((0, 540), (160, 360)),
+        ((239, 540), (160, 360)),
+        ((240, 0), (160, 0)),
+        ((960, 540), (640, 360)),
+        ((1679, 1079), (1119, 719)),
+        ((1919, 540), (1119, 360)),
+    ] {
+        let (x, y) = monitor;
+        assert_eq!(point(view.to_game(POINT { x, y })), game, "{monitor:?}");
+    }
+}
+
+/// Not one pixel more and not one less, whatever the scale is
+#[test]
+fn cursor_can_reach_every_pixel_between_the_bars() {
+    for (width, height) in [(1920, 1080), (2560, 1440), (1680, 1050), (1366, 768)] {
+        for (game, area) in [
+            ((1280, 720), rect(160, 0, 1120, 720)),
+            ((1366, 768), rect(171, 0, 1195, 768)),
+        ] {
+            let everywhere = view(rect(0, 0, width, height), game);
+            let limits = window::View { area, ..everywhere }.cursor_rect();
+            for x in 0..width {
+                let there = everywhere.to_game(POINT { x, y: height / 2 });
+                assert_eq!(
+                    (limits.left..limits.right).contains(&x),
+                    (area.left..area.right).contains(&there.x),
+                    "{game:?} on {width}x{height}, x = {x}"
+                );
+            }
+        }
+    }
+}
+
 /// A window can only be rearranged by its own thread. Waiting for it forever would hang the game.
 #[test]
 fn window_that_does_not_respond_is_given_up() {

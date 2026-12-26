@@ -46,6 +46,9 @@ pub struct View {
     pub monitor: RECT,
     /// Where the picture is on the monitor
     pub picture: RECT,
+    /// The part of the game screen that the cursor cannot leave: the whole of it, or what is
+    /// between the black bars if the game draws them by itself
+    pub area: RECT,
 }
 
 // An HWND is just an identifier, so it can be shared between threads
@@ -63,6 +66,42 @@ pub fn current() -> Option<View> {
     *VIEW.read().unwrap()
 }
 
+/// The whole game screen in its own coordinates
+pub fn whole(game: (i32, i32)) -> RECT {
+    RECT {
+        left: 0,
+        top: 0,
+        right: game.0,
+        bottom: game.1,
+    }
+}
+
+/// The game has drawn into this part of its screen lately. The mode is there to be sure that it has
+/// not changed since.
+pub fn set_area(game: (i32, i32), area: RECT) {
+    let mut view = VIEW.write().unwrap();
+    let Some(view) = view.as_mut().filter(|view| view.game == game) else {
+        return;
+    };
+    if edges(&view.area) != edges(&area) {
+        view.area = area;
+        crate::log!(
+            "the cursor stays in {}x{} at ({}, {}) of the game screen",
+            area.right - area.left,
+            area.bottom - area.top,
+            area.left,
+            area.top
+        );
+    }
+}
+
+/// The first pixel of the monitor that belongs to pixel `v` of the game, along one axis. The
+/// picture goes from `from` to `to` on the monitor and is `size` pixels large for the game.
+fn first_pixel(v: i32, from: i32, to: i32, size: i32) -> i32 {
+    // The division is rounded up
+    from - (-v * (to - from)).div_euclid(size)
+}
+
 impl View {
     pub fn manages(&self, hwnd: HWND) -> bool {
         hwnd == self.root || hwnd == self.target
@@ -70,12 +109,26 @@ impl View {
 
     /// A point on the monitor -> a point on the game screen
     pub fn to_game(self, p: POINT) -> POINT {
-        let axis = |v: i32, from: i32, to: i32, size: i32| {
-            ((v - from) * size / (to - from).max(1)).clamp(0, size - 1)
-        };
+        let (picture, area) = (self.picture, self.area);
+        let axis = |v: i32, from: i32, to: i32, size: i32| (v - from) * size / (to - from).max(1);
+        let x = axis(p.x, picture.left, picture.right, self.game.0);
+        let y = axis(p.y, picture.top, picture.bottom, self.game.1);
         POINT {
-            x: axis(p.x, self.picture.left, self.picture.right, self.game.0),
-            y: axis(p.y, self.picture.top, self.picture.bottom, self.game.1),
+            x: x.clamp(area.left, area.right - 1),
+            y: y.clamp(area.top, area.bottom - 1),
+        }
+    }
+
+    /// Where the cursor can move on the monitor
+    pub fn cursor_rect(&self) -> RECT {
+        let (picture, area) = (self.picture, self.area);
+        let x = |v| first_pixel(v, picture.left, picture.right, self.game.0);
+        let y = |v| first_pixel(v, picture.top, picture.bottom, self.game.1);
+        RECT {
+            left: x(area.left),
+            top: y(area.top),
+            right: x(area.right),
+            bottom: y(area.bottom),
         }
     }
 
@@ -83,10 +136,9 @@ impl View {
     /// leads back to exactly the same point, unless the monitor is smaller than the game screen.
     pub fn to_screen(self, p: POINT) -> POINT {
         let axis = |v: i32, from: i32, to: i32, size: i32| {
-            // The first pixel that belongs to `v`, with the division rounded up
-            let first = |v: i32| -(-v * (to - from)).div_euclid(size);
-            let last = (first(v + 1) - 1).max(first(v));
-            from + (first(v) + last).div_euclid(2)
+            let first = first_pixel(v, from, to, size);
+            let last = (first_pixel(v + 1, from, to, size) - 1).max(first);
+            first + (last - first) / 2
         };
         POINT {
             x: axis(p.x, self.picture.left, self.picture.right, self.game.0),
@@ -112,16 +164,16 @@ impl View {
         }
     }
 
-    /// Keeps the cursor inside the picture while the game is active
+    /// Keeps the cursor where the game expects it while the game is active
     pub fn confine_cursor(&self) {
         unsafe {
             if GetForegroundWindow() != self.root {
                 return;
             }
-            let mut now = RECT::default();
+            let (mut now, wanted) = (RECT::default(), self.cursor_rect());
             GetClipCursor(&mut now);
-            if edges(&now) != edges(&self.picture) {
-                ClipCursor(&self.picture);
+            if edges(&now) != edges(&wanted) {
+                ClipCursor(&wanted);
             }
         }
     }
@@ -215,6 +267,7 @@ pub unsafe fn enter(
         game,
         monitor: info.rcMonitor,
         picture: fit(info.rcMonitor, game),
+        area: whole(game),
     };
     *VIEW.write().unwrap() = Some(view);
 
@@ -267,6 +320,7 @@ pub unsafe fn change_mode(game: (i32, i32)) {
     };
     view.game = game;
     view.picture = fit(view.monitor, game);
+    view.area = whole(game);
     *VIEW.write().unwrap() = Some(view);
     ask_to_arrange(view.root, false);
     // Windows tells every window about a new mode before ChangeDisplaySettings returns

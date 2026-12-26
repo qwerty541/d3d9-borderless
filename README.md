@@ -7,7 +7,7 @@ window that covers the whole monitor instead:
 
 - the display mode never changes;
 - the picture is as large as possible and keeps its aspect ratio, with black bars around;
-- clicks land where they should;
+- clicks land where they should, and the cursor does not get lost in the black bars;
 - Alt+Tab works as with any other window.
 
 Unlike wrappers that only replace Direct3D, it also handles games that switch the display mode by themselves.

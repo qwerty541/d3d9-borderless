@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
@@ -47,6 +48,18 @@ pub struct PresentParams {
 // Nothing but numbers and a window handle inside
 unsafe impl Send for PresentParams {}
 
+/// D3DVIEWPORT9 from d3d9types.h: the part of the screen that the game is going to draw into
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Viewport {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub min_z: f32,
+    pub max_z: f32,
+}
+
 const D3DFMT_UNKNOWN: u32 = 0;
 // Windowed mode accepts only these three presentation intervals
 const INTERVAL_DEFAULT: u32 = 0;
@@ -68,6 +81,7 @@ type Reset = unsafe extern "system" fn(Object, *mut PresentParams) -> HRESULT;
 type SetCursorPosition = unsafe extern "system" fn(Object, i32, i32, u32);
 type Present =
     unsafe extern "system" fn(Object, *const c_void, *const c_void, HWND, *const c_void) -> HRESULT;
+type SetViewport = unsafe extern "system" fn(Object, *const Viewport) -> HRESULT;
 
 // Method indices in the IDirect3D9 vtable, from d3d9.h
 const GET_ADAPTER_MONITOR: usize = 15;
@@ -78,6 +92,7 @@ const RELEASE: usize = 2;
 const SET_CURSOR_POSITION: usize = 11;
 const RESET: usize = 16;
 const PRESENT: usize = 17;
+const SET_VIEWPORT: usize = 47;
 
 /// What is known about one device
 #[derive(Clone, Copy)]
@@ -273,6 +288,7 @@ unsafe extern "system" fn create_device(
         com::replace(*out, SET_CURSOR_POSITION, set_cursor_position as *const ());
         com::replace(*out, RESET, reset as *const ());
         com::replace(*out, PRESENT, present as *const ());
+        com::replace(*out, SET_VIEWPORT, set_viewport as *const ());
         device.object = *out as usize;
         remember(device);
         if borderless {
@@ -319,6 +335,43 @@ unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, flag
     real(this, p.x, p.y, flags)
 }
 
+/// The part of the game screen between two black bars that the game draws by itself, if this is
+/// what the viewport looks like: a picture for an old monitor in the middle of a wide screen. A
+/// narrower one could be a playing field with something useful at its sides.
+pub fn between_bars(viewport: Viewport, game: (i32, i32)) -> Option<RECT> {
+    let [left, top, width, height] =
+        [viewport.x, viewport.y, viewport.width, viewport.height].map(|v| v as i32);
+    let (right, bottom) = (left.saturating_add(width), top.saturating_add(height));
+    let full_height = (top, bottom) == (0, game.1);
+    let in_the_middle = left > 0 && (game.0 - right - left).abs() <= 1;
+    // 5:4 or wider, rounded
+    let wide_enough = (width + 1) * 4 >= height * 5;
+    (full_height && in_the_middle && wide_enough).then_some(RECT {
+        left,
+        top,
+        right,
+        bottom,
+    })
+}
+
+/// Where the game has been drawing since the last check, with its display mode. The bars themselves
+/// are drawn into the whole screen, so one viewport between them is enough to know about them.
+static DRAWN: Mutex<Option<((i32, i32), RECT)>> = Mutex::new(None);
+
+unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) -> HRESULT {
+    let real: SetViewport = transmute(com::original(this, SET_VIEWPORT));
+    if let (Some(view), Some(viewport)) = (view_of(this), viewport.as_ref()) {
+        let mut drawn = DRAWN.lock().unwrap();
+        match between_bars(*viewport, view.game) {
+            Some(area) => *drawn = Some((view.game, area)),
+            None => {
+                drawn.get_or_insert((view.game, window::whole(view.game)));
+            }
+        }
+    }
+    real(this, viewport)
+}
+
 /// The game already has a windowed device and only now asked for a display mode
 unsafe fn enter_late(this: Object) -> Option<View> {
     let mut device = find(this)?;
@@ -353,9 +406,13 @@ unsafe extern "system" fn present(
     let Some(view) = view else {
         return real(this, src, dst, hwnd, dirty);
     };
-    // Windows drops the cursor clip when the active window changes, so put it back
     if time_to_check {
-        view.confine_cursor();
+        let drawn = DRAWN.lock().unwrap().take();
+        if let Some((game, area)) = drawn {
+            window::set_area(game, area);
+        }
+        // Windows drops the cursor clip when the active window changes, so put it back
+        window::current().unwrap_or(view).confine_cursor();
         view.clean_bars();
     }
     // The whole frame goes to the canvas; Direct3D itself stretches it to the size of that window
