@@ -3,7 +3,8 @@
 //!
 //! - `window=1024x768` creates the main window, `child` a window for the picture inside it;
 //! - `renderer` loads the renderer, and `d3d9.dll` together with it;
-//! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=1024x768` looks it up by name;
+//! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=` looks the function up by name,
+//!   `plugin-mode=` loads one more plug-in and leaves the call to it;
 //! - `resize=1280x720` resizes the main window, `topmost` puts it over all others;
 //! - `device=fullscreen:1024x768` or `device=windowed:1024x768` creates the device, `:4` at the end
 //!   asks for multisampling; `reset=` takes the same values;
@@ -73,7 +74,9 @@ macro_rules! renderer {
 renderer! {
     fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
     fn create_tiny_device(HWND) -> HRESULT;
+    fn change_mode(&DEVMODEA) -> i32;
     fn draw(i32, i32) -> HRESULT;
+    fn release();
     fn read_mouse(HWND, &mut POINT, &mut POINT);
     fn enable_hardware_cursor() -> HRESULT;
     fn move_hardware_cursor(i32, i32);
@@ -171,14 +174,12 @@ fn create_window(parent: Option<HWND>, style: WINDOW_STYLE, (w, h): (i32, i32)) 
     }
 }
 
-fn load_renderer() {
+fn load_plugin(file: &str) -> Renderer {
     let mut path = env::current_exe().unwrap();
-    path.set_file_name(r"plugins\renderer.dll");
+    path.set_file_name("plugins");
+    path.push(file);
     let path = format!("{}\0", path.display());
-    unsafe {
-        let module = LoadLibraryA(PCSTR(path.as_ptr())).expect("cannot load the renderer");
-        let _ = RENDERER.set(Renderer::find(module));
-    }
+    unsafe { Renderer::find(LoadLibraryA(PCSTR(path.as_ptr())).expect("cannot load a plug-in")) }
 }
 
 fn size(value: &str) -> (i32, i32) {
@@ -278,13 +279,20 @@ fn run(step: &str) -> String {
             let window = create_window(Some(main_window()), WS_CHILD, picture_size());
             TARGET_WINDOW.store(window.0 as usize, Relaxed);
         }
-        "renderer" => load_renderer(),
+        "renderer" => {
+            let _ = RENDERER.set(load_plugin("renderer.dll"));
+        }
         "mode" => {
             let mode = devmode(value);
             let result = unsafe { ChangeDisplaySettingsA(Some(&mode), CDS_FULLSCREEN) };
             return result.0.to_string();
         }
         "dynamic-mode" => return change_mode_by_name(&devmode(value)).0.to_string(),
+        "plugin-mode" => {
+            // A copy of the renderer, which comes after `d3d9.dll` and not together with it
+            let logic = load_plugin("logic.dll");
+            return (logic.change_mode)(&devmode(value)).to_string();
+        }
         "resize" => {
             let (w, h) = size(value);
             let _ = unsafe { SetWindowPos(main_window(), None, 0, 0, w, h, SWP_NOZORDER) };
@@ -354,4 +362,8 @@ fn main() {
         result.0
     );
     unsafe { ChangeDisplaySettingsA(None, CDS_TYPE(0)) };
+    (renderer().release)();
+    // Direct3D of Wine has a thread of its own, which is ending now. If the process ended at the
+    // same moment, it could hang.
+    sleep(Duration::from_millis(200));
 }

@@ -10,6 +10,9 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D9::*;
+use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
+use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
+use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::HRESULT;
@@ -146,6 +149,18 @@ extern "system" fn draw(width: i32, height: i32) -> HRESULT {
             device.Present(null(), null(), HWND::default(), null())
         }
     })
+}
+
+/// Changes the display mode on its own, as a plug-in may do too
+#[unsafe(no_mangle)]
+extern "system" fn change_mode(mode: &DEVMODEA) -> i32 {
+    unsafe { ChangeDisplaySettingsA(Some(mode), CDS_FULLSCREEN) }.0
+}
+
+/// Gives everything back to Direct3D
+#[unsafe(no_mangle)]
+extern "system" fn release() {
+    *RENDERER.lock().unwrap() = None;
 }
 
 /// The mouse as a plug-in sees it: on the screen and in the window

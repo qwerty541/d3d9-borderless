@@ -6,7 +6,9 @@
 //! - `mode`: the current display mode, such as `1920x1080`;
 //! - `modes`: every mode that there has been since the last `modes`;
 //! - `pixel X Y`: the color of a point on the monitor, such as `ff0000`;
-//! - `click X Y`: moves the mouse there and presses the left button;
+//! - `cursor`: where the cursor is;
+//! - `move X Y`: moves the cursor there and tells where it is a moment later;
+//! - `click X Y`: the same, but also presses the left button;
 //! - `clip`: the rectangle that the cursor cannot leave;
 //! - `game`: the rectangle of the game window, then its state;
 //! - `leave`: switches to another window, `return`: switches back to the game;
@@ -23,6 +25,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::LRESULT;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
@@ -39,8 +42,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS;
 use windows::Win32::UI::Input::KeyboardAndMouse::KEYBDINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_KEYUP;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS;
+use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_ABSOLUTE;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTDOWN;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTUP;
+use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::SendInput;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
@@ -90,20 +95,22 @@ fn pixel(x: i32, y: i32) -> String {
     )
 }
 
-fn send(input: INPUT) {
-    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+fn send(inputs: &[INPUT]) {
+    unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     sleep(Duration::from_millis(60));
 }
 
-fn press_button(flags: MOUSE_EVENT_FLAGS) {
+fn mouse(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     let mi = MOUSEINPUT {
+        dx,
+        dy,
         dwFlags: flags,
         ..Default::default()
     };
-    send(INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 { mi },
-    });
+    }
 }
 
 fn press_alt(flags: KEYBD_EVENT_FLAGS) {
@@ -112,19 +119,43 @@ fn press_alt(flags: KEYBD_EVENT_FLAGS) {
         dwFlags: flags,
         ..Default::default()
     };
-    send(INPUT {
+    send(&[INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki },
-    });
+    }]);
+}
+
+fn cursor() -> Result<String> {
+    let mut now = POINT::default();
+    unsafe { GetCursorPos(&mut now)? };
+    Ok(format!("{} {}", now.x, now.y))
+}
+
+/// Moves the cursor, gives the game time to notice it and tells where the cursor is then
+fn move_cursor(x: i32, y: i32) -> Result<String> {
+    // Under Wine a late event of the X server can bring the cursor back, so try more than once
+    for _ in 0..5 {
+        unsafe { SetCursorPos(x, y)? };
+        sleep(Duration::from_millis(150));
+        if cursor()? == format!("{x} {y}") {
+            break;
+        }
+    }
+    cursor()
 }
 
 fn click(x: i32, y: i32) -> Result<String> {
-    unsafe { SetCursorPos(x, y)? };
-    // The game should notice where the cursor is before the click
-    sleep(Duration::from_millis(150));
-    press_button(MOUSEEVENTF_LEFTDOWN);
-    press_button(MOUSEEVENTF_LEFTUP);
-    Ok("done".to_string())
+    let answer = move_cursor(x, y);
+    // The same event can still come before the click, unless both are sent at once. The monitor is
+    // 65536 units wide and high, and Windows rounds down.
+    let units = |v: i32, size| v * 65536 / unsafe { GetSystemMetrics(size) } + 1;
+    let (dx, dy) = (units(x, SM_CXSCREEN), units(y, SM_CYSCREEN));
+    send(&[
+        mouse(dx, dy, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
+        mouse(0, 0, MOUSEEVENTF_LEFTDOWN),
+    ]);
+    send(&[mouse(0, 0, MOUSEEVENTF_LEFTUP)]);
+    answer
 }
 
 fn describe(r: RECT) -> String {
@@ -243,6 +274,8 @@ fn main() {
                 Ok(answer)
             }
             "pixel" => Ok(pixel(number(1), number(2))),
+            "cursor" => cursor(),
+            "move" => move_cursor(number(1), number(2)),
             "click" => click(number(1), number(2)),
             "clip" => clip(),
             "game" => describe_game(),
