@@ -286,8 +286,8 @@ as soon as it is loaded.
 [   1.293] CreateDevice: ok, the device is windowed
 ```
 
-The game asks for a *windowed* device of 1024x768, and the monitor is already in that mode although nobody in this
-process has requested it. The third way from the table above: the mode was set before the DLL got here.
+The game asks for a *windowed* device of 1024x768, and the monitor is already in that mode. The third way from the table
+above: `player.exe` has set it before it loaded the renderer, and this DLL together with the renderer.
 
 ```text
 [   1.293] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
