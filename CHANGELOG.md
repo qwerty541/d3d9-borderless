@@ -10,10 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The option `-d3d9-borderless` in the command line of a game lets its regular window cover the monitor too. In Art of Murder: Hunt for the Puppeteer it keeps the desktop icons in place, because in a window the game does not touch the display mode.
+- The log names the modules in the process that belong neither to the game nor to Windows, such as overlays.
 
 ### Changed
 
 - The project is dual-licensed now, under the Apache License 2.0 or the MIT license, at your option. Before, it was the MIT license alone.
+
+### Fixed
+
+- A game no longer hangs at the start if an overlay is in it, such as that of Steam. The overlay and this DLL replaced the same method of Direct3D and could end up calling each other forever.
 
 ### Documentation
 

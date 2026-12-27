@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
@@ -19,6 +20,7 @@ use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE;
 use windows_sys::Win32::System::Memory::VirtualProtect;
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
+use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -73,9 +75,8 @@ pub fn replacement_for(address: usize) -> Option<usize> {
     Some(hook.replacement)
 }
 
-/// Walks through all loaded game modules. Safe to call repeatedly: patched entries are skipped.
-pub fn patch_game_modules() {
-    let Some(setup) = SETUP.get() else { return };
+/// Everything that is loaded into the process
+fn modules() -> impl Iterator<Item = HMODULE> {
     let mut modules: [HMODULE; 512] = [null_mut(); 512];
     let mut bytes = 0;
     unsafe {
@@ -86,9 +87,15 @@ pub fn patch_game_modules() {
             &mut bytes,
         )
     };
-    let count = (bytes as usize / size_of::<HMODULE>()).min(modules.len());
+    modules
+        .into_iter()
+        .take(bytes as usize / size_of::<HMODULE>())
+}
 
-    for &module in &modules[..count] {
+/// Walks through all loaded game modules. Safe to call repeatedly: patched entries are skipped.
+pub fn patch_game_modules() {
+    let Some(setup) = SETUP.get() else { return };
+    for module in modules() {
         if module as usize == setup.own_module {
             continue;
         }
@@ -101,6 +108,30 @@ pub fn patch_game_modules() {
             let file = path.file_name().unwrap_or_default().to_string_lossy();
             crate::log!("patched {file}: {}", patched.join(", "));
         }
+    }
+}
+
+/// The names of the modules that belong neither to the game nor to Windows, such as overlays
+pub fn foreign_modules(game_dir: &Path) -> Vec<String> {
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let windows = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    modules()
+        .map(module_path)
+        .filter(|path| !is_inside(path, game_dir) && !is_inside(path, &windows))
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// Writes them down whenever there are others than before. They are the first to look at when a game
+/// misbehaves.
+pub fn log_foreign_modules() {
+    static KNOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let Some(setup) = SETUP.get() else { return };
+    let (now, mut known) = (foreign_modules(&setup.game_dir), KNOWN.lock().unwrap());
+    if *known != now {
+        crate::log!("also in the process: {}", now.join(", "));
+        *known = now;
     }
 }
 

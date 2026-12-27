@@ -4,6 +4,8 @@
 //! The picture is a blue screen with a red square near the upper left corner and a green one near
 //! the lower right corner.
 
+mod overlay;
+
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -29,6 +31,8 @@ struct Renderer {
     /// Devices that have nothing to do with the picture
     tiny: Vec<IDirect3DDevice9>,
     params: D3DPRESENT_PARAMETERS,
+    /// Whether to change the viewport by way of a state block
+    state_blocks: bool,
 }
 
 // The player calls everything from one thread
@@ -43,6 +47,7 @@ fn with_renderer(f: impl FnOnce(&mut Renderer) -> Result<()>) -> HRESULT {
         device: None,
         tiny: Vec::new(),
         params: D3DPRESENT_PARAMETERS::default(),
+        state_blocks: false,
     });
     f(renderer).into()
 }
@@ -71,6 +76,13 @@ impl Renderer {
     fn device(&self) -> &IDirect3DDevice9 {
         self.device.as_ref().expect("the device comes first")
     }
+}
+
+/// Asks for a Direct3D object and gives it back, as games do that want to know the adapters first
+#[unsafe(no_mangle)]
+extern "system" fn count_adapters() -> u32 {
+    let direct3d = unsafe { Direct3DCreate9(D3D_SDK_VERSION) }.expect("no Direct3D 9");
+    unsafe { direct3d.GetAdapterCount() }
 }
 
 /// Creates the main device, or resets it if `reset` is true
@@ -138,6 +150,7 @@ extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
             x2: x + 100,
             y2: y + 100,
         };
+        let state_blocks = renderer.state_blocks;
         let draw_into = |left: i32, right: i32| {
             let viewport = D3DVIEWPORT9 {
                 X: left as u32,
@@ -147,7 +160,20 @@ extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
                 MinZ: 0.0,
                 MaxZ: 1.0,
             };
-            unsafe { device.SetViewport(&viewport) }
+            unsafe {
+                if !state_blocks {
+                    return device.SetViewport(&viewport);
+                }
+                device.BeginStateBlock()?;
+                device.SetViewport(&viewport)?;
+                let block = device.EndStateBlock()?;
+                // The block has only been written down, so this is the viewport until `Apply`
+                device.SetViewport(&D3DVIEWPORT9 {
+                    Width: 1,
+                    ..viewport
+                })?;
+                block.Apply()
+            }
         };
         let clear = |count, area: *const D3DRECT, color| unsafe {
             device.Clear(count, area, D3DCLEAR_TARGET as u32, color, 1.0, 0)
@@ -167,6 +193,16 @@ extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
             device.Present(null(), null(), HWND::default(), null())
         }
     })
+}
+
+/// From now on the viewport is recorded into a state block and applied from there. The helper
+/// library of Direct3D draws sprites and fonts like that.
+#[unsafe(no_mangle)]
+extern "system" fn use_state_blocks() {
+    let _ = with_renderer(|renderer| {
+        renderer.state_blocks = true;
+        Ok(())
+    });
 }
 
 /// Changes the display mode on its own, as a plug-in may do too

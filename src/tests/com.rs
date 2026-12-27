@@ -64,3 +64,25 @@ fn objects_with_their_own_vtables_keep_their_own_originals() {
         assert_eq!((com::original(a, 0), com::original(b, 0)), (10, 30));
     }
 }
+
+/// The vtable of a class, a constant in the library, as Direct3D of Wine has it
+static SHARED: [usize; 3] = [10, 20, 30];
+
+#[test]
+fn object_gets_a_vtable_of_its_own_only_if_it_has_to_share_one() {
+    let shared = || [SHARED.as_ptr() as usize];
+    let (mut a, mut b) = (shared(), shared());
+    let (a, b) = (pointer(&mut a), pointer(&mut b));
+    let mut vtable = vec![40, 50];
+    let mut own = object(&mut vtable);
+    unsafe {
+        com::own_vtable(a);
+        com::replace(a, 1, NEW);
+        assert_eq!((com::method(a, 1), com::original(a, 1)), (0x9999, 20));
+        assert_eq!([0, 2].map(|i| com::method(a, i)), [10, 30]);
+        assert_eq!([0, 1, 2].map(|i| com::method(b, i)), [10, 20, 30]);
+
+        com::own_vtable(pointer(&mut own));
+    }
+    assert_eq!(own[0], vtable.as_ptr() as usize);
+}

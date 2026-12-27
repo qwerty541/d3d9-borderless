@@ -5,6 +5,7 @@
 //! a borderless window, and lets the game believe that it got the screen it asked for.
 //!
 //! - `screen`: the Windows functions as the game sees them (display mode, window size, mouse);
+//! - `factory`: the Direct3D object that the game gets instead of the real one;
 //! - `device`: the Direct3D methods that turn fullscreen into a window;
 //! - `window`: the borderless window and the mapping of coordinates;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
@@ -21,6 +22,7 @@ compile_error!("32-bit Windows only: build for i686-pc-windows-gnu or i686-pc-wi
 
 mod com;
 mod device;
+mod factory;
 mod iat;
 mod log;
 mod screen;
@@ -28,8 +30,12 @@ mod screen;
 mod tests;
 mod window;
 
+use com::Object;
+use iat::Hook;
+use std::cell::Cell;
 use std::ffi::CStr;
 use std::ffi::c_void;
+use std::hint::black_box;
 use std::mem::transmute;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
@@ -64,7 +70,13 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
                 );
                 device::EXPAND_WINDOWS.store(true, Relaxed);
             }
-            iat::init(module, dir, screen::hooks());
+            let mut hooks = screen::hooks();
+            hooks.push(Hook {
+                dll: c"d3d9.dll",
+                name: c"Direct3DCreate9",
+                replacement: direct3d_create9 as *const () as usize,
+            });
+            iat::init(module, dir, hooks);
         }
     }
     1
@@ -85,14 +97,41 @@ unsafe fn real(name: &CStr) -> usize {
     GetProcAddress(module as HMODULE, name.as_ptr() as *const u8).map_or(0, |f| f as usize)
 }
 
+type Direct3DCreate = unsafe extern "system" fn(u32) -> Object;
+
+thread_local! {
+    /// Whether `direct3d_create9` is at work, which wraps the object by itself
+    // It is `const` already, but clippy does not see that on this target
+    #[allow(clippy::missing_const_for_thread_local)]
+    static WRAPPED_LATER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The function that programs find in this DLL
 #[unsafe(no_mangle)]
-unsafe extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
-    let create: unsafe extern "system" fn(u32) -> *mut c_void = transmute(real(c"Direct3DCreate9"));
+#[inline(never)]
+unsafe extern "system" fn Direct3DCreate9(sdk_version: u32) -> Object {
+    let create: Direct3DCreate = transmute(real(c"Direct3DCreate9"));
     let d3d = create(sdk_version);
-    if !d3d.is_null() {
-        device::hook_factory(d3d);
+    if d3d.is_null() || WRAPPED_LATER.get() {
+        return d3d;
     }
-    d3d
+    factory::wrap(d3d)
+}
+
+/// The function that the modules of the game get instead, by way of their import tables.
+///
+/// An overlay may have put itself in front of the function above, too, and looks for `CreateDevice`
+/// in whatever comes out. It has to find the real method there, see `factory`. So the object is
+/// wrapped here, where nobody but the game is going to see it.
+unsafe extern "system" fn direct3d_create9(sdk_version: u32) -> Object {
+    WRAPPED_LATER.set(true);
+    // The compiler must not skip the beginning of the function: this is where the overlay is
+    let d3d = black_box(Direct3DCreate9 as Direct3DCreate)(sdk_version);
+    WRAPPED_LATER.set(false);
+    if d3d.is_null() {
+        return d3d;
+    }
+    factory::wrap(d3d)
 }
 
 /// The other exports go straight to the real library: a game module may import any of them.

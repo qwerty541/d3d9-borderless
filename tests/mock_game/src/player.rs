@@ -5,6 +5,10 @@
 //! - `framed=1024x768` creates a regular window instead: the size is that of its client area, and
 //!   `client=1280x720` gives it another one;
 //! - `renderer` loads the renderer, and `d3d9.dll` together with it;
+//! - `adapters` asks Direct3D how many adapters there are;
+//! - `overlay=jumps:game` lets an overlay in, which gets to Direct3D by way of the `d3d9.dll` that
+//!   the game has loaded. `windows` instead of `game` means the one of Windows, `both` means both.
+//!   `slots` instead of `jumps` is another way to replace methods (see overlay.rs);
 //! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=` looks the function up by name,
 //!   `plugin-mode=` loads one more plug-in and leaves the call to it;
 //! - `resize=1280x720` resizes the main window, `topmost` puts it over all others;
@@ -13,6 +17,7 @@
 //! - `tiny-device` creates one more device, as some games do for their own needs;
 //! - `exports` looks for every function that `d3d9.dll` should have;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
+//! - `state-blocks` makes it change the viewport by way of state blocks;
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `frames=30` draws some frames before the next step.
 //!
@@ -78,17 +83,23 @@ macro_rules! renderer {
 
 renderer! {
     fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
+    fn count_adapters() -> u32;
     fn create_tiny_device(HWND) -> HRESULT;
+    fn use_state_blocks();
     fn change_mode(&DEVMODEA) -> i32;
     fn draw(i32, i32, i32) -> HRESULT;
     fn release();
     fn read_mouse(HWND, &mut POINT, &mut POINT);
     fn enable_hardware_cursor() -> HRESULT;
     fn move_hardware_cursor(i32, i32);
+    fn start_overlay(bool, bool, bool);
+    fn frames_with_overlay() -> u32;
 }
 
 // The window procedure has no other way to get to these. Everything runs on one thread.
 static RENDERER: OnceLock<Renderer> = OnceLock::new();
+/// The same code once more, but this copy is not in the folder of the game
+static OVERLAY: OnceLock<Renderer> = OnceLock::new();
 static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// The window that the picture goes to
 static TARGET_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -202,10 +213,9 @@ fn with_frame((w, h): (i32, i32)) -> (i32, i32) {
     (rect.right - rect.left, rect.bottom - rect.top)
 }
 
-fn load_plugin(file: &str) -> Renderer {
-    let mut path = env::current_exe().unwrap();
-    path.set_file_name("plugins");
-    path.push(file);
+/// `file` is relative to the folder of the game
+fn load(file: &str) -> Renderer {
+    let path = env::current_exe().unwrap().with_file_name(file);
     let path = format!("{}\0", path.display());
     unsafe { Renderer::find(LoadLibraryA(PCSTR(path.as_ptr())).expect("cannot load a plug-in")) }
 }
@@ -312,7 +322,17 @@ fn run(step: &str) -> String {
             TARGET_WINDOW.store(window.0 as usize, Relaxed);
         }
         "renderer" => {
-            let _ = RENDERER.set(load_plugin("renderer.dll"));
+            let _ = RENDERER.set(load(r"plugins\renderer.dll"));
+        }
+        "adapters" => {
+            if (renderer().count_adapters)() == 0 {
+                return "none".to_string();
+            }
+        }
+        "overlay" => {
+            let (way, library) = value.split_once(':').expect("no library");
+            let overlay = OVERLAY.get_or_init(|| load(r"..\overlay.dll"));
+            (overlay.start_overlay)(way == "jumps", library != "windows", library != "game");
         }
         "mode" => {
             let mode = devmode(value);
@@ -322,7 +342,7 @@ fn run(step: &str) -> String {
         "dynamic-mode" => return change_mode_by_name(&devmode(value)).0.to_string(),
         "plugin-mode" => {
             // A copy of the renderer, which comes after `d3d9.dll` and not together with it
-            let logic = load_plugin("logic.dll");
+            let logic = load(r"plugins\logic.dll");
             return (logic.change_mode)(&devmode(value)).to_string();
         }
         "resize" | "client" => {
@@ -353,6 +373,7 @@ fn run(step: &str) -> String {
             }
         }
         "bars" => BARS.store(true, Relaxed),
+        "state-blocks" => (renderer().use_state_blocks)(),
         "hardware-cursor" => {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());
@@ -399,6 +420,12 @@ fn main() {
         "drew {frames} frames, the last result is {:#010x}",
         result.0
     );
+    if let Some(overlay) = OVERLAY.get() {
+        println!(
+            "the overlay was in {} frames",
+            (overlay.frames_with_overlay)()
+        );
+    }
     unsafe { ChangeDisplaySettingsA(None, CDS_TYPE(0)) };
     (renderer().release)();
     // Direct3D of Wine has a thread of its own, which is ending now. If the process ended at the

@@ -58,7 +58,7 @@ sequenceDiagram
     P-->>G: success, nothing has happened
     G->>P: Direct3DCreate9
     P->>S: Direct3DCreate9
-    P->>P: replaces CreateDevice in the vtable
+    P-->>G: a wrapper with another CreateDevice
     G->>P: CreateDevice(1024x768)
     P->>W: rearranges the windows, creates the canvas
     P->>S: CreateDevice(1024x768, windowed, canvas)
@@ -103,24 +103,63 @@ name gets the replacements too.
 | `GetWindowLong` (A and W) | The styles that the game has given to its regular window, the truth for everything else |
 | `LoadLibrary`, `…Ex` (A and W) | The module, with its imports already patched |
 | `GetProcAddress` | A replacement, if there is one |
+| `Direct3DCreate9` of `d3d9.dll` | A wrapper, see [Overlays](#overlays) |
 
 ## Replacing Direct3D methods
 
-*`com.rs` and `device.rs`*
+*`factory.rs`, `com.rs` and `device.rs`*
 
-A Direct3D object starts with a pointer to a table of its methods, the vtable. The methods are replaced right there, by
-their indices from `d3d9.h`:
+A Direct3D object starts with a pointer to a table of its methods, the vtable. Two kinds of objects matter here:
+
+- **`IDirect3D9`**, which creates the devices. On Windows all such objects share one vtable, so a change in there would
+  concern everybody in the process. The game gets a wrapper instead, an object with a vtable of its own: `CreateDevice`
+  is ours, and the other methods go on to the real object.
+- **`IDirect3DDevice9`**, the device. On Windows every device carries its own vtable inside, and Direct3D switches some
+  of the methods by itself while a game records a state block. So the methods are replaced right there, and no other
+  device is concerned. In Wine all devices share a vtable, so the device gets a copy of it first.
+
+The methods are found by their indices from `d3d9.h`:
 
 | Method | Index | Why |
 | --- | --- | --- |
 | `IDirect3D9::CreateDevice` | 16 | To turn fullscreen into a window |
-| `IDirect3DDevice9::Reset` | 16 | The same, when the resolution changes |
+| `IDirect3DDevice9::GetDirect3D` | 6 | To return the wrapper, the object that the game knows |
+| `IDirect3DDevice9::Reset` | 16 | The same as for `CreateDevice`, when the resolution changes |
 | `IDirect3DDevice9::Present` | 17 | To send the frame to the canvas |
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
 | `IDirect3DDevice9::Release` | 2 | To know when a device is gone |
 
-Whether two objects share a vtable is up to Direct3D, so the originals are remembered for each slot of each vtable.
+### Overlays
+
+Steam and other programs load a DLL into the game to draw over its picture. Such an overlay needs the same functions as
+this DLL. It puts a jump to its own code at the beginning of `Direct3DCreate9`, looks into the vtable of the object that
+comes out, and does the same with the `CreateDevice` that it finds there, then with `Reset` and `Present` of the device.
+For each of them it remembers one original.
+
+The first versions of this DLL put their own `CreateDevice` into the vtable that all the objects share. The overlay
+found the real method there for the first object and ours for the next one. It took both for originals and remembered
+the last one, so from then on a call never got anywhere:
+
+```text
+game → this DLL → Direct3D, which begins with a jump to the overlay → its original, this DLL → Direct3D → …
+```
+
+The game hung, and the log was full of `CreateDevice`, each time for the canvas from the time before.
+
+An overlay must therefore never find a function of this DLL. The real `IDirect3D9` stays as Direct3D has made it, and
+the wrapper appears at the last moment. The overlay may be in the `Direct3DCreate9` of Windows or in the one that this
+DLL exports. The game calls neither of them directly: the import tables of its modules lead to one more function, which
+calls the exported one and wraps the result. What comes before that shows the overlay nothing but real objects. A device
+is treated in the same way: the overlay is done with it by the time the real `CreateDevice` returns.
+
+So the calls go through everybody once, and the overlay works as in any windowed game:
+
+```text
+game → this DLL → overlay → Direct3D
+```
+
+The log has a line `also in the process: …` with the names of such modules.
 
 ### Which device is meant for the whole screen
 
@@ -351,7 +390,8 @@ The game puts back a mode that has never changed, and ends.
   of Direct3D: it writes down how it is called.
 - **The integration test** (`scripts/integration_test.py`) starts a mock game (`tests/mock_game/`) that goes fullscreen in
   every way described above, with real devices. Another program looks at the desktop from outside: display mode, colors
-  of pixels, results of clicks. The same game is also run without the DLL, to prove that the test can see a mode change.
+  of pixels, results of clicks. The same game is also run without the DLL, to prove that the test can see a mode change,
+  and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described above.
 
 Both run on Windows, and under Wine on Linux. The README has the commands.
 
@@ -372,7 +412,7 @@ launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x7
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
 - Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below the
-  picture there may be a text to click on.
+  picture there may be a text to click on. The bars are not noticed if the game sets its viewports with state blocks.
 - A regular window with a menu keeps it, and the picture is too low by the height of the menu.
 - The filter that stretches the picture is chosen by the video driver.
 - Windows 10 or later: the Rust standard library does not support older versions.

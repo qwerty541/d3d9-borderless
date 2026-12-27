@@ -61,6 +61,7 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | `a regular window, left alone` | The game runs in a window. Add `-d3d9-borderless` to its launch options to let that window cover the monitor |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse |
+| `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
 
 If there is sound but no picture during videos, the game probably draws them without Direct3D. This is not supported
 yet, see the [limitations](docs/technical-overview.md#limitations).
@@ -76,6 +77,7 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | --- | --- |
 | [`src/lib.rs`](src/lib.rs) | The entry point and the exported functions |
 | [`src/screen.rs`](src/screen.rs) | Windows functions as the game sees them: display mode, window size, mouse |
+| [`src/factory.rs`](src/factory.rs) | The Direct3D object that the game gets instead of the real one |
 | [`src/device.rs`](src/device.rs) | Direct3D methods that turn fullscreen into a window |
 | [`src/window.rs`](src/window.rs) | The borderless window and the mapping of coordinates |
 | [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |

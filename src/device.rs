@@ -79,6 +79,7 @@ type CreateDevice = unsafe extern "system" fn(
     *mut Object,
 ) -> HRESULT;
 type Release = unsafe extern "system" fn(Object) -> u32;
+type GetDirect3D = unsafe extern "system" fn(Object, *mut Object) -> HRESULT;
 type Reset = unsafe extern "system" fn(Object, *mut PresentParams) -> HRESULT;
 type SetCursorPosition = unsafe extern "system" fn(Object, i32, i32, u32);
 type Present =
@@ -87,10 +88,11 @@ type SetViewport = unsafe extern "system" fn(Object, *const Viewport) -> HRESULT
 
 // Method indices in the IDirect3D9 vtable, from d3d9.h
 const GET_ADAPTER_MONITOR: usize = 15;
-const CREATE_DEVICE: usize = 16;
+pub const CREATE_DEVICE: usize = 16;
 
 // Method indices in the IDirect3DDevice9 vtable, from d3d9.h
 const RELEASE: usize = 2;
+const GET_DIRECT3D: usize = 6;
 const SET_CURSOR_POSITION: usize = 11;
 const RESET: usize = 16;
 const PRESENT: usize = 17;
@@ -100,6 +102,8 @@ const SET_VIEWPORT: usize = 47;
 #[derive(Clone, Copy)]
 struct Device {
     object: usize,
+    /// The Direct3D object that the game has created it with
+    factory: usize,
     /// Monitor and focus window from CreateDevice; Reset does not receive them
     monitor: usize,
     focus: usize,
@@ -140,11 +144,6 @@ fn forget(object: Object) {
     DEVICES.lock().unwrap().retain(|d| d.object != object);
     // The window stays as it is: most likely the game is about to create the next device
     let _ = OWNER.compare_exchange(object, 0, Relaxed, Relaxed);
-}
-
-/// Called for every object returned by Direct3DCreate9
-pub unsafe fn hook_factory(d3d: Object) {
-    com::replace(d3d, CREATE_DEVICE, create_device as *const ());
 }
 
 /// The size of the screen to emulate, if the device is meant to cover the whole screen. Not every
@@ -296,8 +295,12 @@ unsafe fn with_borderless(
     (hr, true)
 }
 
-unsafe extern "system" fn create_device(
-    this: Object,
+/// `IDirect3D9::CreateDevice` as the game gets it. `d3d` is the real object, and `factory` is the
+/// one that the game knows.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn create(
+    d3d: Object,
+    factory: Object,
     adapter: u32,
     kind: i32,
     focus: HWND,
@@ -305,22 +308,26 @@ unsafe extern "system" fn create_device(
     params: *mut PresentParams,
     out: *mut Object,
 ) -> HRESULT {
-    let real: CreateDevice = transmute(com::original(this, CREATE_DEVICE));
-    let monitor: GetAdapterMonitor = transmute(com::method(this, GET_ADAPTER_MONITOR));
+    let real: CreateDevice = transmute(com::method(d3d, CREATE_DEVICE));
+    let monitor: GetAdapterMonitor = transmute(com::method(d3d, GET_ADAPTER_MONITOR));
     let mut device = Device {
         object: 0,
-        monitor: monitor(this, adapter) as usize,
+        factory: factory as usize,
+        monitor: monitor(d3d, adapter) as usize,
         focus: focus as usize,
         asked: *params,
         late_tried: false,
     };
     iat::patch_game_modules();
+    iat::log_foreign_modules();
 
     let (hr, borderless) = with_borderless("CreateDevice", &device, params, |p| {
-        real(this, adapter, kind, focus, flags, p, out)
+        real(d3d, adapter, kind, focus, flags, p, out)
     });
     if hr >= 0 {
+        com::own_vtable(*out);
         com::replace(*out, RELEASE, release as *const ());
+        com::replace(*out, GET_DIRECT3D, get_direct3d as *const ());
         com::replace(*out, SET_CURSOR_POSITION, set_cursor_position as *const ());
         com::replace(*out, RESET, reset as *const ());
         com::replace(*out, PRESENT, present as *const ());
@@ -341,6 +348,16 @@ unsafe extern "system" fn release(this: Object) -> u32 {
         forget(this);
     }
     left
+}
+
+unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESULT {
+    let real: GetDirect3D = transmute(com::original(this, GET_DIRECT3D));
+    let hr = real(this, out);
+    if let (0.., Some(device)) = (hr, find(this)) {
+        // The reference is counted already: the wrapper hands it over to the real object
+        *out = device.factory as Object;
+    }
+    hr
 }
 
 unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRESULT {

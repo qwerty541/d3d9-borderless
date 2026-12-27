@@ -51,7 +51,7 @@ fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
     }
 }
 
-fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
+pub fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
     PresentParams {
         windowed: 0,
         refresh_rate: 60,
