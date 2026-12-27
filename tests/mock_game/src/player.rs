@@ -22,7 +22,9 @@
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
 //!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;
-//! - `frames=30` draws some frames before the next step.
+//! - `frames=30` draws some frames before the next step;
+//! - `unload` is for the end: while its window is being destroyed, the game unloads the renderer, as
+//!   engines with plug-ins do. `d3d9.dll` goes together with it, unless somebody else needs it.
 //!
 //! Options that begin with a minus are for somebody else.
 //!
@@ -38,6 +40,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::thread::sleep;
 use std::time::Duration;
 use std::time::Instant;
+use windows::Win32::Foundation::FreeLibrary;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
@@ -113,6 +116,7 @@ static HEIGHT: AtomicI32 = AtomicI32::new(0);
 /// Whether the game draws a 4:3 picture and black bars at its sides
 static BARS: AtomicBool = AtomicBool::new(false);
 static HARDWARE_CURSOR: AtomicBool = AtomicBool::new(false);
+static UNLOAD: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn renderer() -> &'static Renderer {
@@ -183,6 +187,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             CLOSED.store(true, Relaxed);
             return LRESULT(0);
         }
+        WM_DESTROY if hwnd == main_window() && UNLOAD.load(Relaxed) => {
+            release();
+            let result = unsafe {
+                let renderer = GetModuleHandleA(s!("renderer.dll")).unwrap();
+                FreeLibrary(renderer)
+            };
+            println!("unloaded the renderer: {result:?}");
+        }
+        WM_NCDESTROY if hwnd == main_window() => println!("the window is gone"),
         _ => {}
     }
     unsafe { DefWindowProcA(hwnd, msg, wp, lp) }
@@ -306,6 +319,12 @@ fn has_export(name: &str) -> bool {
     }
 }
 
+/// Gives the device back
+fn release() {
+    let left = (renderer().release)();
+    println!("the device has {left} references left");
+}
+
 /// Returns what the step has led to
 fn run(step: &str) -> String {
     let (name, value) = step.split_once('=').unwrap_or((step, ""));
@@ -377,6 +396,7 @@ fn run(step: &str) -> String {
             }
         }
         "bars" => BARS.store(true, Relaxed),
+        "unload" => UNLOAD.store(true, Relaxed),
         "hardware-cursor" => {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());
@@ -449,8 +469,11 @@ fn main() {
         );
     }
     unsafe { ChangeDisplaySettingsA(None, CDS_TYPE(0)) };
-    let left = (renderer().release)();
-    println!("the device has {left} references left");
+    if UNLOAD.load(Relaxed) {
+        unsafe { DestroyWindow(main_window()) }.unwrap();
+    } else {
+        release();
+    }
     // Direct3D of Wine has a thread of its own, which is ending now. If the process ended at the
     // same moment, it could hang.
     sleep(Duration::from_millis(200));

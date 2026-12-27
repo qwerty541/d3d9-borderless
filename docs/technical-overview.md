@@ -47,6 +47,12 @@ off DPI virtualisation (otherwise sizes and coordinates would be scaled when Win
 looks for its options in the command line and patches the import tables. Windows and Direct3D are not touched
 until the game creates a device.
 
+It also makes sure that the DLL stays in the process until the very end (`GET_MODULE_HANDLE_EX_FLAG_PIN`). An engine
+with plug-ins unloads them before it ends, and the DLL would go together with the one that uses Direct3D. *Art of
+Murder: Hunt for the Puppeteer* does this while its window is being destroyed, so the window procedure of this DLL was
+gone before it could return. Nobody sees such a crash, but Windows notices, and starts the game with a compatibility fix
+from then on: `IgnoreFreeLibrary<d3d9.dll>`.
+
 ```mermaid
 sequenceDiagram
     participant G as Game
