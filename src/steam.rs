@@ -4,16 +4,22 @@
 //! that this one starts. It does not follow console programs, though. If the launch options start
 //! the game by way of `cmd`, the overlay never gets there. So this DLL loads it, just like the
 //! library that games use to talk to Steam.
+//!
+//! While the overlay is open, the mouse belongs to it and not to the game.
 
+use crate::iat;
 use std::env;
 use std::ffi::OsStr;
+use std::mem::transmute;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
@@ -21,6 +27,9 @@ use windows_sys::Win32::System::Registry::RegGetValueW;
 use windows_sys::core::w;
 
 const OVERLAY: &str = "GameOverlayRenderer.dll";
+
+/// The function of the overlay that tells whether it takes the mouse now, or zero
+pub static IS_USING_MOUSE: AtomicUsize = AtomicUsize::new(0);
 
 /// Loads the overlay if Steam has started the game and the overlay is not there. It looks for the
 /// functions of Direct3D as soon as they are loaded, so it has to come first.
@@ -48,6 +57,31 @@ pub fn load_overlay() {
             "Steam has not brought its overlay along, loaded {}",
             path.display()
         );
+    }
+}
+
+/// Looks for the function that `overlay_is_open` needs
+pub unsafe fn find_overlay() {
+    let find = |module: &str| GetModuleHandleW(wide(module).as_ptr());
+    let overlay = find(OVERLAY);
+    // Proton has a library of its own behind this one, and a call of a function that is missing
+    // there would be the end of the game
+    if overlay.is_null() || !find("lsteamclient.dll").is_null() {
+        return;
+    }
+    let name = c"SteamOverlayIsUsingMouse".as_ptr().cast();
+    let function = GetProcAddress(overlay, name).map_or(0, |f| f as usize);
+    if function != 0 && iat::runs_in(function).eq_ignore_ascii_case(OVERLAY) {
+        IS_USING_MOUSE.store(function, Relaxed);
+    }
+}
+
+/// Whether the player has opened the overlay
+pub fn overlay_is_open() -> bool {
+    type Function = unsafe extern "C" fn() -> u8;
+    match IS_USING_MOUSE.load(Relaxed) {
+        0 => false,
+        function => unsafe { transmute::<usize, Function>(function)() != 0 },
     }
 }
 

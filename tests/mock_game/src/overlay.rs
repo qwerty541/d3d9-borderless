@@ -3,18 +3,30 @@
 //! lead to each other in a circle.
 //!
 //! It begins with `Direct3DCreate9`, finds `CreateDevice` in the object that comes out, and
-//! `Reset` and `Present` in the device. For each of the four it has one replacement and one
+//! `Reset`, `Present` and `Release` in the device. For each of them it has one replacement and one
 //! pointer to the original, and looks at the methods again whenever a new object appears.
+//!
+//! Like the counter of frames of a real one, a small white rectangle is always there, near the upper
+//! right corner of the back buffer. Shift+Tab opens and closes the overlay: a white line at the left
+//! edge is all that there is to see.
 
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::copy_nonoverlapping;
+use std::ptr::null;
+use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct3D9::D3DBACKBUFFER_TYPE_MONO;
+use windows::Win32::Graphics::Direct3D9::D3DFMT_X8R8G8B8;
+use windows::Win32::Graphics::Direct3D9::D3DPOOL_DEFAULT;
+use windows::Win32::Graphics::Direct3D9::IDirect3DDevice9;
+use windows::Win32::Graphics::Direct3D9::IDirect3DSurface9;
 use windows::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::System::LibraryLoader::GetProcAddress;
@@ -22,6 +34,11 @@ use windows::Win32::System::LibraryLoader::LoadLibraryA;
 use windows::Win32::System::Memory::PAGE_EXECUTE_READWRITE;
 use windows::Win32::System::Memory::VirtualProtect;
 use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
+use windows::core::Interface;
+use windows::core::Result;
 use windows::core::s;
 
 type Object = *mut *mut usize;
@@ -34,6 +51,30 @@ static JUMPS: AtomicBool = AtomicBool::new(true);
 /// Whether the overlay is still waiting for the library of Windows to come
 static WAITING: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+const WHITE: u32 = 0xffffffff;
+
+/// A picture for the overlay, with the device that it belongs to. It holds a reference to the device.
+struct Picture {
+    device: usize,
+    surface: IDirect3DSurface9,
+}
+
+// Everything is called from the thread that draws
+unsafe impl Send for Picture {}
+
+static PICTURE: Mutex<Option<Picture>> = Mutex::new(None);
+
+/// Forgets the picture, if it belongs to this device
+fn drop_picture(device: Object) {
+    let picture = PICTURE
+        .lock()
+        .unwrap()
+        .take_if(|picture| picture.device == device as usize);
+    // Not while the lock is held: this leads to `release`
+    drop(picture);
+}
 
 /// `jmp` and a distance
 type Jump = [u8; 5];
@@ -116,6 +157,7 @@ static CREATE9: Hook = Hook::new();
 static CREATE_DEVICE: Hook = Hook::new();
 static RESET: Hook = Hook::new();
 static PRESENT: Hook = Hook::new();
+static RELEASE: Hook = Hook::new();
 
 unsafe extern "system" fn direct3d_create9(version: u32) -> Object {
     type Function = unsafe extern "system" fn(u32) -> Object;
@@ -154,6 +196,7 @@ unsafe extern "system" fn create_device(
         if result >= 0 {
             RESET.replace_method(*out, 16, reset as *const () as usize);
             PRESENT.replace_method(*out, 17, present as *const () as usize);
+            RELEASE.replace_method(*out, 2, release as *const () as usize);
         }
         result
     }
@@ -162,7 +205,91 @@ unsafe extern "system" fn create_device(
 unsafe extern "system" fn reset(this: Object, params: Params) -> i32 {
     type Method = unsafe extern "system" fn(Object, Params) -> i32;
     let ours = reset as *const () as usize;
+    // Otherwise there would be no reset
+    drop_picture(this);
     unsafe { RESET.with_original(ours, |f| transmute::<usize, Method>(f)(this, params)) }
+}
+
+/// The last program that lets go of the device takes it for gone, but the overlay still has its
+/// picture.
+unsafe extern "system" fn release(this: Object) -> u32 {
+    type Method = unsafe extern "system" fn(Object) -> u32;
+    let ours = release as *const () as usize;
+    unsafe {
+        let left = RELEASE.with_original(ours, |f| transmute::<usize, Method>(f)(this));
+        let has_picture = |picture: &Picture| picture.device == this as usize;
+        // The lock is taken while the picture is being created
+        let only_ours = left == 1
+            && PICTURE
+                .try_lock()
+                .is_ok_and(|picture| picture.as_ref().is_some_and(has_picture));
+        if only_ours {
+            drop_picture(this);
+            return 0;
+        }
+        left
+    }
+}
+
+/// Draws over the picture of the game, wherever its back buffer is
+unsafe fn draw_overlay(this: Object) -> Result<()> {
+    unsafe {
+        let raw = this.cast::<c_void>();
+        let device = IDirect3DDevice9::from_raw_borrowed(&raw).expect("no device");
+        let mut picture = PICTURE.lock().unwrap();
+        if picture.is_none() {
+            let mut surface = None;
+            device.CreateOffscreenPlainSurface(
+                8,
+                8,
+                D3DFMT_X8R8G8B8,
+                D3DPOOL_DEFAULT,
+                &mut surface,
+                null_mut(),
+            )?;
+            *picture = surface.map(|surface| Picture {
+                device: this as usize,
+                surface,
+            });
+        }
+        if let Some(picture) = picture.as_ref() {
+            device.ColorFill(&picture.surface, null(), WHITE)?;
+        }
+        drop(picture);
+
+        let back_buffer = device.GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO)?;
+        let mut desc = Default::default();
+        back_buffer.GetDesc(&mut desc)?;
+        let (right, bottom) = (desc.Width as i32, desc.Height as i32);
+        let counter = RECT {
+            left: right - 60,
+            top: 20,
+            right: right - 20,
+            bottom: 40,
+        };
+        device.ColorFill(&back_buffer, &counter, WHITE)?;
+        if OPEN.load(Relaxed) {
+            let line = RECT {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom,
+            };
+            device.ColorFill(&back_buffer, &line, WHITE)?;
+        }
+        Ok(())
+    }
+}
+
+/// Opens or closes the overlay when the keys go down
+fn look_at_keyboard() {
+    static WERE_DOWN: AtomicBool = AtomicBool::new(false);
+    let is_down = |key| unsafe { GetAsyncKeyState(key) } < 0;
+    let are_down = is_down(VK_SHIFT.0 as i32) && is_down(VK_TAB.0 as i32);
+    if are_down && !WERE_DOWN.load(Relaxed) {
+        OPEN.fetch_xor(true, Relaxed);
+    }
+    WERE_DOWN.store(are_down, Relaxed);
 }
 
 unsafe extern "system" fn present(
@@ -174,7 +301,10 @@ unsafe extern "system" fn present(
 ) -> i32 {
     type Method = unsafe extern "system" fn(Object, Handle, Handle, Handle, Handle) -> i32;
     let ours = present as *const () as usize;
-    FRAMES.fetch_add(1, Relaxed);
+    look_at_keyboard();
+    if unsafe { draw_overlay(this) }.is_ok() {
+        FRAMES.fetch_add(1, Relaxed);
+    }
     unsafe {
         PRESENT.with_original(ours, |f| {
             transmute::<usize, Method>(f)(this, from, to, window, dirty)
@@ -209,8 +339,14 @@ pub extern "system" fn start_overlay(jumps: bool, game: bool, windows: bool) {
     }
 }
 
-/// How many frames the overlay could have drawn over
+/// How many frames the overlay has drawn over
 #[unsafe(no_mangle)]
 extern "system" fn frames_with_overlay() -> u32 {
     FRAMES.load(Relaxed)
+}
+
+/// The real overlay has a function of this name, too
+#[unsafe(no_mangle)]
+extern "C" fn SteamOverlayIsUsingMouse() -> bool {
+    OPEN.load(Relaxed)
 }

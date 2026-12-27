@@ -2,17 +2,23 @@
 //! its plug-ins. It owns the Direct3D device and reads the mouse.
 //!
 //! The picture is a blue screen with a red square near the upper left corner and a green one near
-//! the lower right corner.
+//! the lower right corner. The blue comes last, so the squares would be gone without a depth buffer.
+//!
+//! The renderer is a suspicious one: on every frame it checks that the back buffer is what it has
+//! asked for, and that `Present` leaves the device as it was.
 
 mod overlay;
 
 use std::ffi::c_void;
+use std::mem::forget;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
 use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
@@ -22,7 +28,10 @@ use windows::Win32::System::LibraryLoader::GetModuleFileNameA;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::BOOL;
+use windows::core::Error;
 use windows::core::HRESULT;
+use windows::core::Interface;
+use windows::core::PCSTR;
 use windows::core::Result;
 
 /// Under the name of the overlay of Steam this library is one, and goes to work as soon as it is
@@ -42,14 +51,29 @@ const BACKGROUND: u32 = 0xff14285a;
 const RED: u32 = 0xffe04040;
 const GREEN: u32 = 0xff40c040;
 
+/// What other games do in another way than this one
+#[derive(Clone, Copy, Default)]
+struct Habits {
+    /// The viewport is recorded into a state block and applied from there. The helper library of
+    /// Direct3D draws sprites and fonts like that.
+    state_blocks: bool,
+    /// The red square is written right into the memory of the back buffer
+    lock: bool,
+    /// Colors have 16 bits
+    high_color: bool,
+    /// The device does not tell what state it is in, which makes it faster
+    pure_device: bool,
+    /// Everything about the back buffer goes by way of the swap chain
+    swap_chain: bool,
+}
+
 struct Renderer {
     direct3d: IDirect3D9,
     device: Option<IDirect3DDevice9>,
     /// Devices that have nothing to do with the picture
     tiny: Vec<IDirect3DDevice9>,
     params: D3DPRESENT_PARAMETERS,
-    /// Whether to change the viewport by way of a state block
-    state_blocks: bool,
+    habits: Habits,
 }
 
 // The player calls everything from one thread
@@ -64,7 +88,7 @@ fn with_renderer(f: impl FnOnce(&mut Renderer) -> Result<()>) -> HRESULT {
         device: None,
         tiny: Vec::new(),
         params: D3DPRESENT_PARAMETERS::default(),
-        state_blocks: false,
+        habits: Habits::default(),
     });
     f(renderer).into()
 }
@@ -75,7 +99,11 @@ impl Renderer {
         focus: HWND,
         params: &mut D3DPRESENT_PARAMETERS,
     ) -> Result<Option<IDirect3DDevice9>> {
-        let flags = D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED;
+        let flags = if self.habits.pure_device {
+            D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_PUREDEVICE
+        } else {
+            D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED
+        };
         let mut device = None;
         unsafe {
             self.direct3d.CreateDevice(
@@ -92,6 +120,132 @@ impl Renderer {
 
     fn device(&self) -> &IDirect3DDevice9 {
         self.device.as_ref().expect("the device comes first")
+    }
+
+    fn swap_chain(&self) -> Result<IDirect3DSwapChain9> {
+        unsafe { self.device().GetSwapChain(0) }
+    }
+
+    fn back_buffer(&self) -> Result<IDirect3DSurface9> {
+        let (index, kind) = (0, D3DBACKBUFFER_TYPE_MONO);
+        unsafe {
+            if self.habits.swap_chain {
+                self.swap_chain()?.GetBackBuffer(index, kind)
+            } else {
+                self.device().GetBackBuffer(0, index, kind)
+            }
+        }
+    }
+
+    /// The size, the format and the multisampling of the back buffer have to be those that the game
+    /// has asked for, and it has to be the one that is drawn into.
+    fn check_back_buffer(&self) -> Result<()> {
+        let (surface, asked) = (self.back_buffer()?, &self.params);
+        let (mut desc, mut chain) = Default::default();
+        let current = unsafe {
+            surface.GetDesc(&mut desc)?;
+            self.swap_chain()?.GetPresentParameters(&mut chain)?;
+            self.device().GetRenderTarget(0)?
+        };
+        let size = (asked.BackBufferWidth, asked.BackBufferHeight);
+        expect(
+            "the size of the back buffer",
+            (desc.Width, desc.Height) == size
+                && (chain.BackBufferWidth, chain.BackBufferHeight) == size,
+        )?;
+        expect(
+            "the format of the back buffer",
+            (desc.Format, desc.MultiSampleType) == (asked.BackBufferFormat, asked.MultiSampleType),
+        )?;
+        expect("the render target", surface == current)
+    }
+
+    /// What `Present` must not change
+    fn state(&self) -> impl PartialEq + use<> {
+        let device = self.device();
+        let (mut viewport, mut scissor) = <(D3DVIEWPORT9, RECT)>::default();
+        unsafe {
+            // A pure device may refuse to tell
+            let _ = device.GetViewport(&mut viewport);
+            let _ = device.GetScissorRect(&mut scissor);
+            let targets = [0, 1, 2, 3].map(|index| device.GetRenderTarget(index).ok());
+            let depth = device.GetDepthStencilSurface().ok();
+            (viewport, scissor, targets, depth)
+        }
+    }
+
+    fn present(&self) -> Result<()> {
+        // Something that nobody would guess
+        let (viewport, scissor) = (area(1, 2, 30, 40), area(5, 6, 70, 80));
+        unsafe {
+            self.device().SetViewport(&D3DVIEWPORT9 {
+                MinZ: 0.25,
+                ..viewport_of(viewport)
+            })?;
+            self.device().SetScissorRect(&scissor)?;
+        }
+        let before = self.state();
+        unsafe {
+            if self.habits.swap_chain {
+                let (whole, window) = (null(), HWND::default());
+                self.swap_chain()?
+                    .Present(whole, whole, window, null(), 0)?;
+            } else {
+                self.device()
+                    .Present(null(), null(), HWND::default(), null())?;
+            }
+        }
+        expect("the state after Present", before == self.state())
+    }
+
+    /// Writes a square into the memory of the back buffer
+    fn write(&self, x: i32, y: i32, color: u32) -> Result<()> {
+        let surface = self.back_buffer()?;
+        let (square, mut locked) = (area(x, y, x + 100, y + 100), Default::default());
+        unsafe {
+            surface.LockRect(&mut locked, &square, 0)?;
+            for row in 0..100 {
+                let line = locked.pBits.offset(row * locked.Pitch as isize);
+                for column in 0..100 {
+                    if self.habits.high_color {
+                        let [blue, green, red, _] = color.to_le_bytes().map(u16::from);
+                        let short = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3);
+                        line.cast::<u16>().add(column).write(short);
+                    } else {
+                        line.cast::<u32>().add(column).write(color);
+                    }
+                }
+            }
+            surface.UnlockRect()
+        }
+    }
+}
+
+fn expect(what: &str, right: bool) -> Result<()> {
+    if right {
+        return Ok(());
+    }
+    println!("wrong: {what}");
+    Err(Error::from_hresult(E_FAIL))
+}
+
+fn area(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+fn viewport_of(area: RECT) -> D3DVIEWPORT9 {
+    D3DVIEWPORT9 {
+        X: area.left as u32,
+        Y: area.top as u32,
+        Width: (area.right - area.left) as u32,
+        Height: (area.bottom - area.top) as u32,
+        MinZ: 0.0,
+        MaxZ: 1.0,
     }
 }
 
@@ -117,11 +271,22 @@ extern "system" fn set_device(
         let params = &mut renderer.params;
         params.BackBufferWidth = width;
         params.BackBufferHeight = height;
-        params.BackBufferFormat = D3DFMT_X8R8G8B8;
+        params.BackBufferFormat = if renderer.habits.high_color {
+            D3DFMT_R5G6B5
+        } else {
+            D3DFMT_X8R8G8B8
+        };
         params.BackBufferCount = 1;
         params.SwapEffect = D3DSWAPEFFECT_DISCARD;
         params.hDeviceWindow = window;
         params.Windowed = windowed.into();
+        params.EnableAutoDepthStencil = true.into();
+        params.AutoDepthStencilFormat = D3DFMT_D24S8;
+        params.Flags = if renderer.habits.lock {
+            D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
+        } else {
+            0
+        };
         params.PresentationInterval = D3DPRESENT_INTERVAL_ONE as u32;
         if reset {
             let device = renderer.device.as_ref().expect("the device comes first");
@@ -160,25 +325,14 @@ extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {
 #[unsafe(no_mangle)]
 extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
     with_renderer(|renderer| {
-        let device = renderer.device();
-        let square = |x, y| D3DRECT {
-            x1: x,
-            y1: y,
-            x2: x + 100,
-            y2: y + 100,
-        };
-        let state_blocks = renderer.state_blocks;
+        let (device, habits) = (renderer.device(), renderer.habits);
+        unsafe { device.TestCooperativeLevel()? };
+        renderer.check_back_buffer()?;
+
         let draw_into = |left: i32, right: i32| {
-            let viewport = D3DVIEWPORT9 {
-                X: left as u32,
-                Y: 0,
-                Width: (right - left) as u32,
-                Height: height as u32,
-                MinZ: 0.0,
-                MaxZ: 1.0,
-            };
+            let viewport = viewport_of(area(left, 0, right, height));
             unsafe {
-                if !state_blocks {
+                if !habits.state_blocks {
                     return device.SetViewport(&viewport);
                 }
                 device.BeginStateBlock()?;
@@ -192,34 +346,78 @@ extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
                 block.Apply()
             }
         };
-        let clear = |count, area: *const D3DRECT, color| unsafe {
-            device.Clear(count, area, D3DCLEAR_TARGET as u32, color, 1.0, 0)
+        let clear = |count, area: *const D3DRECT, color, depth| unsafe {
+            let what = (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER) as u32;
+            device.Clear(count, area, what, color, depth, 0)
         };
+        // As close to the player as possible
+        let square = |x, y, color| {
+            let area = D3DRECT {
+                x1: x,
+                y1: y,
+                x2: x + 100,
+                y2: y + 100,
+            };
+            clear(1, &area, color, 0.0)
+        };
+        let red = (bar + 100, 100);
         unsafe {
-            device.TestCooperativeLevel()?;
             device.BeginScene()?;
             draw_into(0, width)?;
-            clear(0, null(), BLACK)?;
+            clear(0, null(), BLACK, 1.0)?;
             draw_into(bar, width - bar)?;
-            clear(0, null(), BACKGROUND)?;
-            clear(1, &square(bar + 100, 100), RED)?;
-            clear(1, &square(width - bar - 200, height - 200), GREEN)?;
+            square(red.0, red.1, RED)?;
+            square(width - bar - 200, height - 200, GREEN)?;
+            draw_rectangle(device, area(bar, 0, width - bar, height), BACKGROUND)?;
             // For sprites, if there were any
             draw_into(0, width)?;
             device.EndScene()?;
-            device.Present(null(), null(), HWND::default(), null())
         }
+        if habits.lock {
+            renderer.write(red.0, red.1, RED)?;
+        }
+        renderer.present()
     })
 }
 
-/// From now on the viewport is recorded into a state block and applied from there. The helper
-/// library of Direct3D draws sprites and fonts like that.
+/// Draws a rectangle in the middle of the depth buffer
+unsafe fn draw_rectangle(device: &IDirect3DDevice9, area: RECT, color: u32) -> Result<()> {
+    #[repr(C)]
+    struct Vertex(f32, f32, f32, f32, u32);
+    let corner = |x: i32, y: i32| Vertex(x as f32 - 0.5, y as f32 - 0.5, 0.5, 1.0, color);
+    let vertices = [
+        corner(area.left, area.top),
+        corner(area.right, area.top),
+        corner(area.left, area.bottom),
+        corner(area.right, area.bottom),
+    ];
+    unsafe {
+        // Whether the depth buffer is in use is not among these: the default has to be right
+        device.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE.0 as u32)?;
+        device.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1.0 as u32)?;
+        device.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE)?;
+        device.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE)?;
+        let (vertices, stride) = (vertices.as_ptr().cast(), size_of::<Vertex>() as u32);
+        device.DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, vertices, stride)
+    }
+}
+
+/// Makes this renderer do something as other games do it. Returns false if it cannot do that.
 #[unsafe(no_mangle)]
-extern "system" fn use_state_blocks() {
-    let _ = with_renderer(|renderer| {
-        renderer.state_blocks = true;
+extern "system" fn adopt_habit(name: PCSTR) -> bool {
+    with_renderer(|renderer| {
+        let habits = &mut renderer.habits;
+        *match unsafe { name.as_bytes() } {
+            b"state-blocks" => &mut habits.state_blocks,
+            b"lock" => &mut habits.lock,
+            b"high-color" => &mut habits.high_color,
+            b"pure-device" => &mut habits.pure_device,
+            b"swap-chain" => &mut habits.swap_chain,
+            _ => return Err(Error::from_hresult(E_FAIL)),
+        } = true;
         Ok(())
-    });
+    })
+    .is_ok()
 }
 
 /// Changes the display mode on its own, as a plug-in may do too
@@ -228,10 +426,15 @@ extern "system" fn change_mode(mode: &DEVMODEA) -> i32 {
     unsafe { ChangeDisplaySettingsA(Some(mode), CDS_FULLSCREEN) }.0
 }
 
-/// Gives everything back to Direct3D
+/// Gives everything back to Direct3D. Returns how many references to the main device are still there.
 #[unsafe(no_mangle)]
-extern "system" fn release() {
-    *RENDERER.lock().unwrap() = None;
+extern "system" fn release() -> u32 {
+    let device = RENDERER.lock().unwrap().take().and_then(|r| r.device);
+    device.map_or(0, |device| unsafe {
+        let left = (device.vtable().base__.Release)(device.as_raw());
+        forget(device);
+        left
+    })
 }
 
 /// The mouse as a plug-in sees it: on the screen and in the window

@@ -4,16 +4,34 @@
 //! or one of its libraries, may create a tiny device for its own needs while the main one is busy
 //! with the picture.
 
+use crate::back_buffer;
+use crate::back_buffer::BackBuffer;
 use crate::com;
 use crate::com::Object;
+use crate::d3d9::DISCARD_DEPTH_STENCIL;
+use crate::d3d9::FORMAT_UNKNOWN;
+use crate::d3d9::INTERVAL_DEFAULT;
+use crate::d3d9::INTERVAL_IMMEDIATE;
+use crate::d3d9::INTERVAL_ONE;
+use crate::d3d9::LOCKABLE_BACK_BUFFER;
+use crate::d3d9::MULTISAMPLE_NONE;
+use crate::d3d9::PresentParams;
+use crate::d3d9::SWAP_EFFECT_DISCARD;
+use crate::d3d9::Viewport;
+use crate::d3d9::check;
+use crate::d3d9::device as real;
+use crate::d3d9::direct3d;
+use crate::d3d9::swap_chain as real_chain;
+use crate::d3d9::unknown;
 use crate::iat;
 use crate::screen;
+use crate::steam;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
 use std::ffi::c_void;
-use std::mem::transmute;
 use std::ptr::null;
+use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
@@ -24,81 +42,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
-use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
-
-/// D3DPRESENT_PARAMETERS from d3d9types.h; windows-sys has no Direct3D 9 types
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PresentParams {
-    pub width: u32,
-    pub height: u32,
-    pub format: u32,
-    pub back_buffers: u32,
-    pub multisample: u32,
-    pub multisample_quality: u32,
-    pub swap_effect: u32,
-    pub window: HWND,
-    pub windowed: BOOL,
-    pub auto_depth_stencil: BOOL,
-    pub depth_stencil_format: u32,
-    pub flags: u32,
-    pub refresh_rate: u32,
-    pub interval: u32,
-}
-
-// Nothing but numbers and a window handle inside
-unsafe impl Send for PresentParams {}
-
-/// D3DVIEWPORT9 from d3d9types.h: the part of the screen that the game is going to draw into
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Viewport {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-    pub min_z: f32,
-    pub max_z: f32,
-}
-
-const D3DFMT_UNKNOWN: u32 = 0;
-// Windowed mode accepts only these three presentation intervals
-const INTERVAL_DEFAULT: u32 = 0;
-const INTERVAL_ONE: u32 = 1;
-const INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
-
-type GetAdapterMonitor = unsafe extern "system" fn(Object, u32) -> HMONITOR;
-type CreateDevice = unsafe extern "system" fn(
-    Object,
-    u32,
-    i32,
-    HWND,
-    u32,
-    *mut PresentParams,
-    *mut Object,
-) -> HRESULT;
-type Release = unsafe extern "system" fn(Object) -> u32;
-type GetDirect3D = unsafe extern "system" fn(Object, *mut Object) -> HRESULT;
-type Reset = unsafe extern "system" fn(Object, *mut PresentParams) -> HRESULT;
-type SetCursorPosition = unsafe extern "system" fn(Object, i32, i32, u32);
-type Present =
-    unsafe extern "system" fn(Object, *const c_void, *const c_void, HWND, *const c_void) -> HRESULT;
-type SetViewport = unsafe extern "system" fn(Object, *const Viewport) -> HRESULT;
-
-// Method indices in the IDirect3D9 vtable, from d3d9.h
-const GET_ADAPTER_MONITOR: usize = 15;
-pub const CREATE_DEVICE: usize = 16;
-
-// Method indices in the IDirect3DDevice9 vtable, from d3d9.h
-const RELEASE: usize = 2;
-const GET_DIRECT3D: usize = 6;
-const SET_CURSOR_POSITION: usize = 11;
-const RESET: usize = 16;
-const PRESENT: usize = 17;
-const SET_VIEWPORT: usize = 47;
-/// How many methods IDirect3DDevice9 has
-const METHODS: usize = 119;
 
 /// What is known about one device
 #[derive(Clone, Copy)]
@@ -113,6 +57,13 @@ struct Device {
     asked: PresentParams,
     /// `enter_late` gets one attempt per CreateDevice or Reset
     late_tried: bool,
+    /// What the game has in the place of the real back buffer, if that is not the same
+    back_buffer: Option<BackBuffer>,
+    /// The swap chain that has come with the device, if the game has a back buffer of its own
+    chain: usize,
+    /// How many references to the device are not from the game, but from our surfaces and from
+    /// overlays
+    hidden: u32,
 }
 
 static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
@@ -139,6 +90,15 @@ fn remember(device: Device) {
     let mut devices = DEVICES.lock().unwrap();
     devices.retain(|d| d.object != device.object);
     devices.push(device);
+}
+
+/// Changes what is known about the device
+fn update(object: Object, change: impl Fn(&mut Device)) {
+    let mut devices = DEVICES.lock().unwrap();
+    devices
+        .iter_mut()
+        .filter(|d| d.object == object as usize)
+        .for_each(change);
 }
 
 fn forget(object: Object) {
@@ -207,51 +167,60 @@ unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
     (EXPAND_WINDOWS.load(Relaxed) && free && is_large(size)).then_some((size, Role::Window))
 }
 
-unsafe fn enter(device: &Device, game: (i32, i32), role: Role) -> Option<HWND> {
+unsafe fn enter(device: &Device, game: (i32, i32), role: Role, stretched: bool) -> Option<View> {
     let target = window::target(device.focus as HWND, device.asked.window);
-    window::enter(target, device.monitor as HMONITOR, game, role)
+    window::enter(target, device.monitor as HMONITOR, game, role, stretched)
 }
 
-/// Prepares the window and the parameters. `None` means that this device should be left alone.
-unsafe fn make_borderless(device: &Device) -> Option<PresentParams> {
-    let asked = device.asked;
-    let Some((game, role)) = game_screen(device) else {
-        // A regular window. Only the device that draws into the borderless window, or the one that
-        // comes after it, may turn that window back into a regular one.
-        let owner = OWNER.load(Relaxed);
-        if owner == 0 || owner == device.object {
-            crate::log!("a regular window, left alone (see {OPTION} in the README)");
-            OWNER.store(0, Relaxed);
-            window::leave();
-        } else {
-            crate::log!("not the main device, left alone");
-        }
-        return None;
-    };
-    let window = enter(device, game, role)?;
-    let interval = match asked.interval {
-        INTERVAL_DEFAULT | INTERVAL_ONE | INTERVAL_IMMEDIATE => asked.interval,
-        _ => INTERVAL_ONE,
-    };
-    Some(PresentParams {
-        width: game.0 as u32,
-        height: game.1 as u32,
+/// The parameters of a windowed device with a back buffer of this size
+fn windowed(asked: PresentParams, (width, height): (i32, i32), window: HWND) -> PresentParams {
+    PresentParams {
+        width: width as u32,
+        height: height as u32,
         window,
         windowed: 1,
         refresh_rate: 0,
-        interval,
+        interval: match asked.interval {
+            INTERVAL_DEFAULT | INTERVAL_ONE | INTERVAL_IMMEDIATE => asked.interval,
+            _ => INTERVAL_ONE,
+        },
         ..asked
-    })
+    }
 }
 
-/// Shared by CreateDevice and Reset. `call` runs the real method with the given parameters. Also
-/// tells whether the frames of this device should go to the borderless window.
+/// The same for a back buffer that the game does not get to see
+fn windowed_for_us(asked: PresentParams, size: (i32, i32), window: HWND) -> PresentParams {
+    PresentParams {
+        format: FORMAT_UNKNOWN,
+        multisample: MULTISAMPLE_NONE,
+        multisample_quality: 0,
+        swap_effect: SWAP_EFFECT_DISCARD,
+        auto_depth_stencil: 0,
+        flags: asked.flags & !(LOCKABLE_BACK_BUFFER | DISCARD_DEPTH_STENCIL),
+        ..windowed(asked, size, window)
+    }
+}
+
+/// How the frames of a device get to the monitor
+#[derive(Clone, Copy, Default)]
+struct Way {
+    /// Whether they go to the borderless window
+    borderless: bool,
+    back_buffer: Option<BackBuffer>,
+}
+
+/// The real CreateDevice or Reset. With a view, the real back buffer is as large as the monitor,
+/// and the game gets one of its own.
+type Call<'a> =
+    &'a dyn Fn(*mut PresentParams, Option<&View>) -> Result<Option<BackBuffer>, HRESULT>;
+
+/// Prepares the window and the parameters and makes the call, in more than one way if necessary
 unsafe fn with_borderless(
     name: &str,
     device: &Device,
     params: *mut PresentParams,
-    call: impl Fn(*mut PresentParams) -> HRESULT,
-) -> (HRESULT, bool) {
+    call: Call,
+) -> Result<Way, HRESULT> {
     let asked = device.asked;
     crate::log!(
         "{name}: {}x{}, {}, format {}, multisampling {}, window {:p}, focus {:#x}",
@@ -267,39 +236,92 @@ unsafe fn with_borderless(
         asked.window,
         device.focus
     );
-    let Some(mut ours) = make_borderless(device) else {
-        return (call(params), false);
+    let as_asked = || call(params, None).map(|_| Way::default());
+    let Some((game, role)) = game_screen(device) else {
+        // A regular window. Only the device that draws into the borderless window, or the one that
+        // comes after it, may turn that window back into a regular one.
+        let owner = OWNER.load(Relaxed);
+        if owner == 0 || owner == device.object {
+            crate::log!("a regular window, left alone (see {OPTION} in the README)");
+            OWNER.store(0, Relaxed);
+            window::leave();
+        } else {
+            crate::log!("not the main device, left alone");
+        }
+        return as_asked();
+    };
+    let Some(mut view) = enter(device, game, role, false) else {
+        return as_asked();
     };
 
-    let mut hr = call(&mut ours);
-    if hr < 0 {
-        crate::log!("{name}: {hr:#010x}, retrying with the desktop format");
-        ours.format = D3DFMT_UNKNOWN;
-        hr = call(&mut ours);
-    }
-    if hr < 0 {
-        crate::log!("{name}: {hr:#010x}, windowed mode failed, falling back to real fullscreen");
-        OWNER.store(0, Relaxed);
-        window::leave();
-        return (call(params), false);
-    }
-    crate::log!("{name}: ok, the device is windowed");
-    // Direct3D writes the actual values back. Pass them on, but let the game believe that it is
-    // fullscreen: it will hand the same structure to the next Reset.
-    *params = PresentParams {
-        windowed: asked.windowed,
-        refresh_rate: asked.refresh_rate,
-        window: asked.window,
-        interval: asked.interval,
-        format: asked.format,
-        ..ours
+    let done = |ours: PresentParams, back_buffer| {
+        crate::log!(
+            "{name}: ok, the device is windowed, with a back buffer of {}x{}",
+            ours.width,
+            ours.height
+        );
+        // The game finds what it has asked for, together with the values that Direct3D has filled
+        // in. It will hand the same structure to the next Reset.
+        *params = PresentParams {
+            width: game.0 as u32,
+            height: game.1 as u32,
+            back_buffers: ours.back_buffers,
+            ..asked
+        };
+        Way {
+            borderless: true,
+            back_buffer,
+        }
     };
-    (hr, true)
+
+    if !view.stretched {
+        let mut ours = windowed_for_us(asked, view.monitor_size(), view.window());
+        match call(&mut ours, Some(&view)) {
+            Ok(back_buffer) => return Ok(done(ours, back_buffer)),
+            Err(hr) => crate::log!("{name}: {hr:#010x}, no back buffer of the size of the monitor"),
+        }
+        view = match enter(device, game, role, true) {
+            Some(view) => view,
+            None => return as_asked(),
+        };
+    }
+    for format in [asked.format, FORMAT_UNKNOWN] {
+        let mut ours = PresentParams {
+            format,
+            ..windowed(asked, game, view.window())
+        };
+        match call(&mut ours, None) {
+            Ok(_) => return Ok(done(ours, None)),
+            Err(hr) => crate::log!("{name}: {hr:#010x}, windowed mode failed with format {format}"),
+        }
+    }
+    crate::log!("{name}: falling back to real fullscreen");
+    OWNER.store(0, Relaxed);
+    window::leave();
+    as_asked()
+}
+
+/// The number of references to the device
+unsafe fn references(device: Object) -> u32 {
+    unknown::add_ref(device);
+    unknown::release(device)
+}
+
+/// Runs something that the game has no part in. If references to the device come or go meanwhile,
+/// they are those of overlays, which create objects of their own, or ours.
+unsafe fn on_our_account<R>(device: Object, run: impl FnOnce() -> R) -> R {
+    let before = references(device);
+    let result = run();
+    let change = references(device).wrapping_sub(before);
+    if change != 0 {
+        update(device, |d| d.hidden = d.hidden.wrapping_add(change));
+    }
+    result
 }
 
 /// Writes down who is in front of a method of Direct3D, if anybody is
-unsafe fn log_go_between(name: &str, method: usize) {
-    let module = iat::runs_in(method);
+unsafe fn log_go_between(name: &str, object: Object, method: usize) {
+    let module = iat::runs_in(com::original(object, method));
     if !module.eq_ignore_ascii_case("d3d9.dll") {
         crate::log!("{name} goes to {module} first");
     }
@@ -318,58 +340,135 @@ pub unsafe fn create(
     params: *mut PresentParams,
     out: *mut Object,
 ) -> HRESULT {
-    let real: CreateDevice = transmute(com::original(d3d, CREATE_DEVICE));
-    let monitor: GetAdapterMonitor = transmute(com::original(d3d, GET_ADAPTER_MONITOR));
     let mut device = Device {
         object: 0,
         factory: factory as usize,
-        monitor: monitor(d3d, adapter) as usize,
+        monitor: direct3d::get_adapter_monitor(d3d, adapter) as usize,
         focus: focus as usize,
         asked: *params,
         late_tried: false,
+        back_buffer: None,
+        chain: 0,
+        hidden: 0,
     };
     iat::patch_game_modules();
     iat::log_foreign_modules();
-    log_go_between("CreateDevice", real as usize);
+    steam::find_overlay();
+    log_go_between("CreateDevice", d3d, direct3d::create_device::INDEX);
 
-    let (hr, borderless) = with_borderless("CreateDevice", &device, params, |p| {
-        real(d3d, adapter, kind, focus, flags, p, out)
-    });
-    if hr >= 0 {
-        log_go_between("Present", com::original(*out, PRESENT));
-        com::replace(
-            *out,
-            METHODS,
-            &[
-                (RELEASE, release as *const ()),
-                (GET_DIRECT3D, get_direct3d as *const ()),
-                (SET_CURSOR_POSITION, set_cursor_position as *const ()),
-                (RESET, reset as *const ()),
-                (PRESENT, present as *const ()),
-                (SET_VIEWPORT, set_viewport as *const ()),
-            ],
-        );
-        device.object = *out as usize;
-        remember(device);
-        if borderless {
-            OWNER.store(device.object, Relaxed);
+    let result = with_borderless("CreateDevice", &device, params, &|p, view| {
+        check(direct3d::create_device(
+            d3d, adapter, kind, focus, flags, p, out,
+        ))?;
+        replace_methods(*out);
+        let back_buffer = own_back_buffer(*out, view, &device.asked);
+        if back_buffer.is_err() {
+            release(*out);
+            *out = null_mut();
         }
+        back_buffer
+    });
+    let way = match result {
+        Ok(way) => way,
+        Err(hr) => return hr,
+    };
+    device.object = *out as usize;
+    device.back_buffer = way.back_buffer;
+    device.chain = replace_chain_methods(*out, &way);
+    // The game has got one reference
+    device.hidden = references(*out) - 1;
+    remember(device);
+    if way.borderless {
+        OWNER.store(device.object, Relaxed);
     }
-    hr
+    0
+}
+
+/// Gives a back buffer of its own to the game if there is a view
+unsafe fn own_back_buffer(
+    device: Object,
+    view: Option<&View>,
+    asked: &PresentParams,
+) -> Result<Option<BackBuffer>, HRESULT> {
+    view.map(|view| BackBuffer::create(device, view, asked))
+        .transpose()
+}
+
+/// Gets between the game and a new device
+unsafe fn replace_methods(device: Object) {
+    // There may have been another one at this address
+    forget(device);
+    log_go_between("Present", device, real::present::INDEX);
+    com::replace(
+        device,
+        real::METHODS,
+        &[
+            (unknown::release::INDEX, release as *const ()),
+            (real::get_direct3d::INDEX, get_direct3d as *const ()),
+            (
+                real::set_cursor_position::INDEX,
+                set_cursor_position as *const (),
+            ),
+            (real::reset::INDEX, reset as *const ()),
+            (real::present::INDEX, present as *const ()),
+            (real::get_back_buffer::INDEX, get_back_buffer as *const ()),
+            (real::set_viewport::INDEX, set_viewport as *const ()),
+        ],
+    );
+}
+
+/// A game can also get to the back buffer by way of the swap chain. Returns the chain if that
+/// matters, otherwise zero.
+unsafe fn replace_chain_methods(device: Object, way: &Way) -> usize {
+    let mut chain = null_mut();
+    if way.back_buffer.is_none() || real::get_swap_chain(device, 0, &mut chain) < 0 {
+        return 0;
+    }
+    com::replace(
+        chain,
+        real_chain::METHODS,
+        &[
+            (real_chain::present::INDEX, chain_present as *const ()),
+            (
+                real_chain::get_back_buffer::INDEX,
+                chain_get_back_buffer as *const (),
+            ),
+            (
+                real_chain::get_parameters::INDEX,
+                chain_get_parameters as *const (),
+            ),
+        ],
+    );
+    // It stays where it is: it belongs to the device
+    unknown::release(chain);
+    chain as usize
 }
 
 unsafe extern "system" fn release(this: Object) -> u32 {
-    let real: Release = transmute(com::original(this, RELEASE));
-    let left = real(this);
-    if left == 0 {
-        forget(this);
+    let left = unknown::release(this);
+    // An overlay that counts the references has to get the truth
+    let device = find(this).filter(|_| !back_buffer::is_behind_the_scenes());
+    match device.and_then(|device| Some((device.back_buffer?, device.hidden))) {
+        Some((_, hidden)) if left > hidden => left - hidden,
+        Some((back_buffer, _)) => {
+            // The game is done with the device. An overlay waits for the moment when nobody but
+            // itself holds the device, and has to see it with its own eyes.
+            unknown::add_ref(this);
+            forget(this);
+            back_buffer.release(this);
+            unknown::release(this)
+        }
+        None => {
+            if left == 0 {
+                forget(this);
+            }
+            left
+        }
     }
-    left
 }
 
 unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESULT {
-    let real: GetDirect3D = transmute(com::original(this, GET_DIRECT3D));
-    let hr = real(this, out);
+    let hr = real::get_direct3d(this, out);
     if let (0.., Some(device)) = (hr, find(this)) {
         // The reference is counted already: the wrapper hands it over to the real object
         *out = device.factory as Object;
@@ -378,18 +477,95 @@ unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESUL
 }
 
 unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRESULT {
-    let real: Reset = transmute(com::original(this, RESET));
-    let Some(mut device) = find(this) else {
-        return real(this, params);
+    let Some(old) = find(this) else {
+        return real::reset(this, params);
     };
-    device.asked = *params;
-    device.late_tried = false;
+    let device = Device {
+        asked: *params,
+        late_tried: false,
+        back_buffer: None,
+        chain: 0,
+        ..old
+    };
     remember(device);
-    let (hr, borderless) = with_borderless("Reset", &device, params, |p| real(this, p));
-    if borderless {
+    let result = on_our_account(this, || {
+        if let Some(back_buffer) = old.back_buffer {
+            back_buffer.release(this);
+        }
+        with_borderless("Reset", &device, params, &|p, view| {
+            check(real::reset(this, p))?;
+            own_back_buffer(this, view, &device.asked)
+        })
+    });
+    let way = match result {
+        Ok(way) => way,
+        Err(hr) => return hr,
+    };
+    let chain = replace_chain_methods(this, &way);
+    update(this, |d| {
+        (d.back_buffer, d.chain) = (way.back_buffer, chain)
+    });
+    if way.borderless {
         OWNER.store(device.object, Relaxed);
     }
-    hr
+    0
+}
+
+/// What the game has to find instead of the real back buffer
+fn in_place_of_real(device: Option<Device>) -> Option<(BackBuffer, PresentParams)> {
+    let device = device.filter(|_| !back_buffer::is_behind_the_scenes())?;
+    Some((device.back_buffer?, device.asked))
+}
+
+unsafe extern "system" fn get_back_buffer(
+    this: Object,
+    chain: u32,
+    index: u32,
+    kind: i32,
+    out: *mut Object,
+) -> HRESULT {
+    match in_place_of_real(find(this)) {
+        Some((back_buffer, asked)) if chain == 0 && index < asked.back_buffers.max(1) => {
+            *out = back_buffer.get();
+            0
+        }
+        _ => real::get_back_buffer(this, chain, index, kind, out),
+    }
+}
+
+/// The device that this swap chain has come with
+fn device_of(chain: Object) -> Option<Device> {
+    let devices = DEVICES.lock().unwrap();
+    devices.iter().copied().find(|d| d.chain == chain as usize)
+}
+
+unsafe extern "system" fn chain_get_back_buffer(
+    this: Object,
+    index: u32,
+    kind: i32,
+    out: *mut Object,
+) -> HRESULT {
+    match in_place_of_real(device_of(this)) {
+        Some((back_buffer, asked)) if index < asked.back_buffers.max(1) => {
+            *out = back_buffer.get();
+            0
+        }
+        _ => real_chain::get_back_buffer(this, index, kind, out),
+    }
+}
+
+unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentParams) -> HRESULT {
+    let result = real_chain::get_parameters(this, out);
+    if let (0.., Some((back_buffer, asked))) = (result, in_place_of_real(device_of(this))) {
+        let (width, height) = back_buffer.size();
+        *out = PresentParams {
+            width,
+            height,
+            back_buffers: (*out).back_buffers,
+            ..asked
+        };
+    }
+    result
 }
 
 /// The borderless window, if `device` draws into it
@@ -399,10 +575,9 @@ fn view_of(device: Object) -> Option<View> {
 
 /// The Direct3D hardware cursor: in windowed mode these coordinates go straight to SetCursorPos
 unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, flags: u32) {
-    let real: SetCursorPosition = transmute(com::original(this, SET_CURSOR_POSITION));
     let p = POINT { x, y };
     let p = view_of(this).map_or(p, |view| view.cursor_target(p));
-    real(this, p.x, p.y, flags)
+    real::set_cursor_position(this, p.x, p.y, flags);
 }
 
 /// The part of the game screen between two black bars that the game draws by itself, if this is
@@ -429,7 +604,6 @@ pub fn between_bars(viewport: Viewport, game: (i32, i32)) -> Option<RECT> {
 static DRAWN: Mutex<Option<((i32, i32), RECT)>> = Mutex::new(None);
 
 unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) -> HRESULT {
-    let real: SetViewport = transmute(com::original(this, SET_VIEWPORT));
     if let (Some(view), Some(viewport)) = (view_of(this), viewport.as_ref()) {
         let mut drawn = DRAWN.lock().unwrap();
         match between_bars(*viewport, view.game) {
@@ -439,7 +613,7 @@ unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) 
             }
         }
     }
-    real(this, viewport)
+    real::set_viewport(this, viewport)
 }
 
 /// The game already has a windowed device and only now asked for a display mode, or the window can
@@ -453,9 +627,64 @@ unsafe fn enter_late(this: Object) -> Option<View> {
     device.late_tried = true;
     remember(device);
     crate::log!("expanding the window of a device that is already there");
-    enter(&device, game, role)?;
+    // Its back buffer cannot get another size without a Reset
+    let view = enter(&device, game, role, true)?;
     OWNER.store(device.object, Relaxed);
-    window::current()
+    Some(view)
+}
+
+/// The borderless window, if the next frame of `device` goes there. Also does what has to be done from
+/// time to time.
+unsafe fn prepare_frame(device: Object) -> Option<View> {
+    static FRAMES: AtomicU32 = AtomicU32::new(0);
+    static OVERLAY_WAS_OPEN: AtomicBool = AtomicBool::new(false);
+    // These checks are not free, and twice a second is often enough
+    let time_to_check = FRAMES.fetch_add(1, Relaxed).is_multiple_of(30);
+    let view = match view_of(device) {
+        None if time_to_check => enter_late(device),
+        view => view,
+    }?;
+    if time_to_check {
+        let drawn = DRAWN.lock().unwrap().take();
+        if let Some((game, area)) = drawn {
+            window::set_area(game, area);
+        }
+        view.clean_bars();
+    }
+    let overlay_is_open = steam::overlay_is_open();
+    if time_to_check || OVERLAY_WAS_OPEN.swap(overlay_is_open, Relaxed) != overlay_is_open {
+        // Windows drops the cursor clip when the active window changes, so put it back
+        window::current().unwrap_or(view).confine_cursor();
+    }
+    Some(view)
+}
+
+/// Shows the next frame of the device. `whole` sends all of it to a window, and null means that of the
+/// device. `as_asked` does what the game wants.
+unsafe fn show_frame(
+    device: Object,
+    whole: impl Fn(HWND) -> HRESULT,
+    as_asked: impl Fn() -> HRESULT,
+) -> HRESULT {
+    static LAST_ERROR: AtomicI32 = AtomicI32::new(0);
+    if back_buffer::is_behind_the_scenes() {
+        return as_asked();
+    }
+    on_our_account(device, || {
+        let Some(view) = prepare_frame(device) else {
+            return as_asked();
+        };
+        let hr = match find(device).and_then(|device| device.back_buffer) {
+            Some(back_buffer) => back_buffer.show(device, &view, || whole(null_mut())),
+            // Direct3D itself stretches the whole frame to the size of the window
+            None => whole(view.window()),
+        };
+        window::picture_shown();
+        if hr < 0 && LAST_ERROR.swap(hr, Relaxed) != hr {
+            crate::log!("Present: {hr:#010x}");
+        }
+        hr
+    })
 }
 
 unsafe extern "system" fn present(
@@ -465,31 +694,29 @@ unsafe extern "system" fn present(
     hwnd: HWND,
     dirty: *const c_void,
 ) -> HRESULT {
-    static FRAMES: AtomicU32 = AtomicU32::new(0);
-    static LAST_ERROR: AtomicI32 = AtomicI32::new(0);
-    let real: Present = transmute(com::original(this, PRESENT));
-    // These checks are not free, and twice a second is often enough
-    let time_to_check = FRAMES.fetch_add(1, Relaxed).is_multiple_of(30);
-    let view = match view_of(this) {
-        None if time_to_check => enter_late(this),
-        view => view,
+    show_frame(
+        this,
+        |window| real::present(this, null(), null(), window, null()),
+        || real::present(this, src, dst, hwnd, dirty),
+    )
+}
+
+/// The same by way of the swap chain
+unsafe extern "system" fn chain_present(
+    this: Object,
+    src: *const c_void,
+    dst: *const c_void,
+    hwnd: HWND,
+    dirty: *const c_void,
+    flags: u32,
+) -> HRESULT {
+    let as_asked = || real_chain::present(this, src, dst, hwnd, dirty, flags);
+    let Some(device) = device_of(this) else {
+        return as_asked();
     };
-    let Some(view) = view else {
-        return real(this, src, dst, hwnd, dirty);
-    };
-    if time_to_check {
-        let drawn = DRAWN.lock().unwrap().take();
-        if let Some((game, area)) = drawn {
-            window::set_area(game, area);
-        }
-        // Windows drops the cursor clip when the active window changes, so put it back
-        window::current().unwrap_or(view).confine_cursor();
-        view.clean_bars();
-    }
-    // The whole frame goes to the canvas; Direct3D itself stretches it to the size of that window
-    let hr = real(this, null(), null(), view.canvas, null());
-    if hr < 0 && LAST_ERROR.swap(hr, Relaxed) != hr {
-        crate::log!("Present: {hr:#010x}");
-    }
-    hr
+    show_frame(
+        device.object as Object,
+        |window| real_chain::present(this, null(), null(), window, null(), flags),
+        as_asked,
+    )
 }

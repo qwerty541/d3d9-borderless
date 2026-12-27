@@ -2,28 +2,58 @@
 //!
 //! A test plays the part of the game. It calls methods through the vtable and so gets into the
 //! replacements from `device.rs`, which call the methods below as if they were the real ones.
+//!
+//! The objects keep the rules of Direct3D that are easy to break: everything has to be released
+//! before a reset, nothing may be used after that, a new render target changes the viewport. They
+//! also have the habits of Direct3D that are easy to forget, those of Windows and those of Wine.
 
 use crate::com::Object;
-use crate::device::PresentParams;
-use crate::device::Viewport;
+use crate::d3d9;
+use crate::d3d9::FORMAT_UNKNOWN;
+use crate::d3d9::MULTISAMPLE_NONE;
+use crate::d3d9::PresentParams;
+use crate::d3d9::SurfaceDesc;
+use crate::d3d9::Viewport;
+use crate::d3d9::Z_ENABLE;
 use crate::factory;
+use crate::tests::helpers::edges;
 use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
+use crate::tests::helpers::rect;
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::mem::forget;
+use std::mem::replace;
+use std::mem::take;
 use std::mem::transmute;
 use std::process;
-use std::ptr::copy_nonoverlapping;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
+use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
 
 pub const INVALID_CALL: HRESULT = 0x8876_086C_u32 as HRESULT;
+const NOT_FOUND: HRESULT = 0x8876_0866_u32 as HRESULT;
+
+/// The format of the desktop
+pub const X8R8G8B8: u32 = 22;
+
+/// (left, top, right, bottom)
+type Edges = (i32, i32, i32, i32);
+
+/// Calls a method as a program does it, by way of the vtable: `call!(device::reset(object, params))`
+macro_rules! call {
+    ($($path:ident)::+($object:expr $(, $argument:expr)* $(,)?)) => {{
+        let address = method($object, d3d9::$($path::)+INDEX);
+        transmute::<usize, d3d9::$($path::)+Method>(address)($object $(, $argument)*)
+    }};
+}
 
 /// A call that has reached Direct3D
 #[derive(Clone, Copy)]
@@ -31,22 +61,59 @@ pub enum Call {
     CheckDeviceFormat([u32; 6]),
     CreateDevice(PresentParams),
     Reset(PresentParams),
-    /// With the window that the frame goes to, if it is not the default one
-    Present(HWND),
+    Present(Frame),
     SetCursorPosition(i32, i32),
     /// With the left edge and the width
     SetViewport(u32, u32),
+    /// With the number of samples and whether it can be locked
+    CreateRenderTarget(u32, BOOL),
+    /// From one surface to another, into this part of it
+    StretchRect(Object, Object, Option<Edges>),
+    /// With the number of references that are left
+    ReleaseDevice(u32),
 }
 
-// Nothing but numbers and window handles inside
+// Nothing but numbers, window handles and addresses inside
 unsafe impl Send for Call {}
 
+/// How a frame gets to the monitor
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// The window that `Present` has got. Null means that of the device.
+    pub window: HWND,
+    /// Where the frame is in the back buffer, if it has been copied there right before
+    pub place: Option<Edges>,
+}
+
 static CALLS: Mutex<Vec<(usize, Call)>> = Mutex::new(Vec::new());
-/// What CreateDevice and Reset are going to return; success when there is nothing here
-static RESULTS: Mutex<VecDeque<HRESULT>> = Mutex::new(VecDeque::new());
+
+/// What a test wants to go in another way than usual
+struct Wishes {
+    /// What CreateDevice and Reset are going to return; success when there is nothing here
+    results: VecDeque<HRESULT>,
+    /// The index of a method of the device that does not work
+    refused: Option<usize>,
+    /// Whether there is an overlay, and whether it has created something for itself. This holds a
+    /// reference to the device.
+    overlay: Option<bool>,
+}
+
+static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
+    results: VecDeque::new(),
+    refused: None,
+    overlay: None,
+});
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_down(object: Object, call: Call) {
+    lock(&CALLS).push((object as usize, call));
+}
+
+fn is_refused(method: usize) -> bool {
+    lock(&WISHES).refused == Some(method)
 }
 
 pub fn viewport(x: u32, y: u32, width: u32, height: u32) -> Viewport {
@@ -61,48 +128,201 @@ pub fn viewport(x: u32, y: u32, width: u32, height: u32) -> Viewport {
     }
 }
 
+// --- Objects --------------------------------------------------------------------------------------
+
+const TABLE_SIZE: usize = d3d9::device::METHODS;
+
+/// An object of any kind. COM wants the pointer to the vtable to come first.
 #[repr(C)]
 struct Com {
     vtable: *mut usize,
-    /// Direct3D of Windows keeps the vtable of a device in the device itself, so it always knows where
-    /// it is
-    own_vtable: *mut usize,
+    /// Direct3D of Windows keeps the vtable of a device in the device itself
+    table: [usize; TABLE_SIZE],
     references: u32,
-    /// The object that has created this one
-    parent: Object,
+    /// The device that this object belongs to. As long as somebody holds the object, the object
+    /// holds the device.
+    device: Object,
+    /// Whether the object has come with the device. It stays, even if nobody holds it.
+    implicit: bool,
+    kind: Kind,
 }
 
-fn new_table(methods: usize, known: &[(usize, *const ())]) -> Vec<usize> {
-    let mut vtable = vec![unexpected as *const () as usize; methods];
-    for (index, method) in known {
-        vtable[*index] = *method as usize;
+enum Kind {
+    Direct3D,
+    Device(State),
+    SwapChain,
+    Surface(SurfaceDesc),
+    StateBlock,
+}
+
+struct State {
+    direct3d: Object,
+    params: PresentParams,
+    chain: Object,
+    back_buffer: Object,
+    targets: [Object; 4],
+    depth: Object,
+    viewport: Viewport,
+    scissor: RECT,
+    z_enable: u32,
+    /// How many objects of this device there are, besides those that have come with it
+    children: u32,
+}
+
+type Methods = &'static [(usize, *const ())];
+
+const DEVICE: Methods = &[
+    (1, add_ref as *const ()),
+    (2, release as *const ()),
+    (6, get_direct3d as *const ()),
+    (11, set_cursor_position as *const ()),
+    (14, get_swap_chain as *const ()),
+    (16, reset as *const ()),
+    (17, present as *const ()),
+    (18, get_back_buffer as *const ()),
+    (28, create_render_target as *const ()),
+    (29, create_depth_stencil as *const ()),
+    (34, stretch_rect as *const ()),
+    (35, color_fill as *const ()),
+    (37, set_render_target as *const ()),
+    (38, get_render_target as *const ()),
+    (39, set_depth_stencil as *const ()),
+    (40, get_depth_stencil as *const ()),
+    (43, clear as *const ()),
+    (47, set_viewport as *const ()),
+    (48, get_viewport as *const ()),
+    (57, set_render_state as *const ()),
+    (BEGIN_STATE_BLOCK, begin_state_block as *const ()),
+    (END_STATE_BLOCK, end_state_block as *const ()),
+    (75, set_scissor_rect as *const ()),
+    (76, get_scissor_rect as *const ()),
+];
+
+fn methods_of(kind: &Kind) -> Methods {
+    match kind {
+        Kind::Direct3D => &[
+            (0, query_interface as *const ()),
+            (2, release as *const ()),
+            (10, check_device_format as *const ()),
+            (15, get_adapter_monitor as *const ()),
+            (16, create_device as *const ()),
+        ],
+        Kind::Device(_) => DEVICE,
+        Kind::SwapChain => &[
+            (1, add_ref as *const ()),
+            (2, release as *const ()),
+            (3, chain_present as *const ()),
+            (5, chain_get_back_buffer as *const ()),
+            (9, chain_get_parameters as *const ()),
+        ],
+        Kind::Surface(_) => &[
+            (1, add_ref as *const ()),
+            (2, release as *const ()),
+            (12, get_desc as *const ()),
+        ],
+        Kind::StateBlock => &[(2, release as *const ())],
     }
-    vtable
+}
+
+/// Fills a vtable, no matter what is there already
+fn fill(table: &mut [usize; TABLE_SIZE], methods: Methods) {
+    table.fill(unexpected as *const () as usize);
+    for (index, method) in methods {
+        table[*index] = *method as usize;
+    }
 }
 
 /// Objects are never freed, so no two of them ever have the same address
-fn new_object(parent: Object, methods: usize, known: &[(usize, *const ())]) -> Object {
-    let vtable = new_table(methods, known).leak().as_mut_ptr();
-    let object = Com {
-        vtable,
-        own_vtable: vtable,
-        references: 1,
-        parent,
-    };
-    Box::into_raw(Box::new(object)) as Object
+fn new_object(device: Object, implicit: bool, kind: Kind) -> Object {
+    let com = Box::leak(Box::new(Com {
+        vtable: null_mut(),
+        table: [0; TABLE_SIZE],
+        references: 0,
+        device,
+        implicit,
+        kind,
+    }));
+    com.vtable = com.table.as_mut_ptr();
+    fill(&mut com.table, methods_of(&com.kind));
+    let object = (&raw mut *com).cast();
+    if !implicit {
+        if !device.is_null() {
+            state(device).children += 1;
+        }
+        unsafe { add_ref(object) };
+    }
+    object
+}
+
+fn com<'a>(object: Object) -> &'a mut Com {
+    let com = unsafe { &mut *object.cast::<Com>() };
+    if com.references == 0 && !com.implicit {
+        give_up("an object that has been released already");
+    }
+    com
+}
+
+fn state<'a>(device: Object) -> &'a mut State {
+    match &mut com(device).kind {
+        Kind::Device(state) => state,
+        _ => give_up("something else instead of a device"),
+    }
+}
+
+fn desc_of(surface: Object) -> SurfaceDesc {
+    match com(surface).kind {
+        Kind::Surface(desc) => desc,
+        _ => give_up("something else instead of a surface"),
+    }
+}
+
+/// A panic cannot leave a method of Direct3D
+fn give_up(what: &str) -> ! {
+    eprintln!("Direct3D has got {what}");
+    process::abort();
 }
 
 extern "system" fn unexpected() {
-    eprintln!("a Direct3D method that nobody should call");
-    process::abort();
+    give_up("a call of a method that nobody should use");
 }
+
+unsafe extern "system" fn add_ref(this: Object) -> u32 {
+    let com = &mut *this.cast::<Com>();
+    if com.references == 0 && !com.device.is_null() {
+        call!(unknown::add_ref(com.device));
+    }
+    com.references += 1;
+    com.references
+}
+
+unsafe extern "system" fn release(this: Object) -> u32 {
+    let com = com(this);
+    if com.references == 0 {
+        give_up("an object back that nobody holds");
+    }
+    com.references -= 1;
+    let left = com.references;
+    if let Kind::Device(_) = com.kind {
+        write_down(this, Call::ReleaseDevice(left));
+    }
+    if left == 0 && !com.device.is_null() {
+        if !com.implicit {
+            state(com.device).children -= 1;
+        }
+        // Direct3D of Wine does it by way of the vtable, too
+        call!(unknown::release(com.device));
+    }
+    left
+}
+
+// --- IDirect3D9 -----------------------------------------------------------------------------------
 
 unsafe extern "system" fn query_interface(
     this: Object,
     _: *const c_void,
     out: *mut Object,
 ) -> HRESULT {
-    (*(this as *mut Com)).references += 1;
+    add_ref(this);
     *out = this;
     0
 }
@@ -117,7 +337,7 @@ unsafe extern "system" fn check_device_format(
     format: u32,
 ) -> HRESULT {
     let arguments = [adapter, kind, adapter_format, usage, resource, format];
-    lock(&CALLS).push((this as usize, Call::CheckDeviceFormat(arguments)));
+    write_down(this, Call::CheckDeviceFormat(arguments));
     INVALID_CALL
 }
 
@@ -132,48 +352,89 @@ unsafe extern "system" fn create_device(
     _: HWND,
     _: u32,
     params: *mut PresentParams,
-    device: *mut Object,
+    out: *mut Object,
 ) -> HRESULT {
-    lock(&CALLS).push((this as usize, Call::CreateDevice(*params)));
-    let hr = lock(&RESULTS).pop_front().unwrap_or(0);
+    write_down(this, Call::CreateDevice(*params));
+    let hr = lock(&WISHES).results.pop_front().unwrap_or(0);
     if hr >= 0 {
-        // Direct3D tells the program what it has got
-        (*params).back_buffers = 1;
-        *device = new_object(this, DEVICE_METHODS, DEVICE);
+        let device = State {
+            direct3d: this,
+            params: *params,
+            chain: null_mut(),
+            back_buffer: null_mut(),
+            targets: [null_mut(); 4],
+            depth: null_mut(),
+            viewport: Viewport::default(),
+            scissor: RECT::default(),
+            z_enable: 0,
+            children: 0,
+        };
+        *out = new_object(null_mut(), false, Kind::Device(device));
+        state(*out).chain = new_object(*out, true, Kind::SwapChain);
+        begin(*out, params);
     }
     hr
 }
 
-const DEVICE_METHODS: usize = 119;
-const DEVICE: &[(usize, *const ())] = &[
-    (2, release as *const ()),
-    (6, get_direct3d as *const ()),
-    (11, set_cursor_position as *const ()),
-    (16, reset as *const ()),
-    (17, present as *const ()),
-    (47, set_viewport as *const ()),
-];
+// --- IDirect3DDevice9 -----------------------------------------------------------------------------
 
-unsafe extern "system" fn release(this: Object) -> u32 {
-    let com = &mut *(this as *mut Com);
-    com.references -= 1;
-    com.references
+/// How a device is after CreateDevice and Reset
+unsafe fn begin(device: Object, params: *mut PresentParams) {
+    // Direct3D tells the program what it has got
+    (*params).back_buffers = (*params).back_buffers.max(1);
+    let params = *params;
+    let surface = |format| {
+        let desc = SurfaceDesc {
+            format,
+            multisample: params.multisample,
+            multisample_quality: params.multisample_quality,
+            width: params.width,
+            height: params.height,
+            ..Default::default()
+        };
+        new_object(device, true, Kind::Surface(desc))
+    };
+    let state = state(device);
+    state.params = params;
+    state.back_buffer = surface(match params.format {
+        FORMAT_UNKNOWN => X8R8G8B8,
+        format => format,
+    });
+    state.targets = [null_mut(); 4];
+    set_render_target(device, 0, state.back_buffer);
+    let has_depth = params.auto_depth_stencil != 0;
+    state.z_enable = has_depth.into();
+    state.depth = if has_depth {
+        surface(params.depth_stencil_format)
+    } else {
+        null_mut()
+    };
 }
 
 unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESULT {
-    let parent = (*(this as *const Com)).parent;
-    (*(parent as *mut Com)).references += 1;
-    *out = parent;
+    *out = state(this).direct3d;
+    add_ref(*out);
     0
 }
 
 unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, _: u32) {
-    lock(&CALLS).push((this as usize, Call::SetCursorPosition(x, y)));
+    write_down(this, Call::SetCursorPosition(x, y));
 }
 
 unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRESULT {
-    lock(&CALLS).push((this as usize, Call::Reset(*params)));
-    lock(&RESULTS).pop_front().unwrap_or(0)
+    write_down(this, Call::Reset(*params));
+    // The overlay gives back what it has, and will create it again with the next frame
+    if lock(&WISHES).overlay.as_mut().map(take) == Some(true) {
+        call!(unknown::release(this));
+    }
+    if state(this).children > 0 {
+        return INVALID_CALL;
+    }
+    let hr = lock(&WISHES).results.pop_front().unwrap_or(0);
+    if hr >= 0 {
+        begin(this, params);
+    }
+    hr
 }
 
 unsafe extern "system" fn present(
@@ -183,15 +444,277 @@ unsafe extern "system" fn present(
     window: HWND,
     _: *const c_void,
 ) -> HRESULT {
-    lock(&CALLS).push((this as usize, Call::Present(window)));
+    show(this, window);
+    0
+}
+
+unsafe fn show(device: Object, window: HWND) {
+    let state = state(device);
+    let place = match lock(&CALLS).last() {
+        Some((_, Call::StretchRect(_, to, place))) if *to == state.back_buffer => *place,
+        _ => None,
+    };
+    // An overlay draws now. It asks for the back buffer, or it draws into the render target and
+    // takes it for the back buffer.
+    let mut found = null_mut();
+    call!(device::get_back_buffer(device, 0, 0, 0, &mut found));
+    let others = null_mut();
+    if found != state.back_buffer || state.targets != [found, others, others, others] {
+        give_up("something else for an overlay instead of the back buffer");
+    }
+    if !state.depth.is_null() {
+        let [target, depth] = [found, state.depth].map(desc_of);
+        if (target.width, target.multisample) != (depth.width, depth.multisample) {
+            give_up("a depth buffer that does not fit the render target");
+        }
+    }
+    call!(unknown::release(found));
+    // It may also want to know who else holds the device
+    if call!(unknown::add_ref(device)) != call!(unknown::release(device)) + 1 {
+        give_up("a wrong number of references for an overlay");
+    }
+    if lock(&WISHES).overlay.as_mut().map(|has| replace(has, true)) == Some(false) {
+        call!(unknown::add_ref(device));
+    }
+    write_down(device, Call::Present(Frame { window, place }));
+}
+
+unsafe extern "system" fn get_swap_chain(this: Object, index: u32, out: *mut Object) -> HRESULT {
+    if index > 0 {
+        return INVALID_CALL;
+    }
+    hand_out(state(this).chain, out)
+}
+
+unsafe extern "system" fn get_back_buffer(
+    this: Object,
+    _: u32,
+    index: u32,
+    kind: i32,
+    out: *mut Object,
+) -> HRESULT {
+    // Direct3D of Wine does it by way of the vtable, too
+    call!(swap_chain::get_back_buffer(
+        state(this).chain,
+        index,
+        kind,
+        out
+    ))
+}
+
+unsafe extern "system" fn create_render_target(
+    this: Object,
+    width: u32,
+    height: u32,
+    format: u32,
+    multisample: u32,
+    multisample_quality: u32,
+    lockable: BOOL,
+    out: *mut Object,
+    _: *mut c_void,
+) -> HRESULT {
+    if is_refused(28) || format == FORMAT_UNKNOWN {
+        return INVALID_CALL;
+    }
+    write_down(this, Call::CreateRenderTarget(multisample, lockable));
+    let desc = SurfaceDesc {
+        format,
+        multisample,
+        multisample_quality,
+        width,
+        height,
+        ..Default::default()
+    };
+    *out = new_object(this, false, Kind::Surface(desc));
+    0
+}
+
+unsafe extern "system" fn create_depth_stencil(
+    this: Object,
+    width: u32,
+    height: u32,
+    format: u32,
+    multisample: u32,
+    multisample_quality: u32,
+    _: BOOL,
+    out: *mut Object,
+    _: *mut c_void,
+) -> HRESULT {
+    let desc = SurfaceDesc {
+        format,
+        multisample,
+        multisample_quality,
+        width,
+        height,
+        ..Default::default()
+    };
+    *out = new_object(this, false, Kind::Surface(desc));
+    0
+}
+
+unsafe extern "system" fn stretch_rect(
+    this: Object,
+    from: Object,
+    _: *const RECT,
+    to: Object,
+    area: *const RECT,
+    _: u32,
+) -> HRESULT {
+    let has_samples = desc_of(from).multisample != MULTISAMPLE_NONE;
+    desc_of(to);
+    // Multisampling goes away in a copy of the same size only
+    if is_refused(34) || (has_samples && !area.is_null()) {
+        return INVALID_CALL;
+    }
+    let area = area.as_ref().copied().map(edges);
+    write_down(this, Call::StretchRect(from, to, area));
+    0
+}
+
+unsafe extern "system" fn color_fill(
+    _: Object,
+    surface: Object,
+    _: *const RECT,
+    _: u32,
+) -> HRESULT {
+    desc_of(surface);
+    0
+}
+
+unsafe extern "system" fn set_render_target(this: Object, index: u32, target: Object) -> HRESULT {
+    let state = state(this);
+    if index == 0 || !target.is_null() {
+        let desc = desc_of(target);
+        if index == 0 {
+            state.viewport = viewport(0, 0, desc.width, desc.height);
+            state.scissor = rect(0, 0, desc.width as i32, desc.height as i32);
+        }
+    }
+    state.targets[index as usize] = target;
+    0
+}
+
+/// Gives the caller one more reference to an object, if there is one
+unsafe fn hand_out(object: Object, out: *mut Object) -> HRESULT {
+    *out = object;
+    if object.is_null() {
+        return NOT_FOUND;
+    }
+    add_ref(object);
+    0
+}
+
+unsafe extern "system" fn get_render_target(this: Object, index: u32, out: *mut Object) -> HRESULT {
+    hand_out(state(this).targets[index as usize], out)
+}
+
+unsafe extern "system" fn set_depth_stencil(this: Object, depth: Object) -> HRESULT {
+    if !depth.is_null() {
+        desc_of(depth);
+    }
+    state(this).depth = depth;
+    0
+}
+
+unsafe extern "system" fn get_depth_stencil(this: Object, out: *mut Object) -> HRESULT {
+    hand_out(state(this).depth, out)
+}
+
+unsafe extern "system" fn clear(
+    _: Object,
+    _: u32,
+    _: *const RECT,
+    _: u32,
+    _: u32,
+    _: f32,
+    _: u32,
+) -> HRESULT {
     0
 }
 
 unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) -> HRESULT {
-    let call = Call::SetViewport((*viewport).x, (*viewport).width);
-    lock(&CALLS).push((this as usize, call));
+    let viewport = *viewport;
+    write_down(this, Call::SetViewport(viewport.x, viewport.width));
+    state(this).viewport = viewport;
     0
 }
+
+unsafe extern "system" fn get_viewport(this: Object, out: *mut Viewport) -> HRESULT {
+    *out = state(this).viewport;
+    0
+}
+
+unsafe extern "system" fn set_render_state(this: Object, name: u32, value: u32) -> HRESULT {
+    if name == Z_ENABLE {
+        state(this).z_enable = value;
+    }
+    0
+}
+
+unsafe extern "system" fn set_scissor_rect(this: Object, area: *const RECT) -> HRESULT {
+    state(this).scissor = *area;
+    0
+}
+
+unsafe extern "system" fn get_scissor_rect(this: Object, out: *mut RECT) -> HRESULT {
+    *out = state(this).scissor;
+    0
+}
+
+const BEGIN_STATE_BLOCK: usize = 60;
+const END_STATE_BLOCK: usize = 61;
+
+/// Direct3D of Windows may need other methods while a state block is recorded, so it fills the whole
+/// vtable of the device anew, and once more after that.
+unsafe extern "system" fn begin_state_block(this: Object) -> HRESULT {
+    fill(&mut com(this).table, DEVICE);
+    0
+}
+
+unsafe extern "system" fn end_state_block(this: Object, out: *mut Object) -> HRESULT {
+    fill(&mut com(this).table, DEVICE);
+    *out = new_object(this, false, Kind::StateBlock);
+    0
+}
+
+// --- Objects that belong to a device --------------------------------------------------------------
+
+unsafe extern "system" fn get_desc(this: Object, out: *mut SurfaceDesc) -> HRESULT {
+    *out = desc_of(this);
+    0
+}
+
+unsafe extern "system" fn chain_present(
+    this: Object,
+    _: *const c_void,
+    _: *const c_void,
+    window: HWND,
+    _: *const c_void,
+    _: u32,
+) -> HRESULT {
+    show(com(this).device, window);
+    0
+}
+
+unsafe extern "system" fn chain_get_back_buffer(
+    this: Object,
+    index: u32,
+    _: i32,
+    out: *mut Object,
+) -> HRESULT {
+    let state = state(com(this).device);
+    if index >= state.params.back_buffers {
+        return INVALID_CALL;
+    }
+    hand_out(state.back_buffer, out)
+}
+
+unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentParams) -> HRESULT {
+    *out = state(com(this).device).params;
+    0
+}
+
+// --- What the tests use ---------------------------------------------------------------------------
 
 /// IDirect3D9
 pub struct Direct3D {
@@ -205,18 +728,10 @@ impl Direct3D {
     /// Forgets whatever other tests have done, so hold the `exclusive` guard
     pub fn new() -> Self {
         lock(&CALLS).clear();
-        lock(&RESULTS).clear();
-        let real = new_object(
-            null_mut(),
-            17,
-            &[
-                (0, query_interface as *const ()),
-                (2, release as *const ()),
-                (10, check_device_format as *const ()),
-                (15, get_adapter_monitor as *const ()),
-                (16, create_device as *const ()),
-            ],
-        );
+        let mut wishes = lock(&WISHES);
+        wishes.results.clear();
+        (wishes.refused, wishes.overlay) = (None, None);
+        let real = new_object(null_mut(), false, Kind::Direct3D);
         let object = unsafe { factory::wrap(real) };
         Self { object, real }
     }
@@ -225,46 +740,34 @@ impl Direct3D {
     pub fn check_device_format(&self, [a, b, c, d, e, f]: [u32; 6]) -> HRESULT {
         type Method = unsafe extern "system" fn(Object, u32, u32, u32, u32, u32, u32) -> HRESULT;
         unsafe {
-            let method: Method = transmute(method(self.object, 10));
-            method(self.object, a, b, c, d, e, f)
+            let check: Method = transmute(method(self.object, 10));
+            check(self.object, a, b, c, d, e, f)
         }
     }
 
     /// The arguments of every such call that has reached the real object
     pub fn checked_formats(&self) -> Vec<[u32; 6]> {
-        lock(&CALLS)
-            .iter()
-            .filter_map(|(this, call)| match call {
-                Call::CheckDeviceFormat(arguments) if *this == self.real as usize => {
-                    Some(*arguments)
-                }
-                _ => None,
-            })
-            .collect()
+        self.calls(|this, call| match call {
+            Call::CheckDeviceFormat(arguments) if this == self.real => Some(arguments),
+            _ => None,
+        })
     }
 
     /// The interface that the game gets if it asks for one more
     pub fn query_interface(&self) -> Object {
-        type Method = unsafe extern "system" fn(Object, *const c_void, *mut Object) -> HRESULT;
         let mut found = null_mut();
-        unsafe {
-            let method: Method = transmute(method(self.object, 0));
-            assert_eq!(method(self.object, null(), &mut found), 0);
-        }
+        let hr = unsafe { call!(direct3d::query_interface(self.object, null(), &mut found)) };
+        assert_eq!(hr, 0);
         found
     }
 
     pub fn release(&self) -> u32 {
-        unsafe {
-            let method: unsafe extern "system" fn(Object) -> u32 =
-                transmute(method(self.object, 2));
-            method(self.object)
-        }
+        unsafe { call!(unknown::release(self.object)) }
     }
 
     /// How many times the real object still has to be released
     pub fn references(&self) -> u32 {
-        unsafe { (*(self.real as *const Com)).references }
+        references(self.real)
     }
 
     pub fn create_device(
@@ -272,126 +775,220 @@ impl Direct3D {
         focus: HWND,
         params: &mut PresentParams,
     ) -> Result<Device, HRESULT> {
-        type Method = unsafe extern "system" fn(
-            Object,
-            u32,
-            i32,
-            HWND,
-            u32,
-            *mut PresentParams,
-            *mut Object,
-        ) -> HRESULT;
         let mut device = null_mut();
         let hr = unsafe {
-            let method: Method = transmute(method(self.object, 16));
-            method(self.object, 0, 1, focus, 0, params, &mut device)
+            call!(direct3d::create_device(
+                self.object,
+                0,
+                1,
+                focus,
+                0,
+                params,
+                &mut device
+            ))
         };
-        if hr < 0 { Err(hr) } else { Ok(Device(device)) }
+        d3d9::check(hr).map(|()| Device(device))
     }
 
     /// Makes the next calls of CreateDevice and Reset end like this
     pub fn will_return(&self, results: &[HRESULT]) {
-        lock(&RESULTS).extend(results);
+        lock(&WISHES).results.extend(results);
+    }
+
+    /// Makes a method of the devices fail from now on, given by its index
+    pub fn will_refuse(&self, method: usize) {
+        lock(&WISHES).refused = Some(method);
+    }
+
+    /// An overlay is going to notice the next frame
+    pub fn will_meet_an_overlay(&self) {
+        lock(&WISHES).overlay = Some(false);
     }
 
     /// The parameters of every CreateDevice and Reset that has reached Direct3D
     pub fn requests(&self) -> Vec<PresentParams> {
-        lock(&CALLS)
+        self.calls(|_, call| match call {
+            Call::CreateDevice(params) | Call::Reset(params) => Some(params),
+            _ => None,
+        })
+    }
+
+    /// Something about each of the calls that are of interest
+    pub fn calls<R>(&self, choose: impl Fn(Object, Call) -> Option<R>) -> Vec<R> {
+        let calls = lock(&CALLS);
+        calls
             .iter()
-            .filter_map(|(_, call)| match call {
-                Call::CreateDevice(params) | Call::Reset(params) => Some(*params),
-                _ => None,
-            })
+            .filter_map(|(object, call)| choose(*object as Object, *call))
             .collect()
     }
+}
+
+fn references(object: Object) -> u32 {
+    unsafe { (*object.cast::<Com>()).references }
 }
 
 /// IDirect3DDevice9. Released at the end, as the game would do.
 pub struct Device(Object);
 
 impl Device {
-    /// What Direct3D of Windows does whenever a program records a state block: it brings back all of
-    /// its own methods
-    pub fn record_state_block(&self) {
-        let methods = new_table(DEVICE_METHODS, DEVICE);
-        unsafe {
-            let vtable = (*(self.0 as *const Com)).own_vtable;
-            copy_nonoverlapping(methods.as_ptr(), vtable, DEVICE_METHODS);
-        }
-    }
-
     /// The object that the game gets from GetDirect3D
     pub fn direct3d(&self) -> Object {
-        type Method = unsafe extern "system" fn(Object, *mut Object) -> HRESULT;
         let mut found = null_mut();
-        unsafe {
-            let method: Method = transmute(method(self.0, 6));
-            assert_eq!(method(self.0, &mut found), 0);
-        }
+        let hr = unsafe { call!(device::get_direct3d(self.0, &mut found)) };
+        assert_eq!(hr, 0);
         found
     }
 
     pub fn reset(&self, params: &mut PresentParams) -> HRESULT {
-        type Method = unsafe extern "system" fn(Object, *mut PresentParams) -> HRESULT;
-        unsafe {
-            let method: Method = transmute(method(self.0, 16));
-            method(self.0, params)
+        unsafe { call!(device::reset(self.0, params)) }
+    }
+
+    pub fn present(&self) -> Frame {
+        let (whole, window) = (null(), null_mut());
+        self.only_frame(|| unsafe { call!(device::present(self.0, whole, whole, window, whole)) })
+    }
+
+    /// The same by way of the swap chain
+    pub fn present_by_chain(&self) -> Frame {
+        let (whole, window) = (null(), null_mut());
+        self.only_frame(|| {
+            self.with_chain(|chain| unsafe {
+                call!(swap_chain::present(chain, whole, whole, window, whole, 0))
+            })
+        })
+    }
+
+    /// Makes the call and tells how the frame has come to Direct3D
+    fn only_frame(&self, present: impl FnOnce() -> HRESULT) -> Frame {
+        let before = lock(&CALLS).len();
+        assert_eq!(present(), 0);
+        let mut frames = lock(&CALLS)[before..].to_vec();
+        frames.retain(|(_, call)| matches!(call, Call::Present(_)));
+        match frames[..] {
+            [(device, Call::Present(frame))] if device == self.0 as usize => frame,
+            _ => panic!("{} frames instead of one", frames.len()),
         }
     }
 
-    /// Returns the window that the frame went to; null means the window of the device
-    pub fn present(&self) -> HWND {
-        type Method = unsafe extern "system" fn(
-            Object,
-            *const c_void,
-            *const c_void,
-            HWND,
-            *const c_void,
-        ) -> HRESULT;
+    fn with_chain<R>(&self, f: impl FnOnce(Object) -> R) -> R {
+        let mut chain = null_mut();
         unsafe {
-            let method: Method = transmute(method(self.0, 17));
-            assert_eq!(method(self.0, null(), null(), null_mut(), null()), 0);
+            assert_eq!(call!(device::get_swap_chain(self.0, 0, &mut chain)), 0);
+            let result = f(chain);
+            call!(unknown::release(chain));
+            result
         }
-        match lock(&CALLS).last() {
-            Some((device, Call::Present(window))) if *device == self.0 as usize => *window,
-            _ => panic!("the frame got lost"),
+    }
+
+    /// The back buffer with this index, as the game gets it
+    pub fn back_buffer(&self, index: u32) -> Result<Object, HRESULT> {
+        let mut found = null_mut();
+        unsafe {
+            let hr = call!(device::get_back_buffer(self.0, 0, index, 0, &mut found));
+            d3d9::check(hr)?;
+            call!(unknown::release(found));
         }
+        Ok(found)
+    }
+
+    /// The back buffer that the game gets from the swap chain, and its size as the chain tells it
+    pub fn back_buffer_of_chain(&self) -> (Object, (u32, u32)) {
+        let mut found = null_mut();
+        let mut params = unsafe { std::mem::zeroed::<PresentParams>() };
+        self.with_chain(|chain| unsafe {
+            let hr = call!(swap_chain::get_back_buffer(chain, 0, 0, &mut found));
+            assert_eq!(hr, 0);
+            call!(unknown::release(found));
+            assert_eq!(call!(swap_chain::get_parameters(chain, &mut params)), 0);
+        });
+        (found, (params.width, params.height))
+    }
+
+    /// Everything about the device that `Present` must not change: the render targets, the depth
+    /// buffer, the viewport and the scissor rectangle
+    pub fn state(&self) -> ([Object; 4], Object, [u32; 4], Edges) {
+        let state = state(self.0);
+        let v = state.viewport;
+        let viewport = [v.x, v.y, v.width, v.height];
+        (state.targets, state.depth, viewport, edges(state.scissor))
+    }
+
+    /// Whether the depth buffer is in use
+    pub fn has_depth_test(&self) -> bool {
+        state(self.0).z_enable != 0
     }
 
     /// Draws into this part of the screen, as (left, top, width, height)
     pub fn set_viewport(&self, (x, y, width, height): (u32, u32, u32, u32)) {
-        type Method = unsafe extern "system" fn(Object, *const Viewport) -> HRESULT;
         let viewport = viewport(x, y, width, height);
-        unsafe {
-            let method: Method = transmute(method(self.0, 47));
-            assert_eq!(method(self.0, &viewport), 0);
-        }
+        let hr = unsafe { call!(device::set_viewport(self.0, &viewport)) };
+        assert_eq!(hr, 0);
         match lock(&CALLS).last() {
             Some((_, Call::SetViewport(left, w))) if (*left, *w) == (x, width) => {}
             _ => panic!("the viewport got lost"),
         }
     }
 
+    /// Creates a render target of 16x16 and draws into it together with the first one
+    pub fn add_render_target(&self) {
+        let (size, format, shared) = (16, X8R8G8B8, null_mut());
+        let mut target = null_mut();
+        unsafe {
+            let hr = call!(device::create_render_target(
+                self.0,
+                size,
+                size,
+                format,
+                0,
+                0,
+                0,
+                &mut target,
+                shared
+            ));
+            assert_eq!(hr, 0);
+            assert_eq!(call!(device::set_render_target(self.0, 1, target)), 0);
+        }
+    }
+
+    /// Records a state block, as games and the helper library of Direct3D do
+    pub fn record_state_block(&self) {
+        type Begin = unsafe extern "system" fn(Object) -> HRESULT;
+        type End = unsafe extern "system" fn(Object, *mut Object) -> HRESULT;
+        let mut block = null_mut();
+        unsafe {
+            transmute::<usize, Begin>(method(self.0, BEGIN_STATE_BLOCK))(self.0);
+            transmute::<usize, End>(method(self.0, END_STATE_BLOCK))(self.0, &mut block);
+            call!(unknown::release(block));
+        }
+    }
+
     /// Returns the point that Direct3D was given
     pub fn set_cursor_position(&self, x: i32, y: i32) -> (i32, i32) {
-        type Method = unsafe extern "system" fn(Object, i32, i32, u32);
-        unsafe {
-            let method: Method = transmute(method(self.0, 11));
-            method(self.0, x, y, 0);
-        }
+        unsafe { call!(device::set_cursor_position(self.0, x, y, 0)) };
         match lock(&CALLS).last() {
             Some((_, Call::SetCursorPosition(x, y))) => (*x, *y),
             _ => panic!("the cursor got lost"),
         }
     }
+
+    /// The game gives the device back. Returns the number of references that are left, first what the
+    /// game gets to know and then the truth.
+    pub fn release(self) -> (u32, u32) {
+        let object = self.0;
+        forget(self);
+        let left = unsafe { call!(unknown::release(object)) };
+        (left, references(object))
+    }
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        type Method = unsafe extern "system" fn(Object) -> u32;
-        unsafe {
-            let method: Method = transmute(method(self.0, 2));
-            method(self.0);
-        }
+        unsafe { call!(unknown::release(self.0)) };
     }
+}
+
+/// The size, the format and the multisampling of a surface
+pub fn describe(surface: Object) -> ((u32, u32), u32, u32) {
+    let desc = desc_of(surface);
+    ((desc.width, desc.height), desc.format, desc.multisample)
 }

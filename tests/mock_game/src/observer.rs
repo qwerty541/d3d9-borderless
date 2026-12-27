@@ -11,6 +11,7 @@
 //! - `click X Y`: the same, but also presses the left button;
 //! - `clip`: the rectangle that the cursor cannot leave;
 //! - `game`: the rectangle of the game window, then its state;
+//! - `overlay`: presses Shift+Tab, which opens and closes the overlay;
 //! - `leave`: switches to another window, `return`: switches back to the game;
 //! - `close`: closes the game.
 
@@ -48,7 +49,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTUP;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::SendInput;
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Error;
 use windows::core::Result;
@@ -113,16 +117,21 @@ fn mouse(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn press_alt(flags: KEYBD_EVENT_FLAGS) {
-    let ki = KEYBDINPUT {
-        wVk: VK_MENU,
-        dwFlags: flags,
-        ..Default::default()
-    };
-    send(&[INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki },
-    }]);
+/// Presses the keys together and releases them
+fn press(keys: &[VIRTUAL_KEY]) {
+    for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        let inputs = keys.iter().map(|&key| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        });
+        send(&inputs.collect::<Vec<_>>());
+    }
 }
 
 fn cursor() -> Result<String> {
@@ -196,8 +205,7 @@ fn activate(hwnd: HWND) -> Result<()> {
         if unsafe { GetForegroundWindow() } == hwnd {
             return Ok(());
         }
-        press_alt(KEYBD_EVENT_FLAGS(0));
-        press_alt(KEYEVENTF_KEYUP);
+        press(&[VK_MENU]);
         let _ = unsafe { SetForegroundWindow(hwnd) };
         sleep(Duration::from_millis(100));
     }
@@ -279,6 +287,10 @@ fn main() {
             "click" => click(number(1), number(2)),
             "clip" => clip(),
             "game" => describe_game(),
+            "overlay" => {
+                press(&[VK_SHIFT, VK_TAB]);
+                Ok("done".to_string())
+            }
             "leave" => {
                 let window = other.insert(OtherWindow::open());
                 activate(window.handle()).map(|()| "done".to_string())

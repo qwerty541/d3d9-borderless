@@ -51,6 +51,7 @@ START_TIMEOUT = 60.0           # seconds for a program to start, which is slow t
 TIMEOUT = 10.0                 # seconds for anything else
 
 RED, GREEN, BLUE, BLACK = "e04040", "40c040", "14285a", "000000"  # see renderer.rs
+WHITE = "ffffff"                                                  # see overlay.rs
 
 
 def fail(message, output=None):
@@ -279,13 +280,20 @@ class Game:
             fail(f"[{case}] the game could not draw to the end", self.output())
         if self.find("the overlay was in 0 frames"):
             fail(f"[{case}] the overlay has not seen the picture", self.output())
+        if not wait_until(lambda: self.find("the device has 0 references left")):
+            fail(f"[{case}] somebody still holds the device", self.output())
 
 
 # --- Checks ---------------------------------------------------------------------------------------
 
 
 def expect_pixel(case, game, desktop, what, x, y, color):
-    if not wait_until(lambda: desktop.ask("pixel", x, y) == color):
+    def is_right():
+        # A game in 16-bit colors cannot hit every shade
+        seen, expected = (bytes.fromhex(c) for c in (desktop.ask("pixel", x, y), color))
+        return all(abs(a - b) <= 8 for a, b in zip(seen, expected))
+
+    if not wait_until(is_right):
         seen = desktop.ask("pixel", x, y)
         fail(f"[{case}] {what} at {x},{y} is {seen}, not {color}", game.output())
 
@@ -386,6 +394,13 @@ CASES = [
     ("another resolution later", (1280, 720), CHANGE_RESOLUTION),
     ("tiny device next to the main one", (1024, 768),
      "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5 tiny-device"),
+    ("16-bit colors", (800, 600), "window=800x600 renderer high-color device=fullscreen:800x600"),
+    ("pure device", (1024, 768),
+     "window=1024x768 renderer pure-device device=fullscreen:1024x768:4"),
+    ("writing into the back buffer", (1024, 768),
+     "window=1024x768 renderer lock device=fullscreen:1024x768 frames=5 reset=fullscreen:1024x768"),
+    ("swap chain", (1280, 720), "window=1024x768 renderer swap-chain device=fullscreen:1024x768"
+     " frames=5 reset=fullscreen:1280x720"),
 ]
 
 # What the logs of Art of Murder: Hunt for the Puppeteer show, see docs/technical-overview.md
@@ -476,21 +491,51 @@ class Test:
                 check_picture(case, game, self.desktop, size)
 
     def check_overlay(self, case, game, name):
-        """The log has to tell who is in the process and between the game and Direct3D."""
+        """The log has to tell who is in the process and between the game and Direct3D. Whatever the
+        overlay draws has to be as large and as far from the edge as on the monitor."""
         for line in (f"also in the process: {name}", f"CreateDevice goes to {name} first",
                      f"Present goes to {name} first"):
             if line not in game.log():
                 fail(f"[{case}] there is no line `{line}` in the log", game.output())
+        left, top, right, bottom = self.desktop.width - 60, 20, self.desktop.width - 20, 40
+        for x, y, color in ((left, top, WHITE), (right - 1, bottom - 1, WHITE),
+                            (left - 1, top, BLACK), (left, top - 1, BLACK),
+                            (right, bottom - 1, BLACK), (right - 1, bottom, BLACK)):
+            expect_pixel(case, game, self.desktop, "the counter of the overlay", x, y, color)
 
     def test_overlay_of_steam(self):
         """Steam has started the game, but its overlay has got lost on the way. The DLL loads it in
-        time for the first frame."""
+        time for the first frame. While the overlay is open, the cursor can go wherever it draws."""
         case = "overlay of Steam"
         if not self.wanted(case):
             return
+        desktop = self.desktop
         with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, steam=True) as game:
-            check_picture(case, game, self.desktop, (1024, 768))
+            check_picture(case, game, desktop, (1024, 768))
             self.check_overlay(case, game, "GameOverlayRenderer.dll")
+            x, y = 5, desktop.height // 2
+            for color, clip in ((WHITE, f"0 0 {desktop.width} {desktop.height}"),
+                                (BLACK, desktop.ask("clip"))):
+                desktop.ask("overlay")
+                expect_pixel(case, game, desktop, "the edge of the overlay", x, y, color)
+                if not wait_until(lambda: desktop.ask("clip") == clip):
+                    seen = desktop.ask("clip")
+                    fail(f"[{case}] the cursor can move in {seen}, not in {clip}", game.output())
+            check_picture(case, game, desktop, (1024, 768))
+
+    def test_resolution_of_the_monitor(self):
+        """There is nothing to stretch, so there is no need for a second back buffer. What the game
+        does next is another matter."""
+        case = "resolution of the monitor"
+        if not self.wanted(case):
+            return
+        mode, size = self.desktop.mode, (self.desktop.width, self.desktop.height)
+        steps = f"window={mode} renderer device=fullscreen:{mode}"
+        with self.game(case, steps) as game:
+            check_picture(case, game, self.desktop, size)
+        case += " and another one"
+        with self.game(case, steps + " frames=5 reset=fullscreen:1024x768") as game:
+            check_picture(case, game, self.desktop, (1024, 768))
 
     def test_bars_drawn_by_the_game(self):
         early = mode_was_changed_too_early(self.desktop, "1024x768")
@@ -637,6 +682,7 @@ def main():
             test.test_dependencies()
             test.test_without_the_dll()
             test.test_borderless()
+            test.test_resolution_of_the_monitor()
             test.test_overlay_of_steam()
             test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()

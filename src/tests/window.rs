@@ -7,6 +7,7 @@ use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
+use crate::tests::helpers::set_overlay_of_steam;
 use crate::tests::helpers::view;
 use crate::tests::helpers::window_rect;
 use crate::window;
@@ -20,6 +21,12 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
+use windows_sys::Win32::Graphics::Gdi::FillRect;
+use windows_sys::Win32::Graphics::Gdi::GetDC;
+use windows_sys::Win32::Graphics::Gdi::GetPixel;
+use windows_sys::Win32::Graphics::Gdi::GetStockObject;
+use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
+use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 fn point(p: POINT) -> (i32, i32) {
@@ -124,12 +131,16 @@ fn window_covers_the_monitor_without_a_frame() {
     assert_eq!((client.right, client.bottom), (w, h));
 }
 
+/// Leaves bars at the sides of every monitor that is wider than high
+const SQUARE: (i32, i32) = (600, 600);
+
 #[test]
 fn canvas_is_as_large_as_the_picture_and_lets_the_mouse_through() {
     let _guard = exclusive();
     let game = GameWindow::new();
-    let view = game.enter((1024, 768));
+    let view = game.enter_stretched(SQUARE);
 
+    assert_eq!(view.window(), view.canvas);
     assert_eq!(window_rect(view.canvas), edges(view.picture));
     assert_eq!(unsafe { GetParent(view.canvas) }, game.0);
     let style = unsafe { GetWindowLongW(view.canvas, GWL_STYLE) } as u32;
@@ -138,15 +149,51 @@ fn canvas_is_as_large_as_the_picture_and_lets_the_mouse_through() {
 }
 
 #[test]
-fn another_resolution_reuses_the_canvas() {
+fn canvas_is_there_only_if_the_bars_would_be_lost() {
     let _guard = exclusive();
     let game = GameWindow::new();
-    let first = game.enter((1024, 768));
-    let second = game.enter((1280, 720));
+    let is_visible = |view: window::View| unsafe { IsWindowVisible(view.canvas) } != 0;
+    let first = game.enter_stretched(SQUARE);
+    assert!(is_visible(first));
 
-    assert_eq!(first.canvas, second.canvas);
-    assert_eq!(window_rect(second.canvas), edges(second.picture));
-    assert_eq!(window::current().unwrap().game, (1280, 720));
+    // The bars are a part of the frames now
+    let second = game.enter(SQUARE);
+    assert_eq!(second.window(), game.0);
+    assert!(!is_visible(first));
+
+    // The same canvas is of use again
+    let third = game.enter_stretched((600, 800));
+    assert_eq!(third.window(), first.canvas);
+    assert!(is_visible(third));
+    assert_eq!(window_rect(third.canvas), edges(third.picture));
+
+    // There are no bars
+    let (w, h) = third.monitor_size();
+    assert_eq!(game.enter_stretched((w * 2, h * 2)).window(), game.0);
+    assert!(!is_visible(first));
+}
+
+/// Direct3D shows its frames right there, and nothing should come between them
+#[test]
+fn background_does_not_cover_the_picture() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let color_after_erasing = || unsafe {
+        let dc = GetDC(game.0);
+        let whole = rect(0, 0, 400, 400);
+        FillRect(dc, &whole, GetStockObject(WHITE_BRUSH));
+        SendMessageA(game.0, WM_ERASEBKGND, dc as usize, 0);
+        let color = GetPixel(dc, 5, 5);
+        ReleaseDC(game.0, dc);
+        color
+    };
+    game.enter(SQUARE);
+    assert_eq!(color_after_erasing(), 0, "no frame yet");
+    window::picture_shown();
+    assert_eq!(color_after_erasing(), 0xffffff, "a frame is there");
+    game.enter_stretched(SQUARE);
+    window::picture_shown();
+    assert_eq!(color_after_erasing(), 0, "the frame is in the canvas");
 }
 
 /// Virtools, for one, can render into a child of its main window
@@ -155,7 +202,7 @@ fn child_window_is_stretched_together_with_its_parent() {
     let _guard = exclusive();
     let main = GameWindow::new();
     let render = GameWindow::child_of(&main);
-    let view = render.enter((1024, 768));
+    let view = render.enter_stretched(SQUARE);
 
     assert_eq!((view.root, view.target), (main.0, render.0));
     let (_, monitor) = primary_monitor();
@@ -175,16 +222,10 @@ fn window_that_does_not_exist_is_refused() {
     let _guard = exclusive();
     let gone = GameWindow::new().0;
     let (monitor, _) = primary_monitor();
-    assert_eq!(
-        unsafe { window::enter(gone, monitor, (1024, 768), Role::Screen) },
-        None,
-        "destroyed"
-    );
-    assert_eq!(
-        unsafe { window::enter(null_mut(), monitor, (1024, 768), Role::Screen) },
-        None,
-        "null"
-    );
+    for hwnd in [gone, null_mut()] {
+        let view = unsafe { window::enter(hwnd, monitor, (1024, 768), Role::Screen, false) };
+        assert!(view.is_none());
+    }
     assert!(window::current().is_none());
 }
 
@@ -244,10 +285,8 @@ fn window_that_does_not_respond_is_given_up() {
     });
     let hwnd = receiver.recv().unwrap() as HWND;
     let (monitor, _) = primary_monitor();
-    assert_eq!(
-        unsafe { window::enter(hwnd, monitor, (1024, 768), Role::Screen) },
-        None
-    );
+    let view = unsafe { window::enter(hwnd, monitor, (1024, 768), Role::Screen, false) };
+    assert!(view.is_none());
     assert!(window::current().is_none());
     finish.send(()).unwrap();
     busy.join().unwrap();
@@ -273,6 +312,11 @@ fn mouse_messages_carry_game_coordinates() {
         unsafe { SendMessageA(game.0, msg, 0, lp) };
         assert_eq!(game.received(msg)[0].1, pack(x, y), "message {msg:#x}");
     }
+
+    // The overlay of Steam may be behind our procedure, and it covers the whole monitor
+    set_overlay_of_steam(true);
+    unsafe { SendMessageA(game.0, WM_MOUSEMOVE, 0, client) };
+    assert_eq!(game.received(WM_MOUSEMOVE)[0].1, client);
 }
 
 #[test]
@@ -298,7 +342,7 @@ fn game_is_told_its_own_resolution() {
 fn new_mode_and_size_are_reported_as_windows_would() {
     let _guard = exclusive();
     let game = GameWindow::new();
-    let view = game.enter((1024, 768));
+    game.enter((1024, 768));
     let sizes = || game.received(WM_SIZE).len();
     let before = sizes();
 
@@ -309,9 +353,7 @@ fn new_mode_and_size_are_reported_as_windows_would() {
     };
     unsafe { screen::change_display_settings_a(&mode, 0) };
     assert_eq!(game.received(WM_DISPLAYCHANGE)[0].1, pack(1280, 720));
-    let now = window::current().unwrap();
-    assert_eq!((now.game, now.canvas), ((1280, 720), view.canvas));
-    assert_eq!(window_rect(now.canvas), edges(now.picture));
+    assert_eq!(window::current().unwrap().game, (1280, 720));
     assert_eq!(sizes(), before, "the window has not been resized yet");
 
     let resize = || unsafe { SetWindowPos(game.0, null_mut(), 0, 0, 1280, 720, SWP_NOZORDER) };
@@ -358,7 +400,7 @@ fn game_can_resize_its_regular_window() {
     let _guard = exclusive();
     let game = GameWindow::new();
     let (_, monitor) = primary_monitor();
-    let canvas = game.enter_as(Role::Window, (1024, 768)).canvas;
+    game.enter_as(Role::Window, (1024, 768));
 
     let by_its_own_style = || frame_size(WS_OVERLAPPEDWINDOW as i32);
     let by_the_style_of_the_window =
@@ -383,12 +425,12 @@ fn game_can_resize_its_regular_window() {
         unsafe { SetWindowPos(game.0, null_mut(), 9, 9, w + dx, h + dy, SWP_NOZORDER) };
 
         let view = window::current().unwrap();
-        assert_eq!((view.game, view.canvas), ((w, h), canvas));
+        assert_eq!(view.game, (w, h));
+        assert_eq!(edges(view.picture), edges(fit(monitor, (w, h))));
         assert_eq!(
             game.received(WM_SIZE)[0],
             (SIZE_RESTORED as usize, pack(w, h))
         );
-        assert_eq!(window_rect(canvas), edges(fit(monitor, (w, h))));
         assert_eq!(window_rect(game.0), edges(monitor));
     }
 }
@@ -409,7 +451,7 @@ fn game_can_take_the_frame_from_its_regular_window() {
 fn regular_window_gets_its_messages_untouched_again() {
     let _guard = exclusive();
     let game = GameWindow::new();
-    let view = game.enter((1024, 768));
+    let view = game.enter_stretched(SQUARE);
     unsafe { window::leave() };
 
     assert!(window::current().is_none());

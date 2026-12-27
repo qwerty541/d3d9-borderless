@@ -17,7 +17,8 @@
 //! - `tiny-device` creates one more device, as some games do for their own needs;
 //! - `exports` looks for every function that `d3d9.dll` should have;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
-//! - `state-blocks` makes it change the viewport by way of state blocks;
+//! - `state-blocks`, `lock`, `high-color`, `pure-device` and `swap-chain`, before the device, make the
+//!   renderer do something as other games do it (see `Habits` in renderer.rs);
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `frames=30` draws some frames before the next step.
 //!
@@ -85,10 +86,10 @@ renderer! {
     fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
     fn count_adapters() -> u32;
     fn create_tiny_device(HWND) -> HRESULT;
-    fn use_state_blocks();
+    fn adopt_habit(PCSTR) -> bool;
     fn change_mode(&DEVMODEA) -> i32;
     fn draw(i32, i32, i32) -> HRESULT;
-    fn release();
+    fn release() -> u32;
     fn read_mouse(HWND, &mut POINT, &mut POINT);
     fn enable_hardware_cursor() -> HRESULT;
     fn move_hardware_cursor(i32, i32);
@@ -374,7 +375,6 @@ fn run(step: &str) -> String {
             }
         }
         "bars" => BARS.store(true, Relaxed),
-        "state-blocks" => (renderer().use_state_blocks)(),
         "hardware-cursor" => {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());
@@ -383,7 +383,12 @@ fn run(step: &str) -> String {
             let count = value.parse().expect("not a number");
             return result((0..count).fold(HRESULT(0), |_, _| draw_frame()));
         }
-        _ => panic!("unknown step: {step}"),
+        habit => {
+            let name = format!("{habit}\0");
+            if !(renderer().adopt_habit)(PCSTR(name.as_ptr())) {
+                panic!("unknown step: {step}");
+            }
+        }
     }
     "ok".to_string()
 }
@@ -431,7 +436,8 @@ fn main() {
         );
     }
     unsafe { ChangeDisplaySettingsA(None, CDS_TYPE(0)) };
-    (renderer().release)();
+    let left = (renderer().release)();
+    println!("the device has {left} references left");
     // Direct3D of Wine has a thread of its own, which is ending now. If the process ended at the
     // same moment, it could hang.
     sleep(Duration::from_millis(200));
