@@ -101,6 +101,7 @@ name gets the replacements too.
 | `GetCursorPos` | The position on the game screen |
 | `SetCursorPos` | Moves the cursor to the matching point of the monitor |
 | `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
+| `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam) |
 | `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
 | `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window, the truth for other windows. A regular window has its frame around that |
 | `GetWindowLong` (A and W) | The styles that the game has given to its regular window, the truth for everything else |
@@ -174,7 +175,7 @@ GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
 
 ### The overlay of Steam
 
-*`steam.rs`*
+*`steam.rs` and `cursor.rs`*
 
 Steam loads its overlay into the program that it starts, and the overlay follows to the programs that this one starts.
 It does not follow console programs, so launch options that begin with `cmd` leave the game without the overlay.
@@ -187,6 +188,14 @@ the game loads its next module or calls `Direct3DCreate9`, whichever comes first
 The library has a function that tells whether the player has opened the overlay, `SteamOverlayIsUsingMouse`. As long as
 it says so, the cursor may leave the picture, because the overlay covers the bars as well, and mouse messages carry
 their real coordinates.
+
+It also shows the arrow of Windows, which many games hide to draw a cursor of their own. A game has three ways to do
+that, and may combine them: it calls `ShowCursor` until the count is negative, it calls `SetCursor` with nothing, or its
+window class has no cursor, so that Windows does not bring one back when the mouse moves. According to its log the
+overlay remembers all three and puts back the first two. A window class without a cursor keeps the arrow, and from then
+on there would be two cursors. So the DLL remembers what the game has done, too. When the mouse moves for the first time
+after the overlay has been closed, the window class gets back what the game has given to it, and a cursor that the game
+has hidden is hidden again.
 
 ### Which device is meant for the whole screen
 
@@ -330,6 +339,7 @@ From then on the window procedure also looks after the messages:
 | Message | What happens |
 | --- | --- |
 | Mouse messages | Their coordinates are converted to the game screen |
+| `WM_SETCURSOR` | If the overlay of Steam has just been closed, the cursor becomes what the game has made of it |
 | `WM_SIZE`, `WM_MOVE` | Carry the resolution of the game and (0, 0) |
 | `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects. In a regular window the picture gets the new size |
 | `WM_WINDOWPOSCHANGED` | The window does not stay topmost |
@@ -472,7 +482,7 @@ The game puts back a mode that has never changed, and ends.
   colors of pixels, results of clicks. The game itself checks on every frame that the back buffer is what it has asked
   for and that `Present` has not changed anything. The same game is also run without the DLL, to prove that the test can
   see a mode change, and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described
-  above.
+  above and leaves the cursor behind as that of Steam does.
 
 Both run on Windows, and under Wine on Linux. The README has the commands.
 

@@ -9,6 +9,7 @@
 //! - `device`: the Direct3D methods that turn fullscreen into a window;
 //! - `back_buffer`: what the game draws into, while the real back buffer is as large as the monitor;
 //! - `window`: the borderless window and the mapping of coordinates;
+//! - `cursor`: the cursor of Windows, which has to stay as the game has left it;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
 //! - `d3d9`: the structures and methods of Direct3D 9;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
@@ -25,6 +26,7 @@ compile_error!("32-bit Windows only: build for i686-pc-windows-gnu or i686-pc-wi
 
 mod back_buffer;
 mod com;
+mod cursor;
 mod d3d9;
 mod device;
 mod factory;

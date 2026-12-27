@@ -48,7 +48,7 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
 | `a regular window, left alone` | The game runs in a window. Add `-d3d9-borderless` to its launch options to let that window cover the monitor |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
-| `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse |
+| `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse, and whether the cursor of Windows is visible |
 | `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
 | `CreateDevice goes to … first` | One of these modules is between the game and Direct3D, as an overlay has to be |
 
@@ -73,6 +73,7 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
 | [`src/d3d9.rs`](src/d3d9.rs) | The structures and methods of Direct3D 9 |
 | [`src/steam.rs`](src/steam.rs) | The overlay of Steam, if it has got lost on the way |
+| [`src/cursor.rs`](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [`src/log.rs`](src/log.rs) | The log file |
 
 ## Building and testing

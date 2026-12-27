@@ -12,6 +12,7 @@
 //! `scripts/integration_test.py`.
 
 mod com;
+mod cursor;
 mod device;
 mod exports;
 mod factory;

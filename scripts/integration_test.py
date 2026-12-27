@@ -392,6 +392,8 @@ CASES = [
     ("mode change by a plug-in", (1024, 768),
      "window=1024x768 renderer plugin-mode=1024x768 device=windowed:1024x768"),
     ("another resolution later", (1280, 720), CHANGE_RESOLUTION),
+    ("first resolution again", (1024, 768), CHANGE_RESOLUTION
+     + " frames=5 mode=1024x768 resize=1024x768 reset=windowed:1024x768"),
     ("tiny device next to the main one", (1024, 768),
      "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5 tiny-device"),
     ("16-bit colors", (800, 600), "window=800x600 renderer high-color device=fullscreen:800x600"),
@@ -503,6 +505,12 @@ class Test:
                             (right, bottom - 1, BLACK), (right - 1, bottom, BLACK)):
             expect_pixel(case, game, self.desktop, "the counter of the overlay", x, y, color)
 
+    def toggle_overlay(self, case, game, is_open):
+        """Press the keys of the overlay and wait until it is there, or gone."""
+        self.desktop.ask("overlay")
+        expect_pixel(case, game, self.desktop, "the edge of the overlay", 5, self.desktop.height // 2,
+                     WHITE if is_open else BLACK)
+
     def test_overlay_of_steam(self):
         """Steam has started the game, but its overlay has got lost on the way. The DLL loads it in
         time for the first frame. While the overlay is open, the cursor can go wherever it draws."""
@@ -513,15 +521,42 @@ class Test:
         with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, steam=True) as game:
             check_picture(case, game, desktop, (1024, 768))
             self.check_overlay(case, game, "GameOverlayRenderer.dll")
-            x, y = 5, desktop.height // 2
-            for color, clip in ((WHITE, f"0 0 {desktop.width} {desktop.height}"),
-                                (BLACK, desktop.ask("clip"))):
-                desktop.ask("overlay")
-                expect_pixel(case, game, desktop, "the edge of the overlay", x, y, color)
+            for is_open, clip in ((True, f"0 0 {desktop.width} {desktop.height}"),
+                                  (False, desktop.ask("clip"))):
+                self.toggle_overlay(case, game, is_open)
                 if not wait_until(lambda: desktop.ask("clip") == clip):
                     seen = desktop.ask("clip")
                     fail(f"[{case}] the cursor can move in {seen}, not in {clip}", game.output())
             check_picture(case, game, desktop, (1024, 768))
+
+    def test_cursor_after_the_overlay_of_steam(self):
+        """The overlay shows the cursor of Windows while it is open. A game that has hidden this cursor
+        to draw its own must not have two of them afterwards."""
+        nothing = "hide-cursor=class hide-cursor=shape"
+        for name, before, after in (("a visible cursor", "", ""),
+                                    ("a hidden cursor", "hide-cursor=count", ""),
+                                    ("no cursor", nothing, ""),
+                                    ("no cursor any more", "", nothing)):
+            case = "overlay of Steam and " + name
+            if not self.wanted(case):
+                continue
+            steps = f"framed=1024x768 {before} renderer device=windowed:1024x768 {after}"
+            with self.game(case, OPTION + steps, steam=True) as game:
+                own = "no" if before or after else "yes"
+                self.check_cursor(case, game, own)
+                for is_open in (True, False, True, False):
+                    self.toggle_overlay(case, game, is_open)
+                    self.check_cursor(case, game, "yes" if is_open else own)
+
+    def check_cursor(self, case, game, expected):
+        """Whether the cursor of Windows is visible over the picture. It changes when the mouse
+        moves."""
+        x, y = self.desktop.width // 2, self.desktop.height // 2
+        self.desktop.ask("click", x, y)
+        self.desktop.ask("click", x + 50, y)
+        if not wait_until(lambda: self.desktop.ask("visible") == expected):
+            what = "hidden" if expected == "yes" else "visible"
+            fail(f"[{case}] the cursor of Windows is {what}", game.output())
 
     def test_resolution_of_the_monitor(self):
         """There is nothing to stretch, so there is no need for a second back buffer. What the game
@@ -541,8 +576,12 @@ class Test:
         early = mode_was_changed_too_early(self.desktop, "1024x768")
         self.check_bars("Art of Murder 2 in 16:9", ART_OF_MURDER_IN_16_9,
                         modes=early, launcher="1024x768")
-        self.check_bars("Art of Murder 2 in a wide window", OPTION + ART_OF_MURDER_IN_A_WINDOW
-                        + "client=1280x720 reset=windowed:1280x720 tiny-device bars")
+        in_a_wide_window = "client=1280x720 reset=windowed:1280x720 tiny-device bars"
+        self.check_bars("Art of Murder 2 in a wide window",
+                        OPTION + ART_OF_MURDER_IN_A_WINDOW + in_a_wide_window)
+        # It does not do that, but others could
+        self.check_bars("Art of Murder 2 in a window that changes the mode",
+                        OPTION + ART_OF_MURDER_IN_A_WINDOW + "mode=1280x720 " + in_a_wide_window)
 
     def check_bars(self, case, steps, **kwargs):
         """The game draws a 4:3 picture in the middle of a wide screen, and black bars at its
@@ -684,6 +723,7 @@ def main():
             test.test_borderless()
             test.test_resolution_of_the_monitor()
             test.test_overlay_of_steam()
+            test.test_cursor_after_the_overlay_of_steam()
             test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()

@@ -1,5 +1,6 @@
 //! The user32 functions as the game sees them: display mode, screen size and mouse position.
 
+use crate::cursor;
 use crate::iat;
 use crate::iat::Hook;
 use crate::steam;
@@ -42,6 +43,10 @@ pub fn hooks() -> Vec<Hook> {
             c"GetCursorPos" => get_cursor_pos,
             c"SetCursorPos" => set_cursor_pos,
             c"ClipCursor" => clip_cursor,
+            c"ShowCursor" => cursor::show_cursor,
+            c"SetCursor" => cursor::set_cursor,
+            c"SetClassLongA" => cursor::set_class_long_a,
+            c"SetClassLongW" => cursor::set_class_long_w,
             c"ScreenToClient" => screen_to_client,
             c"ClientToScreen" => client_to_screen,
             c"GetClientRect" => get_client_rect,

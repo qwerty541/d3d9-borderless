@@ -7,6 +7,8 @@
 //! - `modes`: every mode that there has been since the last `modes`;
 //! - `pixel X Y`: the color of a point on the monitor, such as `ff0000`;
 //! - `cursor`: where the cursor is;
+//! - `visible`: whether it is visible. Without a mouse Windows does not show it before the first
+//!   `click`;
 //! - `move X Y`: moves the cursor there and tells where it is a moment later;
 //! - `click X Y`: the same, but also presses the left button;
 //! - `clip`: the rectangle that the cursor cannot leave;
@@ -139,6 +141,16 @@ fn cursor() -> Result<String> {
     let mut now = POINT::default();
     unsafe { GetCursorPos(&mut now)? };
     Ok(format!("{} {}", now.x, now.y))
+}
+
+fn is_cursor_visible() -> Result<String> {
+    let mut info = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetCursorInfo(&mut info)? };
+    let visible = info.flags == CURSOR_SHOWING && !info.hCursor.is_invalid();
+    Ok(if visible { "yes" } else { "no" }.to_string())
 }
 
 /// Moves the cursor, gives the game time to notice it and tells where the cursor is then
@@ -284,6 +296,7 @@ fn main() {
             }
             "pixel" => Ok(pixel(number(1), number(2))),
             "cursor" => cursor(),
+            "visible" => is_cursor_visible(),
             "move" => move_cursor(number(1), number(2)),
             "click" => click(number(1), number(2)),
             "clip" => clip(),
