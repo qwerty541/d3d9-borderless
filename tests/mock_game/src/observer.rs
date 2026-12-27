@@ -117,8 +117,8 @@ fn mouse(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// Presses the keys together and releases them
-fn press(keys: &[VIRTUAL_KEY]) {
+/// Presses the keys together and releases them after this time
+fn press(keys: &[VIRTUAL_KEY], time: Duration) {
     for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
         let inputs = keys.iter().map(|&key| INPUT {
             r#type: INPUT_KEYBOARD,
@@ -131,6 +131,7 @@ fn press(keys: &[VIRTUAL_KEY]) {
             },
         });
         send(&inputs.collect::<Vec<_>>());
+        sleep(time);
     }
 }
 
@@ -205,7 +206,7 @@ fn activate(hwnd: HWND) -> Result<()> {
         if unsafe { GetForegroundWindow() } == hwnd {
             return Ok(());
         }
-        press(&[VK_MENU]);
+        press(&[VK_MENU], Duration::ZERO);
         let _ = unsafe { SetForegroundWindow(hwnd) };
         sleep(Duration::from_millis(100));
     }
@@ -288,7 +289,8 @@ fn main() {
             "clip" => clip(),
             "game" => describe_game(),
             "overlay" => {
-                press(&[VK_SHIFT, VK_TAB]);
+                // The overlay looks at the keyboard once per frame, and a frame may take long
+                press(&[VK_SHIFT, VK_TAB], Duration::from_millis(300));
                 Ok("done".to_string())
             }
             "leave" => {
