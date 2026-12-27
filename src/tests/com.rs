@@ -5,6 +5,15 @@ use crate::com::original;
 use crate::com::replace;
 use crate::tests::helpers::method;
 use std::mem::transmute;
+use std::ptr::null;
+use windows_sys::Win32::System::Memory::MEM_COMMIT;
+use windows_sys::Win32::System::Memory::MEM_RELEASE;
+use windows_sys::Win32::System::Memory::MEM_RESERVE;
+use windows_sys::Win32::System::Memory::PAGE_NOACCESS;
+use windows_sys::Win32::System::Memory::PAGE_READWRITE;
+use windows_sys::Win32::System::Memory::VirtualAlloc;
+use windows_sys::Win32::System::Memory::VirtualFree;
+use windows_sys::Win32::System::Memory::VirtualProtect;
 
 /// An object that consists of a vtable pointer, as COM requires
 fn object(vtable: &[usize]) -> [usize; 1] {
@@ -58,6 +67,32 @@ fn neighbours_of_the_methods_are_kept() {
         assert_eq!([2, 3].map(|i| method(object, i)), [30, 40]);
         let table = *(object as *const *const usize);
         assert_eq!(*(table.sub(4) as *const [usize; 4]), [1, 2, 3, 4]);
+    }
+}
+
+/// Windows tells about the memory page by page, and what comes before the methods may be in the page
+/// before
+#[test]
+fn neighbours_in_another_page_are_kept_if_they_can_be_read() {
+    const PAGE: usize = 4096;
+    unsafe {
+        let memory = VirtualAlloc(null(), 2 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        let vtable = memory.byte_add(PAGE) as *mut [usize; 3];
+        let before = vtable.byte_sub(16) as *mut [usize; 4];
+        vtable.write([10, 20, 30]);
+        before.write([1, 2, 3, 4]);
+        let neighbours = || {
+            let mut object = object(&*vtable);
+            let object = pointer(&mut object);
+            replace(object, 2, &[(0, NEW)]);
+            let table = *(object as *const *const usize);
+            (*(table.sub(4) as *const [usize; 4]), method(object, 2))
+        };
+        assert_eq!(neighbours(), ([1, 2, 3, 4], 30));
+
+        assert_ne!(VirtualProtect(memory, PAGE, PAGE_NOACCESS, &mut 0), 0);
+        assert_eq!(neighbours(), ([0; 4], 30));
+        assert_ne!(VirtualFree(memory, 0, MEM_RELEASE), 0);
     }
 }
 
