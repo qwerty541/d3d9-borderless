@@ -7,6 +7,7 @@ This document explains how the DLL works and why it works that way. The [README]
 - [Replacing Windows functions](#replacing-windows-functions)
 - [Replacing Direct3D methods](#replacing-direct3d-methods)
 - [The back buffer](#the-back-buffer)
+- [In step with the monitor](#in-step-with-the-monitor)
 - [Windows on the monitor](#windows-on-the-monitor)
 - [Coordinates and the cursor](#coordinates-and-the-cursor)
 - [What the game believes](#what-the-game-believes)
@@ -249,7 +250,7 @@ that it wants, so the DLL subtracts the same frame, changes the size of the pict
 | `Windowed` | `TRUE` |
 | `hDeviceWindow` | The window of the game, even if the game has only told the focus window |
 | `FullScreen_RefreshRateInHz` | 0, as a window requires |
-| `PresentationInterval` | `ONE`, unless it is one that works in a window |
+| `PresentationInterval` | `IMMEDIATE`, and the DLL [waits for the monitor](#in-step-with-the-monitor) itself. If it cannot, `ONE`, unless the game has asked for one that works in a window |
 | `BackBufferWidth`, `BackBufferHeight` | The size of the monitor |
 | `BackBufferFormat` | `UNKNOWN`, that is, the format of the desktop |
 | `MultiSampleType`, `EnableAutoDepthStencil`, `SwapEffect`, two of the `Flags` | None of them: the game gets all this with [its own back buffer](#the-back-buffer) |
@@ -314,6 +315,41 @@ create their objects. When nothing else is left, the game is done with the devic
 for that moment too, and it has to be the last one: it sees the same count as in any other game.
 
 A `Reset` works only if every such surface is gone, so they are released before and created again after it.
+
+## In step with the monitor
+
+*`clock.rs`*
+
+Most games draw one frame for each picture of the monitor. They leave the waiting to `Present`, which is fine in real
+fullscreen: when the monitor is done with a picture, Direct3D gives it the next one.
+
+A window does not go to the monitor directly. Windows puts the desktop together from all the windows, once for each
+picture, and begins with that as soon as the monitor is done with the last one. Direct3D waits for the same moment, and
+only then does it hand over the frame, so the frame is a little too late and gets on the monitor one picture later. The
+mouse has moved on in the meantime: a cursor that the game draws by itself trails behind the hand.
+
+So this DLL does the waiting, after the frame:
+
+| | Picture 1 | Picture 2 | Picture 3 | Picture 4 |
+| --- | --- | --- | --- | --- |
+| Direct3D waits | The game reads the mouse, draws and waits | The frame is handed over, but Windows has already begun | Windows puts it on the desktop | The player sees it |
+| The DLL waits | The game reads the mouse, draws, hands the frame over and waits | Windows puts it on the desktop | The player sees it | |
+
+There are as many frames as before, and nothing tears, because Windows only takes complete frames from a window. On
+Windows Server 2022 the way from the mouse to the desktop took 27 ms instead of 54, with a game that needs no time for
+its frames. In *Art of Murder: Hunt for the Puppeteer*, on a PC with Windows 10, a frame is on its way 2 ms after the
+game has asked for the mouse, instead of 16.
+
+`D3DKMTWaitForVerticalBlankEvent` of `gdi32.dll` waits for the monitor. It is meant for graphics drivers, and Wine does
+not have it, so the DLL looks for it and tries it when it meets a monitor for the first time. If it is not there, or
+does not tick as a monitor would, Direct3D has to wait as before.
+
+Two things may go wrong later. If the function fails, for example because the monitor has been switched off, the game
+waits for the time of one picture: many old games rely on the monitor for their speed, so they must never run as fast as
+they can. And some virtual monitors lose pictures. With that of Windows Server 2025, a game was down to 50 frames per
+second from 60. If more than 5 of 100 pictures are lost, the game goes by the time alone from then on.
+
+A game that asks for `IMMEDIATE` by itself does not want to wait, and nobody does.
 
 ## Windows on the monitor
 

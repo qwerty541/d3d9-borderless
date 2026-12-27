@@ -23,6 +23,7 @@
 //! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
 //!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;
 //! - `frames=30` draws some frames before the next step;
+//! - `hurry` draws them as fast as `Present` lets the game, without a pause of its own;
 //! - `unload` is for the end: while its window is being destroyed, the game unloads the renderer, as
 //!   engines with plug-ins do. `d3d9.dll` goes together with it, unless somebody else needs it.
 //!
@@ -117,6 +118,7 @@ static HEIGHT: AtomicI32 = AtomicI32::new(0);
 static BARS: AtomicBool = AtomicBool::new(false);
 static HARDWARE_CURSOR: AtomicBool = AtomicBool::new(false);
 static UNLOAD: AtomicBool = AtomicBool::new(false);
+static HURRY: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn renderer() -> &'static Renderer {
@@ -292,7 +294,9 @@ fn draw_frame() -> HRESULT {
     }
     let (w, h) = picture_size();
     let result = (renderer().draw)(w, h, bar_width());
-    sleep(Duration::from_millis(10));
+    if !HURRY.load(Relaxed) {
+        sleep(Duration::from_millis(10));
+    }
     result
 }
 
@@ -397,6 +401,7 @@ fn run(step: &str) -> String {
         }
         "bars" => BARS.store(true, Relaxed),
         "unload" => UNLOAD.store(true, Relaxed),
+        "hurry" => HURRY.store(true, Relaxed),
         "hardware-cursor" => {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());
@@ -451,10 +456,13 @@ fn main() {
     println!("ready");
 
     let (mut frames, mut result) = (0, HRESULT(0));
+    let begin = Instant::now();
     while !CLOSED.load(Relaxed) && start.elapsed() < TIME_LIMIT {
         result = draw_frame();
         frames += 1;
     }
+    let speed = f64::from(frames) / begin.elapsed().as_secs_f64();
+    println!("speed {speed:.0} frames per second");
     println!(
         "drew {frames} frames, the last result is {:#010x}",
         result.0

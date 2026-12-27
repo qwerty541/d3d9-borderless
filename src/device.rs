@@ -6,6 +6,7 @@
 
 use crate::back_buffer;
 use crate::back_buffer::BackBuffer;
+use crate::clock::Clock;
 use crate::com;
 use crate::com::Object;
 use crate::d3d9::DISCARD_DEPTH_STENCIL;
@@ -61,6 +62,8 @@ struct Device {
     back_buffer: Option<BackBuffer>,
     /// The swap chain that has come with the device, if the game has a back buffer of its own
     chain: usize,
+    /// What the game has to wait for after a frame, because `Present` does not do that
+    clock: Option<Clock>,
     /// How many references to the device are not from the game, but from our surfaces and from
     /// overlays
     hidden: u32,
@@ -172,7 +175,8 @@ unsafe fn enter(device: &Device, game: (i32, i32), role: Role, stretched: bool) 
     window::enter(target, device.monitor as HMONITOR, game, role, stretched)
 }
 
-/// The parameters of a windowed device with a back buffer of this size
+/// The parameters of a windowed device with a back buffer of this size, for a game that has asked for
+/// something else
 fn windowed(asked: PresentParams, (width, height): (i32, i32), window: HWND) -> PresentParams {
     PresentParams {
         width: width as u32,
@@ -207,6 +211,7 @@ struct Way {
     /// Whether they go to the borderless window
     borderless: bool,
     back_buffer: Option<BackBuffer>,
+    clock: Option<Clock>,
 }
 
 /// The real CreateDevice or Reset. With a view, the real back buffer is as large as the monitor,
@@ -253,6 +258,18 @@ unsafe fn with_borderless(
     let Some(mut view) = enter(device, game, role, false) else {
         return as_asked();
     };
+    // Waiting is up to us if the game wants to wait at all
+    let clock = (asked.interval != INTERVAL_IMMEDIATE)
+        .then(|| Clock::of(device.monitor as HMONITOR))
+        .flatten();
+    let interval = |ours: PresentParams| PresentParams {
+        interval: if clock.is_some() {
+            INTERVAL_IMMEDIATE
+        } else {
+            ours.interval
+        },
+        ..ours
+    };
 
     let done = |ours: PresentParams, back_buffer| {
         crate::log!(
@@ -271,11 +288,12 @@ unsafe fn with_borderless(
         Way {
             borderless: true,
             back_buffer,
+            clock,
         }
     };
 
     if !view.stretched {
-        let mut ours = windowed_for_us(asked, view.monitor_size(), view.window());
+        let mut ours = interval(windowed_for_us(asked, view.monitor_size(), view.window()));
         match call(&mut ours, Some(&view)) {
             Ok(back_buffer) => return Ok(done(ours, back_buffer)),
             Err(hr) => crate::log!("{name}: {hr:#010x}, no back buffer of the size of the monitor"),
@@ -286,10 +304,10 @@ unsafe fn with_borderless(
         };
     }
     for format in [asked.format, FORMAT_UNKNOWN] {
-        let mut ours = PresentParams {
+        let mut ours = interval(PresentParams {
             format,
             ..windowed(asked, game, view.window())
-        };
+        });
         match call(&mut ours, None) {
             Ok(_) => return Ok(done(ours, None)),
             Err(hr) => crate::log!("{name}: {hr:#010x}, windowed mode failed with format {format}"),
@@ -349,6 +367,7 @@ pub unsafe fn create(
         late_tried: false,
         back_buffer: None,
         chain: 0,
+        clock: None,
         hidden: 0,
     };
     iat::patch_game_modules();
@@ -374,6 +393,7 @@ pub unsafe fn create(
     };
     device.object = *out as usize;
     device.back_buffer = way.back_buffer;
+    device.clock = way.clock;
     device.chain = replace_chain_methods(*out, &way);
     // The game has got one reference
     device.hidden = references(*out) - 1;
@@ -485,6 +505,7 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
         late_tried: false,
         back_buffer: None,
         chain: 0,
+        clock: None,
         ..old
     };
     remember(device);
@@ -503,7 +524,7 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
     };
     let chain = replace_chain_methods(this, &way);
     update(this, |d| {
-        (d.back_buffer, d.chain) = (way.back_buffer, chain)
+        (d.back_buffer, d.chain, d.clock) = (way.back_buffer, chain, way.clock)
     });
     if way.borderless {
         OWNER.store(device.object, Relaxed);
@@ -674,7 +695,8 @@ unsafe fn show_frame(
         let Some(view) = prepare_frame(device) else {
             return as_asked();
         };
-        let hr = match find(device).and_then(|device| device.back_buffer) {
+        let known = find(device);
+        let hr = match known.and_then(|device| device.back_buffer) {
             Some(back_buffer) => back_buffer.show(device, &view, || whole(null_mut())),
             // Direct3D itself stretches the whole frame to the size of the window
             None => whole(view.window()),
@@ -682,6 +704,9 @@ unsafe fn show_frame(
         window::picture_shown();
         if hr < 0 && LAST_ERROR.swap(hr, Relaxed) != hr {
             crate::log!("Present: {hr:#010x}");
+        }
+        if let Some(clock) = known.and_then(|device| device.clock) {
+            clock.wait();
         }
         hr
     })

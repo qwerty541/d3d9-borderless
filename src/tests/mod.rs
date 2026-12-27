@@ -11,6 +11,7 @@
 //! is called. The compiled DLL inside a running game is the subject of
 //! `scripts/integration_test.py`.
 
+mod clock;
 mod com;
 mod cursor;
 mod device;

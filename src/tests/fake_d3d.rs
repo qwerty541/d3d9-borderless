@@ -35,7 +35,9 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::thread;
+use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::core::BOOL;
@@ -74,6 +76,8 @@ pub enum Call {
     StretchRect(Object, Object, Option<Edges>),
     /// With the number of references that are left
     ReleaseDevice(u32),
+    /// Not a call of Direct3D: somebody waits for the monitor
+    Wait,
 }
 
 // Nothing but numbers, window handles and addresses inside
@@ -277,6 +281,12 @@ fn desc_of(surface: Object) -> SurfaceDesc {
         Kind::Surface(desc) => desc,
         _ => give_up("something else instead of a surface"),
     }
+}
+
+/// Stands in for the function that waits for the monitor
+pub unsafe extern "system" fn wait(_: *const D3DKMT_WAITFORVERTICALBLANKEVENT) -> NTSTATUS {
+    write_down(null_mut(), Call::Wait);
+    0
 }
 
 /// Ends the whole run: a panic cannot leave a method of Direct3D, and Wine would wait for a debugger

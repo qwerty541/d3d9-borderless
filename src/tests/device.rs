@@ -1,6 +1,10 @@
 //! What Direct3D and the game get to see when a device is created, reset and used.
 
+use crate::clock::Clock;
 use crate::com::Object;
+use crate::d3d9::INTERVAL_DEFAULT;
+use crate::d3d9::INTERVAL_IMMEDIATE;
+use crate::d3d9::INTERVAL_ONE;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
 use crate::d3d9::device as methods;
@@ -8,6 +12,7 @@ use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
+use crate::tests::fake_d3d;
 use crate::tests::fake_d3d::Call;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
@@ -20,11 +25,13 @@ use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
+use crate::tests::helpers::set_clock;
 use crate::window;
 use crate::window::Role;
 use crate::window::pack;
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
@@ -39,7 +46,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE;
 
 const R5G6B5: u32 = 23;
 const D24S8: u32 = 75;
-const INTERVAL_ONE: u32 = 1;
 const INTERVAL_TWO: u32 = 2;
 
 /// A frame of a device that is left alone
@@ -153,6 +159,75 @@ fn fullscreen_device_becomes_a_windowed_one() {
     assert_eq!((params.format, params.auto_depth_stencil), (X8R8G8B8, 1));
     assert_eq!(params.back_buffers, 1);
     assert_eq!(device.present(), borderless());
+}
+
+/// A frame that has to wait for the monitor is late. So the frame goes first, and the game waits.
+#[test]
+fn game_waits_after_the_frame() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let clock = Clock {
+        tick: fake_d3d::wait,
+        adapter: 1,
+        source: 0,
+        period: Duration::ZERO,
+    };
+    let order = |d3d: &Direct3D| {
+        d3d.calls(|_, call| match call {
+            Call::Present(_) => Some("frame"),
+            Call::Wait => Some("wait"),
+            _ => None,
+        })
+    };
+    for (known, interval, expected) in [
+        (Some(clock), INTERVAL_DEFAULT, INTERVAL_IMMEDIATE),
+        (Some(clock), INTERVAL_ONE, INTERVAL_IMMEDIATE),
+        (Some(clock), INTERVAL_TWO, INTERVAL_IMMEDIATE),
+        // It does not want to wait
+        (Some(clock), INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE),
+        // Direct3D has to do it as well as it can
+        (None, INTERVAL_DEFAULT, INTERVAL_DEFAULT),
+        (None, INTERVAL_ONE, INTERVAL_ONE),
+    ] {
+        let case = (known.is_some(), interval);
+        let waits = known.is_some() && interval != INTERVAL_IMMEDIATE;
+        let expected_order = |frames| {
+            let frame: &[_] = if waits {
+                &["frame", "wait"]
+            } else {
+                &["frame"]
+            };
+            frame.repeat(frames)
+        };
+        set_clock(known);
+        let d3d = Direct3D::new();
+        let mut params = fullscreen(800, 600, game.0);
+        params.interval = interval;
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        device.present();
+        device.present_by_chain();
+        assert_eq!(order(&d3d), expected_order(2), "{case:?}");
+
+        params.width = 640;
+        assert_eq!(device.reset(&mut params), 0);
+        device.present();
+        assert_eq!(order(&d3d), expected_order(3), "{case:?} after a reset");
+        assert_eq!(params.interval, interval);
+        let intervals = d3d
+            .requests()
+            .iter()
+            .map(|got| got.interval)
+            .collect::<Vec<_>>();
+        assert_eq!(intervals, [expected; 2], "{case:?}");
+    }
+
+    // A window that is left alone waits as it wants
+    set_clock(Some(clock));
+    let d3d = Direct3D::new();
+    let device = d3d.create_device(game.0, &mut windowed(300, 200, game.0));
+    device.unwrap().present();
+    assert_eq!(d3d.requests()[0].interval, INTERVAL_ONE);
+    assert_eq!(order(&d3d), ["frame"]);
 }
 
 /// There is nothing to stretch, and the game draws right into the real back buffer

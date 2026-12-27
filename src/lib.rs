@@ -8,6 +8,7 @@
 //! - `factory`: the Direct3D object that the game gets instead of the real one;
 //! - `device`: the Direct3D methods that turn fullscreen into a window;
 //! - `back_buffer`: what the game draws into, while the real back buffer is as large as the monitor;
+//! - `clock`: the monitor, which the game waits for after a frame;
 //! - `window`: the borderless window and the mapping of coordinates;
 //! - `cursor`: the cursor of Windows, which has to stay as the game has left it;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
@@ -25,6 +26,7 @@
 compile_error!("32-bit Windows only: build for i686-pc-windows-gnu or i686-pc-windows-msvc");
 
 mod back_buffer;
+mod clock;
 mod com;
 mod cursor;
 mod d3d9;

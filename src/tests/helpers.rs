@@ -1,5 +1,9 @@
 //! What two or more test files use.
 
+use crate::clock::Clock;
+use crate::clock::KNOWN;
+use crate::clock::PACE;
+use crate::clock::Pace;
 use crate::com::Object;
 use crate::cursor::HIDE;
 use crate::device::EXPAND_WINDOWS;
@@ -52,11 +56,20 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     HIDE.store(false, Relaxed);
     IS_USING_MOUSE.store(0, Relaxed);
     overlay_has_been_closed();
+    set_clock(None);
     unsafe {
         window::leave();
         screen::change_display_settings_a(null(), 0);
     }
     guard
+}
+
+/// What the DLL knows about the monitor. Without a clock it leaves the waiting to Direct3D.
+pub fn set_clock(clock: Option<Clock>) {
+    let monitor = primary_monitor().0 as usize;
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    *known = Some((monitor, clock));
+    *PACE.lock().unwrap_or_else(PoisonError::into_inner) = Pace::NEW;
 }
 
 /// The method that a program gets when it calls the object
