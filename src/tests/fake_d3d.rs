@@ -3,16 +3,17 @@
 //! A test plays the part of the game. It calls methods through the vtable and so gets into the
 //! replacements from `device.rs`, which call the methods below as if they were the real ones.
 
-use crate::com;
 use crate::com::Object;
 use crate::device::PresentParams;
 use crate::device::Viewport;
 use crate::factory;
+use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::process;
+use std::ptr::copy_nonoverlapping;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -63,19 +64,28 @@ pub fn viewport(x: u32, y: u32, width: u32, height: u32) -> Viewport {
 #[repr(C)]
 struct Com {
     vtable: *mut usize,
+    /// Direct3D of Windows keeps the vtable of a device in the device itself, so it always knows where
+    /// it is
+    own_vtable: *mut usize,
     references: u32,
     /// The object that has created this one
     parent: Object,
 }
 
-/// Objects are never freed, so no two of them ever have the same address
-fn new_object(parent: Object, methods: usize, known: &[(usize, *const ())]) -> Object {
+fn new_table(methods: usize, known: &[(usize, *const ())]) -> Vec<usize> {
     let mut vtable = vec![unexpected as *const () as usize; methods];
     for (index, method) in known {
         vtable[*index] = *method as usize;
     }
+    vtable
+}
+
+/// Objects are never freed, so no two of them ever have the same address
+fn new_object(parent: Object, methods: usize, known: &[(usize, *const ())]) -> Object {
+    let vtable = new_table(methods, known).leak().as_mut_ptr();
     let object = Com {
-        vtable: vtable.leak().as_mut_ptr(),
+        vtable,
+        own_vtable: vtable,
         references: 1,
         parent,
     };
@@ -129,21 +139,20 @@ unsafe extern "system" fn create_device(
     if hr >= 0 {
         // Direct3D tells the program what it has got
         (*params).back_buffers = 1;
-        *device = new_object(
-            this,
-            119,
-            &[
-                (2, release as *const ()),
-                (6, get_direct3d as *const ()),
-                (11, set_cursor_position as *const ()),
-                (16, reset as *const ()),
-                (17, present as *const ()),
-                (47, set_viewport as *const ()),
-            ],
-        );
+        *device = new_object(this, DEVICE_METHODS, DEVICE);
     }
     hr
 }
+
+const DEVICE_METHODS: usize = 119;
+const DEVICE: &[(usize, *const ())] = &[
+    (2, release as *const ()),
+    (6, get_direct3d as *const ()),
+    (11, set_cursor_position as *const ()),
+    (16, reset as *const ()),
+    (17, present as *const ()),
+    (47, set_viewport as *const ()),
+];
 
 unsafe extern "system" fn release(this: Object) -> u32 {
     let com = &mut *(this as *mut Com);
@@ -216,7 +225,7 @@ impl Direct3D {
     pub fn check_device_format(&self, [a, b, c, d, e, f]: [u32; 6]) -> HRESULT {
         type Method = unsafe extern "system" fn(Object, u32, u32, u32, u32, u32, u32) -> HRESULT;
         unsafe {
-            let method: Method = transmute(com::method(self.object, 10));
+            let method: Method = transmute(method(self.object, 10));
             method(self.object, a, b, c, d, e, f)
         }
     }
@@ -239,7 +248,7 @@ impl Direct3D {
         type Method = unsafe extern "system" fn(Object, *const c_void, *mut Object) -> HRESULT;
         let mut found = null_mut();
         unsafe {
-            let method: Method = transmute(com::method(self.object, 0));
+            let method: Method = transmute(method(self.object, 0));
             assert_eq!(method(self.object, null(), &mut found), 0);
         }
         found
@@ -248,7 +257,7 @@ impl Direct3D {
     pub fn release(&self) -> u32 {
         unsafe {
             let method: unsafe extern "system" fn(Object) -> u32 =
-                transmute(com::method(self.object, 2));
+                transmute(method(self.object, 2));
             method(self.object)
         }
     }
@@ -274,7 +283,7 @@ impl Direct3D {
         ) -> HRESULT;
         let mut device = null_mut();
         let hr = unsafe {
-            let method: Method = transmute(com::method(self.object, 16));
+            let method: Method = transmute(method(self.object, 16));
             method(self.object, 0, 1, focus, 0, params, &mut device)
         };
         if hr < 0 { Err(hr) } else { Ok(Device(device)) }
@@ -301,12 +310,22 @@ impl Direct3D {
 pub struct Device(Object);
 
 impl Device {
+    /// What Direct3D of Windows does whenever a program records a state block: it brings back all of
+    /// its own methods
+    pub fn record_state_block(&self) {
+        let methods = new_table(DEVICE_METHODS, DEVICE);
+        unsafe {
+            let vtable = (*(self.0 as *const Com)).own_vtable;
+            copy_nonoverlapping(methods.as_ptr(), vtable, DEVICE_METHODS);
+        }
+    }
+
     /// The object that the game gets from GetDirect3D
     pub fn direct3d(&self) -> Object {
         type Method = unsafe extern "system" fn(Object, *mut Object) -> HRESULT;
         let mut found = null_mut();
         unsafe {
-            let method: Method = transmute(com::method(self.0, 6));
+            let method: Method = transmute(method(self.0, 6));
             assert_eq!(method(self.0, &mut found), 0);
         }
         found
@@ -315,7 +334,7 @@ impl Device {
     pub fn reset(&self, params: &mut PresentParams) -> HRESULT {
         type Method = unsafe extern "system" fn(Object, *mut PresentParams) -> HRESULT;
         unsafe {
-            let method: Method = transmute(com::method(self.0, 16));
+            let method: Method = transmute(method(self.0, 16));
             method(self.0, params)
         }
     }
@@ -330,7 +349,7 @@ impl Device {
             *const c_void,
         ) -> HRESULT;
         unsafe {
-            let method: Method = transmute(com::method(self.0, 17));
+            let method: Method = transmute(method(self.0, 17));
             assert_eq!(method(self.0, null(), null(), null_mut(), null()), 0);
         }
         match lock(&CALLS).last() {
@@ -344,7 +363,7 @@ impl Device {
         type Method = unsafe extern "system" fn(Object, *const Viewport) -> HRESULT;
         let viewport = viewport(x, y, width, height);
         unsafe {
-            let method: Method = transmute(com::method(self.0, 47));
+            let method: Method = transmute(method(self.0, 47));
             assert_eq!(method(self.0, &viewport), 0);
         }
         match lock(&CALLS).last() {
@@ -357,7 +376,7 @@ impl Device {
     pub fn set_cursor_position(&self, x: i32, y: i32) -> (i32, i32) {
         type Method = unsafe extern "system" fn(Object, i32, i32, u32);
         unsafe {
-            let method: Method = transmute(com::method(self.0, 11));
+            let method: Method = transmute(method(self.0, 11));
             method(self.0, x, y, 0);
         }
         match lock(&CALLS).last() {
@@ -371,7 +390,7 @@ impl Drop for Device {
     fn drop(&mut self) {
         type Method = unsafe extern "system" fn(Object) -> u32;
         unsafe {
-            let method: Method = transmute(com::method(self.0, 2));
+            let method: Method = transmute(method(self.0, 2));
             method(self.0);
         }
     }

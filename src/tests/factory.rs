@@ -1,11 +1,11 @@
 //! The Direct3D object that the game gets, and the real one behind it.
 
-use crate::com;
 use crate::tests::device::fullscreen;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::INVALID_CALL;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::method;
 
 #[test]
 fn calls_go_on_to_the_real_object() {
@@ -24,7 +24,7 @@ fn calls_go_on_to_the_real_object() {
 fn real_object_stays_as_it_is() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let methods = |object| [0, 2, 10, 15, 16].map(|index| unsafe { com::method(object, index) });
+    let methods = |object| [0, 2, 10, 15, 16].map(|index| unsafe { method(object, index) });
     let before = methods(d3d.real);
     let device = d3d.create_device(game.0, &mut fullscreen(1024, 768, game.0));
     assert!(device.is_ok());

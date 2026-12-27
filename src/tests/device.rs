@@ -284,6 +284,19 @@ fn main_device_can_go_back_to_a_regular_window() {
     assert!(window::current().is_some());
 }
 
+#[test]
+fn state_blocks_do_not_undo_anything() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(1024, 768, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    device.record_state_block();
+    let canvas = window::current().expect("no borderless window").canvas;
+    assert_eq!(device.present(), canvas);
+    device.reset(&mut params);
+    assert_eq!(d3d.requests()[1].windowed, 1);
+}
+
 /// Direct3D resizes the window of a fullscreen device, but not that of a windowed one
 #[test]
 fn only_a_fullscreen_device_resizes_the_window() {

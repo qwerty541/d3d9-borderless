@@ -1,5 +1,6 @@
 //! What two or more test files use.
 
+use crate::com::Object;
 use crate::device::EXPAND_WINDOWS;
 use crate::screen;
 use crate::window;
@@ -50,6 +51,11 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
         screen::change_display_settings_a(null(), 0);
     }
     guard
+}
+
+/// The method that a program gets when it calls the object
+pub unsafe fn method(object: Object, index: usize) -> usize {
+    *(*(object as *const *const usize)).add(index)
 }
 
 /// (left, top, right, bottom), because `RECT` can neither be compared nor printed

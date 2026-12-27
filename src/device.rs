@@ -97,6 +97,8 @@ const SET_CURSOR_POSITION: usize = 11;
 const RESET: usize = 16;
 const PRESENT: usize = 17;
 const SET_VIEWPORT: usize = 47;
+/// How many methods IDirect3DDevice9 has
+const METHODS: usize = 119;
 
 /// What is known about one device
 #[derive(Clone, Copy)]
@@ -316,8 +318,8 @@ pub unsafe fn create(
     params: *mut PresentParams,
     out: *mut Object,
 ) -> HRESULT {
-    let real: CreateDevice = transmute(com::method(d3d, CREATE_DEVICE));
-    let monitor: GetAdapterMonitor = transmute(com::method(d3d, GET_ADAPTER_MONITOR));
+    let real: CreateDevice = transmute(com::original(d3d, CREATE_DEVICE));
+    let monitor: GetAdapterMonitor = transmute(com::original(d3d, GET_ADAPTER_MONITOR));
     let mut device = Device {
         object: 0,
         factory: factory as usize,
@@ -334,14 +336,19 @@ pub unsafe fn create(
         real(d3d, adapter, kind, focus, flags, p, out)
     });
     if hr >= 0 {
-        log_go_between("Present", com::method(*out, PRESENT));
-        com::own_vtable(*out);
-        com::replace(*out, RELEASE, release as *const ());
-        com::replace(*out, GET_DIRECT3D, get_direct3d as *const ());
-        com::replace(*out, SET_CURSOR_POSITION, set_cursor_position as *const ());
-        com::replace(*out, RESET, reset as *const ());
-        com::replace(*out, PRESENT, present as *const ());
-        com::replace(*out, SET_VIEWPORT, set_viewport as *const ());
+        log_go_between("Present", com::original(*out, PRESENT));
+        com::replace(
+            *out,
+            METHODS,
+            &[
+                (RELEASE, release as *const ()),
+                (GET_DIRECT3D, get_direct3d as *const ()),
+                (SET_CURSOR_POSITION, set_cursor_position as *const ()),
+                (RESET, reset as *const ()),
+                (PRESENT, present as *const ()),
+                (SET_VIEWPORT, set_viewport as *const ()),
+            ],
+        );
         device.object = *out as usize;
         remember(device);
         if borderless {
