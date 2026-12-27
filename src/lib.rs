@@ -49,6 +49,9 @@ use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
+use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_PIN;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleExW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -60,6 +63,7 @@ use windows_sys::core::HRESULT;
 #[unsafe(no_mangle)]
 unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
+        stay_loaded();
         let exe = iat::module_path(null_mut());
         if let Some(dir) = exe.parent() {
             log::init(dir);
@@ -99,6 +103,14 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
         }
     }
     1
+}
+
+/// An engine with plug-ins unloads them before it ends, and this DLL would go together with the one
+/// that uses Direct3D. But the window of the game still has our window procedure then, and its other
+/// modules go on calling our functions.
+unsafe fn stay_loaded() {
+    let flags = GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
+    GetModuleHandleExW(flags, DllMain as *const () as *const u16, &mut null_mut());
 }
 
 /// Address of a function from the real d3d9.dll. In a 32-bit process on 64-bit Windows the path

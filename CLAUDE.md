@@ -94,6 +94,10 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - In Wine all devices share one vtable, and `GetBackBuffer` of the device goes through the vtable of the swap chain.
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well.
 - What a game draws with GDI over the picture is visible, but it is not stretched.
+- **An engine may unload its plug-ins, and this DLL with them,** while its window is being destroyed. That is why the
+  DLL pins itself. A crash in a window procedure can stay invisible: Windows and Wine swallow it and go on. Windows then
+  adds a fix by itself, a value such as `$ IgnoreFreeLibrary<d3d9.dll>` in the registry key `AppCompatFlags\Layers` (see
+  [Tests](#tests)), and `AcGenral.DLL` is in the process from then on.
 - **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in some compatibility modes,
   such as Windows XP, and also when a program is started for the first time from its folder. Once a call has gone
   through it, it replaces some methods of `IDirect3D9` and of the device as well, and finds the originals by the address
@@ -146,6 +150,8 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 - A failure that is gone in the next run is a bug as well. Repeat the test a hundred times on a runner and let it print
   what it sees.
 - `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later.
+- A crash in the end of a game does not show in the exit code if it happens in a window procedure. The case `engine that
+  unloads its plug-ins` therefore waits for the last message of the window.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.
 - In a new folder the mock game is started for the first time, so the compatibility layer is there. The case
   `overlay of Steam` relies on that. A compatibility mode is a string value in

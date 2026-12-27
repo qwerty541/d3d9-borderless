@@ -282,6 +282,9 @@ class Game:
             fail(f"[{case}] the overlay has not seen the picture", self.output())
         if not wait_until(lambda: self.find("the device has 0 references left")):
             fail(f"[{case}] somebody still holds the device", self.output())
+        if self.process.returncode:
+            fail(f"[{case}] the game has crashed in the end: {self.process.returncode:#x}",
+                 self.output())
 
 
 # --- Checks ---------------------------------------------------------------------------------------
@@ -644,6 +647,18 @@ class Test:
             if game.find(r"message size .*")[-1].group() != "message size 1280x720":
                 fail(f"[{case}] the game does not know its new size", game.output())
 
+    def test_unloading(self):
+        """An engine unloads its plug-ins while its window is being destroyed, and `d3d9.dll` would go
+        together with the renderer. But the window still has our window procedure. Windows may hide
+        a crash in there, so the game has to tell that it has got the last message."""
+        case = "engine that unloads its plug-ins"
+        if not self.wanted(case):
+            return
+        with self.game(case, "window=1024x768 renderer device=fullscreen:1024x768 unload") as game:
+            check_picture(case, game, self.desktop, (1024, 768))
+        if not wait_until(lambda: game.find("the window is gone")):
+            fail(f"[{case}] the window procedure has crashed", game.output())
+
     def test_state_blocks(self):
         """Whenever a game records a state block, Direct3D of Windows brings its own methods back into
         the device. If ours were gone, the next reset would change the display mode. Whether the DLL
@@ -734,6 +749,7 @@ def main():
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()
             test.test_what_a_window_believes()
+            test.test_unloading()
             test.test_state_blocks()
             test.test_hardware_cursor()
             test.test_switching_to_another_window()
