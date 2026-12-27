@@ -381,6 +381,19 @@ ART_OF_MURDER = ("window=1024x768 renderer device=windowed:1024x768 reset=window
 ART_OF_MURDER_IN_16_9 = (ART_OF_MURDER + "mode=1280x720 resize=1280x720 reset=windowed:1280x720"
                          " frames=5 mode=1280x720 tiny-device bars")
 
+# Regular windows, which get the whole screen because the player wants that
+OPTION = "-d3d9-borderless "
+ART_OF_MURDER_IN_A_WINDOW = ("framed=1024x768 renderer device=windowed:1024x768"
+                             " reset=windowed:1024x768 device=windowed:1024x768:4 ")
+CASES_WITH_OPTION = [
+    ("window with the option", (800, 600), "framed=800x600 renderer device=windowed:800x600"),
+    ("window with a child", (1024, 768),
+     "framed=1024x768 child renderer device=windowed:1024x768"),
+    ("window that gets another size", (1280, 720),
+     "framed=1024x768 renderer device=windowed:0x0 frames=5 client=1280x720 reset=windowed:0x0"),
+    ("Art of Murder 2 in a window", (1024, 768), ART_OF_MURDER_IN_A_WINDOW + "tiny-device"),
+]
+
 # The same after a launcher that has already changed the mode
 CASES_WITH_LAUNCHER = [
     ("mode set by a launcher", (1024, 768),
@@ -429,19 +442,28 @@ class Test:
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES):
             with self.game(case, steps) as game:
                 check_picture(case, game, self.desktop, size)
+        for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_OPTION):
+            with self.game(case, OPTION + steps) as game:
+                check_picture(case, game, self.desktop, size)
         early = mode_was_changed_too_early(self.desktop, "1024x768")
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_LAUNCHER):
             with self.game(case, steps, modes=early, launcher="1024x768") as game:
                 check_picture(case, game, self.desktop, size)
 
     def test_bars_drawn_by_the_game(self):
+        early = mode_was_changed_too_early(self.desktop, "1024x768")
+        self.check_bars("Art of Murder 2 in 16:9", ART_OF_MURDER_IN_16_9,
+                        modes=early, launcher="1024x768")
+        self.check_bars("Art of Murder 2 in a wide window", OPTION + ART_OF_MURDER_IN_A_WINDOW
+                        + "client=1280x720 reset=windowed:1280x720 tiny-device bars")
+
+    def check_bars(self, case, steps, **kwargs):
         """The game draws a 4:3 picture in the middle of a wide screen, and black bars at its
         sides. The cursor has nothing to do there, and the game does not expect it."""
-        case = "Art of Murder 2 in 16:9"
         if not self.wanted(case):
             return
-        desktop, early = self.desktop, mode_was_changed_too_early(self.desktop, "1024x768")
-        with self.game(case, ART_OF_MURDER_IN_16_9, modes=early, launcher="1024x768") as game:
+        desktop = self.desktop
+        with self.game(case, steps, **kwargs) as game:
             check_picture(case, game, desktop, (1280, 720), bar=160)
             left, _, right, _ = (int(edge) for edge in desktop.ask("clip").split())
             y = desktop.height // 2
@@ -472,6 +494,23 @@ class Test:
             messages = [found.group() for found in game.find(r"message .*")]
             if messages[-2:] != ["message display 1280x720", "message size 1280x720"]:
                 fail(f"[{case}] the messages are {messages}", game.output())
+
+    def test_what_a_window_believes(self):
+        """In its own eyes the game has the regular window that it wanted: it has a frame and does
+        not cover the screen."""
+        case = "window in the eyes of the game"
+        if not self.wanted(case):
+            return
+        steps = OPTION + "framed=1024x768 renderer device=windowed:1024x768 client=1280x720"
+        with self.game(case, steps) as game:
+            seen = game.find(r"screen .*")[0].group()
+            expected = rf"screen {self.desktop.mode} client 1280x720 window (\S+)"
+            found = re.fullmatch(expected, seen)
+            left, top, right, bottom = map(int, found[1].split(",")) if found else (0, 0, 0, 0)
+            if not (left < 0 and top < left and right == 1280 - left and bottom > 720):
+                fail(f"[{case}] it is `{seen}`", game.output())
+            if game.find(r"message size .*")[-1].group() != "message size 1280x720":
+                fail(f"[{case}] the game does not know its new size", game.output())
 
     def test_hardware_cursor(self):
         """The game tells Direct3D on every frame where the cursor is, and Direct3D puts it there.
@@ -505,7 +544,8 @@ class Test:
             check_picture(case, game, desktop, size)
 
     def test_regular_window(self):
-        """A game that wants a window gets a window, as if the DLL were not there."""
+        """Without the option, a game that wants a window gets a window, as if the DLL were not
+        there."""
         case = "regular window"
         if not self.wanted(case):
             return
@@ -513,7 +553,7 @@ class Test:
             window = self.desktop.ask("game")
             if window != "0 0 800 600 normal":
                 fail(f"[{case}] it is {window} now", game.output())
-            if "windows:" in game.log():
+            if "windows:" in game.log() or "a regular window, left alone" not in game.log():
                 fail(f"[{case}] the DLL has touched it", game.output())
 
     def test_without_the_dll(self):
@@ -546,6 +586,7 @@ def main():
             test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()
+            test.test_what_a_window_believes()
             test.test_hardware_cursor()
             test.test_switching_to_another_window()
             test.test_regular_window()

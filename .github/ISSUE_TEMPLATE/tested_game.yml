@@ -19,6 +19,13 @@ body:
     validations:
       required: true
 
+  - type: input
+    id: launch-options
+    attributes:
+      label: Launch options
+      description: What has to be added in Steam, in a shortcut or in a command line, if anything.
+      placeholder: "-window -d3d9-borderless"
+
   - type: dropdown
     id: result
     attributes:

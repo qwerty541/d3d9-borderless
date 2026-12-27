@@ -22,7 +22,7 @@ An old game runs at 1024x768 because it switches the monitor to that mode. There
 | --- | --- | --- |
 | 1 | The game calls `ChangeDisplaySettings`. It often creates a *windowed* Direct3D device of the same size after that | The call is swallowed: it reports success and does nothing |
 | 2 | Direct3D does it, because the game asks for an exclusive fullscreen device (`Windowed = FALSE`) | The game gets a windowed device instead |
-| 3 | A launcher, or the game itself, before this DLL is loaded | Too late to prevent, so the desktop mode is restored |
+| 3 | A launcher, or the game itself, before this DLL is loaded | Too late to prevent, so the desktop mode is restored. A [regular window](#regular-windows) avoids the change |
 
 A wrapper that only replaces Direct3D sees nothing but the second way. That is why such wrappers do not help with some
 games: the monitor is switched by a function that has nothing to do with Direct3D.
@@ -42,8 +42,9 @@ The DLL has to look like the real one, so it exports the same functions. `Direct
 straight to the system library, which is loaded by its full path (see `real()` in `lib.rs`).
 
 `DllMain` does as little as possible, because Windows holds the loader lock while it runs. It opens the log file, turns
-off DPI virtualisation (otherwise sizes and coordinates would be scaled when Windows display scaling is above 100%) and
-patches the import tables. Windows and Direct3D are not touched until the game creates a device.
+off DPI virtualisation (otherwise sizes and coordinates would be scaled when Windows display scaling is above 100%),
+looks for `-d3d9-borderless` in the command line and patches the import tables. Windows and Direct3D are not touched
+until the game creates a device.
 
 ```mermaid
 sequenceDiagram
@@ -98,7 +99,8 @@ name gets the replacements too.
 | `SetCursorPos` | Moves the cursor to the matching point of the monitor |
 | `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
 | `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
-| `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window, the truth for other windows |
+| `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window, the truth for other windows. A regular window has its frame around that |
+| `GetWindowLong` (A and W) | The styles that the game has given to its regular window, the truth for everything else |
 | `LoadLibrary`, `…Ex` (A and W) | The module, with its imports already patched |
 | `GetProcAddress` | A replacement, if there is one |
 
@@ -126,10 +128,31 @@ Whether two objects share a vtable is up to Direct3D, so the originals are remem
 2. A windowed one is, if its back buffer is exactly as large as the display mode that the game believes in. A zero size
    means "as large as the window".
 
-Any other device belongs to a regular window and is created as requested. A windowed game stays windowed.
+Any other device belongs to a regular window and is created as requested, unless the player wants something else.
 
 Some games create a windowed device first and change the display mode later. `Present` notices that within 30 frames and
 makes the window borderless then.
+
+### Regular windows
+
+With `-d3d9-borderless` in the command line of the game, a regular window gets the whole screen too. The DLL does not do
+it on its own, because it cannot know what a window is for: launchers, editors and video players draw into windows with
+Direct3D as well, and some players want a real window.
+
+The option also helps against the third way to change the display mode. *Art of Murder: Hunt for the Puppeteer* switches
+the monitor before it loads the renderer, and by the time the desktop mode is restored, Windows has rearranged the
+icons on the desktop. It does so whether or not the change is marked as temporary (`CDS_FULLSCREEN`). With the option
+`-window` the game leaves the monitor alone, and this DLL makes up for the small window.
+
+There are two conditions, which keep the devices away that games and libraries create for their own needs:
+
+- the back buffer is at least 320x200;
+- the screen does not belong to another window at the moment.
+
+In the eyes of the game the window remains a regular one: it has a frame, its client area begins at (0, 0), and the
+screen is as large as the monitor. The game may give it another size at any time. It has to add the frame to the size
+that it wants, so the DLL subtracts the same frame, changes the size of the picture and sends `WM_SIZE`. That is why
+`GetWindowRect` and `GetWindowLong` show a frame that the real window does not have.
 
 ### What changes in the parameters
 
@@ -191,9 +214,9 @@ From then on the window procedure also looks after the messages:
 | --- | --- |
 | Mouse messages | Their coordinates are converted to the game screen |
 | `WM_SIZE`, `WM_MOVE` | Carry the resolution of the game and (0, 0) |
-| `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects |
+| `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects. In a regular window the picture gets the new size |
 | `WM_WINDOWPOSCHANGED` | The window does not stay topmost |
-| `WM_STYLECHANGING` | The frame does not come back |
+| `WM_STYLECHANGING` | The frame does not come back. What the game wanted is remembered |
 | `WM_ERASEBKGND` | Black |
 | `WM_ACTIVATEAPP` | The cursor is released when the player switches to another program |
 | `WM_NCDESTROY` | The window is forgotten, because Windows will use the handle again |
@@ -234,13 +257,13 @@ so one such viewport within 30 frames is enough.
 
 ## What the game believes
 
-| | On the monitor | In the eyes of the game |
-| --- | --- | --- |
-| Display mode | 1920x1080 | 1024x768 |
-| Main window | (0, 0) – (1920, 1080), no frame | (0, 0) – (1024, 768) |
-| Client area | 1920x1080, canvas (240, 0) – (1680, 1080) | 1024x768 |
-| Upper left corner of the picture | (240, 0) | (0, 0) |
-| Device | Windowed | As requested |
+| | On the monitor | In the eyes of the game | …if it runs in a regular window |
+| --- | --- | --- | --- |
+| Display mode | 1920x1080 | 1024x768 | 1920x1080 |
+| Main window | (0, 0) – (1920, 1080), no frame | (0, 0) – (1024, 768) | (−8, −31) – (1032, 776), with a frame |
+| Client area | 1920x1080, canvas (240, 0) – (1680, 1080) | 1024x768 | 1024x768 |
+| Upper left corner of the picture | (240, 0) | (0, 0) | (0, 0) |
+| Device | Windowed | As requested | As requested |
 
 When the game changes its mode later, it gets the same messages in the same order as on a real screen:
 
@@ -350,5 +373,6 @@ launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x7
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
 - Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below the
   picture there may be a text to click on.
+- A regular window with a menu keeps it, and the picture is too low by the height of the menu.
 - The filter that stretches the picture is chosen by the video driver.
 - Windows 10 or later: the Rust standard library does not support older versions.

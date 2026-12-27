@@ -20,6 +20,10 @@ Unlike wrappers that only replace Direct3D, it also handles games that switch th
 
 To uninstall, delete the file.
 
+A game that runs in a regular window stays in it. If you want that window to cover the monitor too, add
+`-d3d9-borderless` to the launch options of the game. This way you can also use a windowed mode instead of a fullscreen
+one that causes trouble.
+
 Windows 10 or later is required. Only one `d3d9.dll` fits into a folder, so it cannot be combined with other wrappers
 that use the same name, such as dgVoodoo2, DXVK or ReShade.
 
@@ -27,10 +31,22 @@ that use the same name, such as dgVoodoo2, DXVK or ReShade.
 
 | Game | Engine | Folder for `d3d9.dll` | Result |
 | --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer (Steam) | Virtools | `player` | Works on Windows 10, with "Save the aspect ratio" on and off. The cursor jumps for a moment when that option is changed, which also happens without the DLL |
+| Art of Murder: Hunt for the Puppeteer (Steam) | Virtools | `player` | Works on Windows 10, with "Save the aspect ratio" on and off. The cursor jumps for a moment when that option is changed, which also happens without the DLL. Needs [launch options](#art-of-murder-hunt-for-the-puppeteer) to keep the desktop icons in place |
 
 If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
 whether it works or not.
+
+### Art of Murder: Hunt for the Puppeteer
+
+The game switches the monitor to 1024x768 as soon as it starts, before the DLL is loaded. The DLL puts the desktop mode
+back, but by then Windows may have rearranged the icons on the desktop. In a window the game does not touch the monitor,
+so let it start in one. In Steam, open Properties → General → Launch options and enter:
+
+```bat
+cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless & rem %command%
+```
+
+This starts the game the same way as its `Game.exe` does, but with other options.
 
 ## Troubleshooting
 
@@ -40,8 +56,9 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | --- | --- |
 | No log file | The DLL was not loaded: it is in the wrong folder, or the game does not use Direct3D 9 |
 | `1024x768 requested …, ignored` | The game tried to change the display mode |
-| `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored |
+| `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored, but the icons on the desktop may have moved. A windowed mode of the game may help, with `-d3d9-borderless` |
 | `ok, the device is windowed` | Direct3D has accepted the borderless window |
+| `a regular window, left alone` | The game runs in a window. Add `-d3d9-borderless` to its launch options to let that window cover the monitor |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse |
 

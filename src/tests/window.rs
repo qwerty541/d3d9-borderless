@@ -10,6 +10,7 @@ use crate::tests::helpers::rect;
 use crate::tests::helpers::view;
 use crate::tests::helpers::window_rect;
 use crate::window;
+use crate::window::Role;
 use crate::window::fit;
 use crate::window::pack;
 use std::ptr::null_mut;
@@ -17,6 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -174,12 +176,12 @@ fn window_that_does_not_exist_is_refused() {
     let gone = GameWindow::new().0;
     let (monitor, _) = primary_monitor();
     assert_eq!(
-        unsafe { window::enter(gone, monitor, (1024, 768), false) },
+        unsafe { window::enter(gone, monitor, (1024, 768), Role::Screen) },
         None,
         "destroyed"
     );
     assert_eq!(
-        unsafe { window::enter(null_mut(), monitor, (1024, 768), false) },
+        unsafe { window::enter(null_mut(), monitor, (1024, 768), Role::Screen) },
         None,
         "null"
     );
@@ -243,7 +245,7 @@ fn window_that_does_not_respond_is_given_up() {
     let hwnd = receiver.recv().unwrap() as HWND;
     let (monitor, _) = primary_monitor();
     assert_eq!(
-        unsafe { window::enter(hwnd, monitor, (1024, 768), false) },
+        unsafe { window::enter(hwnd, monitor, (1024, 768), Role::Screen) },
         None
     );
     assert!(window::current().is_none());
@@ -340,6 +342,67 @@ fn game_cannot_move_resize_or_frame_the_window() {
         assert_eq!(style & (WS_THICKFRAME | WS_SYSMENU), 0);
         assert_ne!(style & WS_CLIPCHILDREN, 0);
     }
+}
+
+/// How much larger than its client area a window with this style is
+fn frame_size(style: i32) -> (i32, i32) {
+    let mut frame = RECT::default();
+    unsafe { AdjustWindowRect(&mut frame, style as u32, 0) };
+    (frame.right - frame.left, frame.bottom - frame.top)
+}
+
+/// A game in a regular window knows how large its picture should be, but Windows wants to know the
+/// size together with the frame. There are several ways to find that out.
+#[test]
+fn game_can_resize_its_regular_window() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let (_, monitor) = primary_monitor();
+    let canvas = game.enter_as(Role::Window, (1024, 768)).canvas;
+
+    let by_its_own_style = || frame_size(WS_OVERLAPPEDWINDOW as i32);
+    let by_the_style_of_the_window =
+        || frame_size(unsafe { screen::get_window_long_a(game.0, GWL_STYLE) });
+    let by_the_rectangles = || unsafe {
+        let (mut outer, mut inner) = (RECT::default(), RECT::default());
+        screen::get_window_rect(game.0, &mut outer);
+        screen::get_client_rect(game.0, &mut inner);
+        (
+            outer.right - outer.left - inner.right,
+            outer.bottom - outer.top - inner.bottom,
+        )
+    };
+    type Way<'a> = &'a dyn Fn() -> (i32, i32);
+    for (frame, (w, h)) in [
+        (&by_its_own_style as Way, (1280, 720)),
+        (&by_the_style_of_the_window, (800, 600)),
+        (&by_the_rectangles, (1280, 960)),
+    ] {
+        let (dx, dy) = frame();
+        assert!(dy > 0, "the game has a frame");
+        unsafe { SetWindowPos(game.0, null_mut(), 9, 9, w + dx, h + dy, SWP_NOZORDER) };
+
+        let view = window::current().unwrap();
+        assert_eq!((view.game, view.canvas), ((w, h), canvas));
+        assert_eq!(
+            game.received(WM_SIZE)[0],
+            (SIZE_RESTORED as usize, pack(w, h))
+        );
+        assert_eq!(window_rect(canvas), edges(fit(monitor, (w, h))));
+        assert_eq!(window_rect(game.0), edges(monitor));
+    }
+}
+
+#[test]
+fn game_can_take_the_frame_from_its_regular_window() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter_as(Role::Window, (1024, 768));
+    unsafe {
+        SetWindowLongA(game.0, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as i32);
+        SetWindowPos(game.0, null_mut(), 0, 0, 1280, 720, SWP_NOZORDER);
+    }
+    assert_eq!(window::current().unwrap().game, (1280, 720));
 }
 
 #[test]

@@ -33,6 +33,7 @@ use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
@@ -56,6 +57,13 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
             // Without this, Windows virtualises sizes and coordinates when display scaling is
             // above 100%
             SetProcessDPIAware();
+            if std::env::args_os().any(|arg| arg.eq_ignore_ascii_case(device::OPTION)) {
+                log!(
+                    "{}: regular windows get the whole screen too",
+                    device::OPTION
+                );
+                device::EXPAND_WINDOWS.store(true, Relaxed);
+            }
             iat::init(module, dir, screen::hooks());
         }
     }

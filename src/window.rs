@@ -36,11 +36,23 @@ use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
+/// What the borderless window is in the eyes of the game
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    /// The window of a fullscreen device: Direct3D makes it as large as the screen
+    Fullscreen,
+    /// A window that the game itself has made as large as the screen
+    Screen,
+    /// A regular window with its client area at (0, 0). It is as large as the game wants it to be.
+    Window,
+}
+
 #[derive(Clone, Copy)]
 pub struct View {
     pub root: HWND,
     pub target: HWND,
     pub canvas: HWND,
+    pub role: Role,
     /// The resolution that the game asked for
     pub game: (i32, i32),
     pub monitor: RECT,
@@ -235,15 +247,8 @@ pub fn client_size(hwnd: HWND) -> (i32, i32) {
     (rect.right, rect.bottom)
 }
 
-/// Makes the game window borderless and returns the canvas that Direct3D should present into.
-/// `fullscreen` tells that the device is a fullscreen one, so Direct3D would have resized the
-/// window by itself.
-pub unsafe fn enter(
-    target: HWND,
-    monitor: HMONITOR,
-    game: (i32, i32),
-    fullscreen: bool,
-) -> Option<HWND> {
+/// Makes the game window borderless and returns the canvas that Direct3D should present into
+pub unsafe fn enter(target: HWND, monitor: HMONITOR, game: (i32, i32), role: Role) -> Option<HWND> {
     if IsWindow(target) == 0 {
         return None;
     }
@@ -264,6 +269,7 @@ pub unsafe fn enter(
         root,
         target,
         canvas: old_canvas.unwrap_or_default(),
+        role,
         game,
         monitor: info.rcMonitor,
         picture: fit(info.rcMonitor, game),
@@ -273,7 +279,7 @@ pub unsafe fn enter(
 
     subclass(root);
     subclass(target);
-    ask_to_arrange(root, fullscreen);
+    ask_to_arrange(root, role == Role::Fullscreen);
 
     let view = current()?;
     if view.canvas.is_null() {
@@ -298,31 +304,30 @@ pub unsafe fn enter(
 }
 
 /// Windows should be rearranged by the thread that created them, so ask the window procedure to do
-/// it. A thread that is busy for too long leaves the view without a canvas.
-unsafe fn ask_to_arrange(root: HWND, fullscreen: bool) {
+/// it. A thread that is busy for too long leaves the view without a canvas. With `tell`, the game
+/// gets to know its new size, too.
+unsafe fn ask_to_arrange(root: HWND, tell: bool) {
     let message = arrange_message();
     let (flags, timeout) = (SMTO_NORMAL, 3000);
-    SendMessageTimeoutW(
-        root,
-        message,
-        fullscreen as usize,
-        0,
-        flags,
-        timeout,
-        null_mut(),
-    );
+    SendMessageTimeoutW(root, message, tell as usize, 0, flags, timeout, null_mut());
 }
 
-/// The game has changed the display mode. Its window fills the screen, so it has a new size too.
-pub unsafe fn change_mode(game: (i32, i32)) {
-    let Some(mut view) = current().filter(|view| view.game != game) else {
-        return;
-    };
+/// Gives the picture another size
+unsafe fn resize(mut view: View, game: (i32, i32), role: Role) {
+    view.role = role;
     view.game = game;
     view.picture = fit(view.monitor, game);
     view.area = whole(game);
     *VIEW.write().unwrap() = Some(view);
     ask_to_arrange(view.root, false);
+}
+
+/// The game has changed the display mode. Its window fills the screen, so it has a new size too.
+pub unsafe fn change_mode(game: (i32, i32)) {
+    let Some(view) = current().filter(|view| view.game != game) else {
+        return;
+    };
+    resize(view, game, Role::Screen);
     // Windows tells every window about a new mode before ChangeDisplaySettings returns
     let (colors, size, flags) = (32, pack(game.0, game.1), SMTO_NORMAL);
     SendMessageTimeoutW(
@@ -349,7 +354,7 @@ const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU;
 const FRAME_EX: u32 = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE;
 
 /// Runs on the thread that owns the windows, see `ask_to_arrange`
-unsafe fn arrange(mut view: View, fullscreen: bool) {
+unsafe fn arrange(mut view: View, tell: bool) {
     let (m, p) = (view.monitor, view.picture);
     let (w, h) = (m.right - m.left, m.bottom - m.top);
     // A window that is in place already does not have to be moved, and must not look as if the game
@@ -363,11 +368,16 @@ unsafe fn arrange(mut view: View, fullscreen: bool) {
         SWP_FRAMECHANGED | SWP_SHOWWINDOW | place
     };
 
+    // These changes are not for the game to know
+    let wanted = subclassed(view.root).map(|s| s.wanted);
     let style = GetWindowLongW(view.root, GWL_STYLE) as u32;
     let style = (style & !FRAME) | WS_POPUP | WS_CLIPCHILDREN;
     SetWindowLongW(view.root, GWL_STYLE, style as i32);
     let ex = GetWindowLongW(view.root, GWL_EXSTYLE) as u32;
     SetWindowLongW(view.root, GWL_EXSTYLE, (ex & !FRAME_EX) as i32);
+    if let Some(wanted) = wanted {
+        update(view.root, |s| s.wanted = wanted);
+    }
     SetWindowPos(
         view.root,
         HWND_NOTOPMOST,
@@ -421,7 +431,7 @@ unsafe fn arrange(mut view: View, fullscreen: bool) {
     // By the second time every frame from before is through
     BARS_TO_CLEAN.store(2, Relaxed);
     view.confine_cursor();
-    if fullscreen {
+    if tell {
         tell_size(view.root, view.game);
         tell_size(view.target, view.game);
     }
@@ -446,6 +456,8 @@ pub struct Subclassed {
     unicode: bool,
     /// The size from the last WM_SIZE
     told: (i32, i32),
+    /// The style and the extended style that the game has given to the window
+    wanted: (u32, u32),
 }
 
 static SUBCLASSED: Mutex<Vec<Subclassed>> = Mutex::new(Vec::new());
@@ -453,6 +465,64 @@ static SUBCLASSED: Mutex<Vec<Subclassed>> = Mutex::new(Vec::new());
 pub fn subclassed(hwnd: HWND) -> Option<Subclassed> {
     let list = SUBCLASSED.lock().unwrap();
     list.iter().copied().find(|s| s.hwnd == hwnd as usize)
+}
+
+fn update(hwnd: HWND, change: impl Fn(&mut Subclassed)) {
+    let mut list = SUBCLASSED.lock().unwrap();
+    list.iter_mut()
+        .filter(|s| s.hwnd == hwnd as usize)
+        .for_each(change);
+}
+
+/// How far the frame of the window goes beyond its client area, in the eyes of the game
+fn frame(hwnd: HWND) -> RECT {
+    let mut rect = RECT::default();
+    if let Some((style, ex)) = subclassed(hwnd).map(|s| s.wanted) {
+        unsafe { AdjustWindowRectEx(&mut rect, style, 0, ex) };
+    }
+    rect
+}
+
+/// Where the window is on the screen of the game. Only a regular window has something around its
+/// client area.
+pub fn window_rect(view: View, hwnd: HWND) -> RECT {
+    let mut rect = whole(view.game);
+    if view.role == Role::Window && hwnd == view.root {
+        let frame = frame(hwnd);
+        rect.left += frame.left;
+        rect.top += frame.top;
+        rect.right += frame.right;
+        rect.bottom += frame.bottom;
+    }
+    rect
+}
+
+/// The style of a regular window as the game has set it. What is not about the frame is `real`.
+pub fn style(view: View, hwnd: HWND, real: u32) -> u32 {
+    let ours = FRAME | WS_POPUP | WS_CLIPCHILDREN;
+    match subclassed(hwnd).filter(|_| view.role == Role::Window && hwnd == view.root) {
+        Some(s) => (real & !ours) | (s.wanted.0 & ours),
+        None => real,
+    }
+}
+
+pub fn ex_style(view: View, hwnd: HWND, real: u32) -> u32 {
+    match subclassed(hwnd).filter(|_| view.role == Role::Window && hwnd == view.root) {
+        Some(s) => (real & !FRAME_EX) | (s.wanted.1 & FRAME_EX),
+        None => real,
+    }
+}
+
+/// The game wants its regular window to be this large, together with the frame
+unsafe fn resize_window(view: View, (w, h): (i32, i32)) {
+    let frame = frame(view.root);
+    let game = (
+        w - (frame.right - frame.left),
+        h - (frame.bottom - frame.top),
+    );
+    if game != view.game && game.0 > 0 && game.1 > 0 {
+        resize(view, game, view.role);
+    }
 }
 
 /// Sends the WM_SIZE that Windows would have sent if the window had really changed its size
@@ -483,6 +553,10 @@ unsafe fn subclass(hwnd: HWND) {
         proc: std::mem::transmute::<usize, WNDPROC>(old as usize),
         unicode,
         told: client_size(hwnd),
+        wanted: (
+            GetWindowLongW(hwnd, GWL_STYLE) as u32,
+            GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+        ),
     });
     if unicode {
         SetWindowLongW(hwnd, GWLP_WNDPROC, ours);
@@ -520,6 +594,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         list.retain(|s| s.hwnd != hwnd as usize);
         return result;
     }
+    if msg == WM_STYLECHANGING {
+        let new = (*(lp as *const STYLESTRUCT)).styleNew;
+        update(hwnd, |s| match wp as i32 {
+            GWL_STYLE => s.wanted.0 = new,
+            _ => s.wanted.1 = new,
+        });
+    }
     let Some(view) = current() else {
         return pass(lp);
     };
@@ -552,11 +633,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         }
         // The game must see its own resolution, not the size of the monitor
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
-            let mut list = SUBCLASSED.lock().unwrap();
-            for window in list.iter_mut().filter(|s| s.hwnd == hwnd as usize) {
-                window.told = view.game;
-            }
-            drop(list);
+            update(hwnd, |s| s.told = view.game);
             lp = pack(view.game.0, view.game.1);
         }
         WM_MOVE => lp = 0,
@@ -567,8 +644,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             if pos.flags & SWP_STATECHANGED == 0 {
                 let m = view.monitor;
                 if pos.flags & SWP_NOSIZE == 0 && covers(hwnd, m) {
+                    if view.role == Role::Window && hwnd == view.root {
+                        resize_window(view, (pos.cx, pos.cy));
+                    }
                     // Nothing is going to change, but the game expects a new size
-                    tell_size(hwnd, view.game);
+                    tell_size(hwnd, current().unwrap_or(view).game);
                 }
                 (pos.x, pos.y) = if hwnd == view.root {
                     (m.left, m.top)

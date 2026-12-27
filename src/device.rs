@@ -9,11 +9,13 @@ use crate::com::Object;
 use crate::iat;
 use crate::screen;
 use crate::window;
+use crate::window::Role;
 use crate::window::View;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::null;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
@@ -112,6 +114,13 @@ static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
 /// The device whose frames go to the borderless window, or zero
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 
+/// The player adds this to the command line of the game to give the whole screen to a regular
+/// window. The game sees it too, so the name is one that no game has an option for.
+pub const OPTION: &str = "-d3d9-borderless";
+
+/// Whether the option is there
+pub static EXPAND_WINDOWS: AtomicBool = AtomicBool::new(false);
+
 fn find(object: Object) -> Option<Device> {
     let devices = DEVICES.lock().unwrap();
     devices
@@ -159,31 +168,58 @@ pub fn fullscreen_size(
     Some(size).filter(|&(w, h)| w > 0 && h > 0)
 }
 
-unsafe fn game_size(device: &Device) -> Option<(i32, i32)> {
-    let mode = screen::game_mode();
-    let target = window::target(device.focus as HWND, device.asked.window);
-    // The borderless window is as large as the monitor, but the game does not know that
-    let ours = window::current().is_some_and(|view| view.manages(target));
-    fullscreen_size(&device.asked, mode, || match mode {
-        Some(mode) if ours => mode,
-        _ => window::client_size(target),
-    })
+/// Whether a device of this size can be the one that draws the game. The devices that games and
+/// their libraries create for their own needs are tiny.
+fn is_large((w, h): (i32, i32)) -> bool {
+    w >= 320 && h >= 200
 }
 
-unsafe fn enter(device: &Device, game: (i32, i32)) -> Option<HWND> {
+/// The size of the game screen and what the window is to the game, or `None` if the device should be
+/// left alone
+unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
+    let asked = &device.asked;
+    let mode = screen::game_mode();
+    let target = window::target(device.focus as HWND, asked.window);
+    let view = window::current().filter(|view| view.manages(target));
+    // The borderless window is as large as the monitor, but the game does not know that
+    let window = || match (view, mode) {
+        (Some(_), Some(mode)) => mode,
+        (Some(view), None) => view.game,
+        (None, _) => window::client_size(target),
+    };
+    if let Some(size) = fullscreen_size(asked, mode, window) {
+        let role = if asked.windowed == 0 {
+            Role::Fullscreen
+        } else {
+            Role::Screen
+        };
+        return Some((size, role));
+    }
+
+    // A window next to the borderless one must not take the screen away from it
+    let owner = OWNER.load(Relaxed);
+    let free = owner == 0 || owner == device.object || view.is_some();
+    let size = match (asked.width as i32, asked.height as i32) {
+        (0, 0) => window(),
+        size => size,
+    };
+    (EXPAND_WINDOWS.load(Relaxed) && free && is_large(size)).then_some((size, Role::Window))
+}
+
+unsafe fn enter(device: &Device, game: (i32, i32), role: Role) -> Option<HWND> {
     let target = window::target(device.focus as HWND, device.asked.window);
-    let fullscreen = device.asked.windowed == 0;
-    window::enter(target, device.monitor as HMONITOR, game, fullscreen)
+    window::enter(target, device.monitor as HMONITOR, game, role)
 }
 
 /// Prepares the window and the parameters. `None` means that this device should be left alone.
 unsafe fn make_borderless(device: &Device) -> Option<PresentParams> {
     let asked = device.asked;
-    let Some(game) = game_size(device) else {
+    let Some((game, role)) = game_screen(device) else {
         // A regular window. Only the device that draws into the borderless window, or the one that
         // comes after it, may turn that window back into a regular one.
         let owner = OWNER.load(Relaxed);
         if owner == 0 || owner == device.object {
+            crate::log!("a regular window, left alone (see {OPTION} in the README)");
             OWNER.store(0, Relaxed);
             window::leave();
         } else {
@@ -191,7 +227,7 @@ unsafe fn make_borderless(device: &Device) -> Option<PresentParams> {
         }
         return None;
     };
-    let window = enter(device, game)?;
+    let window = enter(device, game, role)?;
     let interval = match asked.interval {
         INTERVAL_DEFAULT | INTERVAL_ONE | INTERVAL_IMMEDIATE => asked.interval,
         _ => INTERVAL_ONE,
@@ -372,17 +408,18 @@ unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) 
     real(this, viewport)
 }
 
-/// The game already has a windowed device and only now asked for a display mode
+/// The game already has a windowed device and only now asked for a display mode, or the window can
+/// have the screen now
 unsafe fn enter_late(this: Object) -> Option<View> {
     let mut device = find(this)?;
     if device.asked.windowed == 0 || device.late_tried || OWNER.load(Relaxed) != 0 {
         return None;
     }
-    let game = game_size(&device)?;
+    let (game, role) = game_screen(&device)?;
     device.late_tried = true;
     remember(device);
-    crate::log!("display mode requested with a windowed device, expanding the window");
-    enter(&device, game)?;
+    crate::log!("expanding the window of a device that is already there");
+    enter(&device, game, role)?;
     OWNER.store(device.object, Relaxed);
     window::current()
 }

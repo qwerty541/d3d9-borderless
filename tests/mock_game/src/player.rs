@@ -2,6 +2,8 @@
 //! window is closed.
 //!
 //! - `window=1024x768` creates the main window, `child` a window for the picture inside it;
+//! - `framed=1024x768` creates a regular window instead: the size is that of its client area, and
+//!   `client=1280x720` gives it another one;
 //! - `renderer` loads the renderer, and `d3d9.dll` together with it;
 //! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=` looks the function up by name,
 //!   `plugin-mode=` loads one more plug-in and leaves the call to it;
@@ -13,6 +15,8 @@
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `frames=30` draws some frames before the next step.
+//!
+//! Options that begin with a minus are for somebody else.
 //!
 //! What happens is written to the standard output, a line for each event.
 
@@ -187,6 +191,17 @@ fn create_window(parent: Option<HWND>, style: WINDOW_STYLE, (w, h): (i32, i32)) 
     }
 }
 
+/// The size of a regular window with a client area of this size
+fn with_frame((w, h): (i32, i32)) -> (i32, i32) {
+    let mut rect = RECT {
+        right: w,
+        bottom: h,
+        ..Default::default()
+    };
+    unsafe { AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false) }.unwrap();
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
 fn load_plugin(file: &str) -> Renderer {
     let mut path = env::current_exe().unwrap();
     path.set_file_name("plugins");
@@ -282,9 +297,13 @@ fn run(step: &str) -> String {
     let (name, value) = step.split_once('=').unwrap_or((step, ""));
     let result = |result: HRESULT| format!("{:#010x}", result.0);
     match name {
-        "window" => {
+        "window" | "framed" => {
             set_picture_size(size(value));
-            let window = create_window(None, WS_POPUP | WS_CAPTION, size(value));
+            let window = if name == "window" {
+                create_window(None, WS_POPUP | WS_CAPTION, size(value))
+            } else {
+                create_window(None, WS_OVERLAPPEDWINDOW, with_frame(size(value)))
+            };
             MAIN_WINDOW.store(window.0 as usize, Relaxed);
             TARGET_WINDOW.store(window.0 as usize, Relaxed);
         }
@@ -306,8 +325,13 @@ fn run(step: &str) -> String {
             let logic = load_plugin("logic.dll");
             return (logic.change_mode)(&devmode(value)).to_string();
         }
-        "resize" => {
-            let (w, h) = size(value);
+        "resize" | "client" => {
+            set_picture_size(size(value));
+            let (w, h) = if name == "resize" {
+                size(value)
+            } else {
+                with_frame(size(value))
+            };
             let _ = unsafe { SetWindowPos(main_window(), None, 0, 0, w, h, SWP_NOZORDER) };
         }
         "topmost" => {
@@ -359,7 +383,7 @@ fn describe_screen() -> String {
 
 fn main() {
     let start = Instant::now();
-    for step in env::args().skip(1) {
+    for step in env::args().skip(1).filter(|arg| !arg.starts_with('-')) {
         println!("step {step}: {}", run(&step));
     }
     println!("step last: {:#010x}", draw_frame().0);
