@@ -442,8 +442,7 @@ CASES_WITH_LAUNCHER = [
 
 class Test:
     def __init__(self, start, binaries, folder, desktop, words):
-        self.start, self.binaries, self.desktop = start, binaries, desktop
-        self.folder = os.path.join(folder, "game")
+        self.start, self.binaries, self.desktop, self.folder = start, binaries, desktop, folder
         self.words = words
         self.passed = 0
 
@@ -451,11 +450,12 @@ class Test:
         return not self.words or any(word.lower() in case.lower() for word in self.words)
 
     @contextlib.contextmanager
-    def game(self, case, steps, modes=None, **kwargs):
+    def game(self, case, steps, modes=None, folder="game", **kwargs):
         """Start the game, let the caller look at it, close it and check what has become of the
         display mode meanwhile."""
         self.desktop.ask("modes")
-        game = Game(self.start, self.binaries, self.folder, steps, **kwargs)
+        folder = os.path.join(self.folder, folder)
+        game = Game(self.start, self.binaries, folder, steps, **kwargs)
         game.wait_until_ready(case)
         yield game
         game.close(case, self.desktop)
@@ -513,12 +513,16 @@ class Test:
 
     def test_overlay_of_steam(self):
         """Steam has started the game, but its overlay has got lost on the way. The DLL loads it in
-        time for the first frame. While the overlay is open, the cursor can go wherever it draws."""
+        time for the first frame. While the overlay is open, the cursor can go wherever it draws.
+
+        This is the first launch from a new folder. Windows adds a compatibility layer then, and it
+        must not come between the overlay and Direct3D."""
         case = "overlay of Steam"
         if not self.wanted(case):
             return
         desktop = self.desktop
-        with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, steam=True) as game:
+        with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, folder="new game",
+                       steam=True) as game:
             check_picture(case, game, desktop, (1024, 768))
             self.check_overlay(case, game, "GameOverlayRenderer.dll")
             for is_open, clip in ((True, f"0 0 {desktop.width} {desktop.height}"),

@@ -2,6 +2,8 @@
 //!
 //! Only modules from the game folder are patched. Direct3D, the video driver and overlays keep
 //! calling the real functions: `Present`, for one, must see the real size of the window.
+//!
+//! There is also one change in the export table of this DLL, see `replace_export`.
 
 use std::ffi::CStr;
 use std::ffi::c_char;
@@ -12,6 +14,8 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DATA_DIRECTORY;
+use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_EXPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
 use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
@@ -25,6 +29,7 @@ use windows_sys::Win32::System::Memory::VirtualProtect;
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+use windows_sys::Win32::System::SystemServices::IMAGE_EXPORT_DIRECTORY;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -68,6 +73,34 @@ pub fn init(own_module: HMODULE, game_dir: &Path, hooks: Vec<Hook>) {
         hooks,
     });
     patch_game_modules();
+}
+
+/// Gives another address to a function that a module exports, for those who look for it from now on.
+/// Returns whether there is such a function.
+pub unsafe fn replace_export(base: *mut u8, name: &CStr, function: usize) -> bool {
+    let at = |address: u32| base.add(address as usize);
+    let directory = directory(base, IMAGE_DIRECTORY_ENTRY_EXPORT);
+    if directory.VirtualAddress == 0 {
+        return false;
+    }
+    let exports = &*(at(directory.VirtualAddress) as *const IMAGE_EXPORT_DIRECTORY);
+    let names = at(exports.AddressOfNames) as *const u32;
+    let same = |i: &usize| CStr::from_ptr(at(*names.add(*i)) as *const c_char) == name;
+    let Some(found) = (0..exports.NumberOfNames as usize).find(same) else {
+        return false;
+    };
+    let number = *(at(exports.AddressOfNameOrdinals) as *const u16).add(found);
+    let functions = at(exports.AddressOfFunctions) as *mut usize;
+    // The table contains distances from the start of the module
+    write_pointer(functions.add(number as usize), function - base as usize);
+    true
+}
+
+/// Where a table of a loaded module is
+unsafe fn directory(base: *mut u8, index: u16) -> IMAGE_DATA_DIRECTORY {
+    let dos = &*(base as *const IMAGE_DOS_HEADER);
+    let nt = &*(base.offset(dos.e_lfanew as isize) as *const IMAGE_NT_HEADERS32);
+    nt.OptionalHeader.DataDirectory[index as usize]
 }
 
 /// Replacement for a function that the game looked up with `GetProcAddress`
@@ -179,9 +212,7 @@ pub fn is_inside(path: &Path, dir: &Path) -> bool {
 /// Rewrites the import table of one loaded module. Returns the names of the replaced functions.
 pub unsafe fn patch_module(base: *mut u8, hooks: &[(Hook, usize)]) -> Vec<String> {
     let mut patched = Vec::new();
-    let dos = &*(base as *const IMAGE_DOS_HEADER);
-    let nt = &*(base.offset(dos.e_lfanew as isize) as *const IMAGE_NT_HEADERS32);
-    let directory = &nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT as usize];
+    let directory = directory(base, IMAGE_DIRECTORY_ENTRY_IMPORT);
     if directory.VirtualAddress == 0 {
         return patched;
     }

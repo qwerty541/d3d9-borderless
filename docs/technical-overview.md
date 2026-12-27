@@ -170,6 +170,12 @@ game → this DLL → overlay → Direct3D
 
 It also finds [a back buffer as large as the monitor](#the-back-buffer) and has all of it to itself.
 
+The compatibility layer of Windows (`apphelp.dll`) is there if the player has chosen a compatibility mode for the game,
+and whenever Windows starts a program for the first time. It has a function of its own for `Direct3DCreate9`, and
+`GetProcAddress` returns that one. So an overlay would put its jump there, and the calls of the game, which do not need
+the layer, would go past both of them. The layer recognizes the function of this DLL by its address. As soon as the DLL
+is loaded, it writes another address into its own export table, and the layer keeps out of it.
+
 The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
 GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
 
