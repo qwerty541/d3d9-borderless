@@ -118,8 +118,8 @@ A Direct3D object starts with a pointer to a table of its methods, the vtable. T
 - **`IDirect3D9`**, which creates the devices. On Windows all such objects share one vtable, so a change in there would
   concern everybody in the process. The game gets a wrapper instead, an object with a vtable of its own: `CreateDevice`
   is ours, and the other methods go on to the real object.
-- **`IDirect3DDevice9`**, the device. It remains the same object, because Direct3D hands it out in other ways, too, but it
-  gets a vtable from us. A replacement in the original one would not last: on Windows every device carries its vtable
+- **`IDirect3DDevice9`**, the device. It remains the same object, because Direct3D hands it out in other ways, too, but
+  it gets a vtable from us. A replacement in the original one would not last: on Windows every device carries its vtable
   inside, and Direct3D fills it anew whenever a game records a state block. In Wine all devices share one. So the new
   table has our replacements, and for every other method a tiny function that goes on to whatever the original table has
   at that moment.
@@ -140,11 +140,11 @@ The methods are found by their indices from `d3d9.h`:
 
 ### Overlays
 
-This DLL is not always alone. Steam and other programs put an overlay into the game to draw over its picture, and Windows
-itself may step in for the sake of compatibility. They need the same functions as this DLL. An overlay puts a jump to its
-own code at the beginning of `Direct3DCreate9`, looks into the vtable of the object that comes out, and does the same
-with the `CreateDevice` that it finds there, then with `Reset` and `Present` of the device. For each of them it remembers
-one original.
+This DLL is not always alone. Steam and other programs put an overlay into the game to draw over its picture, and
+Windows itself may step in for the sake of compatibility. They need the same functions as this DLL. An overlay puts a
+jump to its own code at the beginning of `Direct3DCreate9`, looks into the vtable of the object that comes out, and does
+the same with the `CreateDevice` that it finds there, then with `Reset` and `Present` of the device. For each of them it
+remembers one original.
 
 The first versions of this DLL put their own `CreateDevice` into the vtable that all the objects share. Somebody like
 that found the real method there for the first object and ours for the next one, took both for originals and remembered
@@ -490,7 +490,7 @@ The game puts back a mode that has never changed, and ends.
   see a mode change, and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described
   above and leaves the cursor behind as that of Steam does.
 
-Both run on Windows, and under Wine on Linux. The README has the commands.
+Both run on Windows, and under Wine on Linux. The [guide for contributors](../CONTRIBUTING.md#testing) has the commands.
 
 A log of a real game is easy to turn into a test case, because the arguments of `player.exe` read like the log. This is
 the session above:

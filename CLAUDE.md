@@ -1,0 +1,237 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and any AI agent) working in this repository. Read this first, keep it accurate, and follow
+the [Definition of Done](#definition-of-done) before considering any change complete.
+
+## What this project is
+
+A `d3d9.dll` that players put next to an old 32-bit Direct3D 9 game. The game believes that it has switched the monitor
+to, say, 1024x768. In fact it runs in a borderless window that covers the whole monitor, and the display mode never
+changes.
+
+- **Users** are players, not programmers. They download one file and copy it into a folder. When something goes wrong,
+  all that comes back is `d3d9_borderless.log`.
+- **The DLL is for any game.** It was written for *Art of Murder: Hunt for the Puppeteer*, a Virtools game, but no code
+  may depend on a certain game. What a player has to know about a game goes to
+  [docs/tested-games.md](docs/tested-games.md).
+- **Crates:** the root package `d3d9-borderless` is a `cdylib` whose file is called `d3d9.dll`. The other member of the
+  workspace, `tests/mock_game`, is the game of the integration test and is never released.
+- **Rust 2024, stable. 32-bit Windows only**, version 10 or later: `i686-pc-windows-msvc` for releases,
+  `i686-pc-windows-gnu` on Linux. Anything else is a `compile_error!`.
+- **Dependencies:** `windows-sys` for the DLL, `windows` for the mock game. The finished file needs nothing but Windows,
+  not even the Visual C++ runtime.
+
+## Where to read what
+
+| Document | For |
+| --- | --- |
+| [docs/technical-overview.md](docs/technical-overview.md) | How everything works and why, and [what does not work yet](docs/technical-overview.md#limitations). **Read the matching section before you change a module**: most of the odd-looking code has its reason there |
+| [README.md](README.md) | Players: installation, and what the lines of the log mean |
+| [docs/tested-games.md](docs/tested-games.md) | Players: folder, launch options and comments for each game |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contributors: setup, commands, etiquette |
+| [RELEASE.md](RELEASE.md) | The maintainer: the release checklist |
+
+## How it works, in short
+
+1. The game loads this `d3d9.dll` instead of the one of Windows. `DllMain` patches the import tables of the modules of
+   the game, so that their calls of certain Windows functions come here.
+2. `ChangeDisplaySettings` reports success and does nothing. The size is remembered as the mode of the game.
+3. `Direct3DCreate9` returns a wrapper. Its `CreateDevice` makes the window of the game borderless and asks the real
+   Direct3D for a windowed device with a back buffer as large as the monitor.
+4. The game draws into a render target of the size that it has asked for. `Present` stretches the frame to its place
+   between the black bars.
+5. Mouse messages and functions such as `GetCursorPos` and `GetClientRect` give the values that the game would see on a
+   real 1024x768 screen.
+
+## Module map
+
+| File | Responsibility |
+| --- | --- |
+| [src/lib.rs](src/lib.rs) | `DllMain`, the exports, and two functions for `Direct3DCreate9`: `create9` for everybody, `direct3d_create9` for the modules of the game |
+| [src/iat.rs](src/iat.rs) | The import tables of the modules of the game, the export table of this DLL, and who else is in the process |
+| [src/screen.rs](src/screen.rs) | The functions of Windows as the game sees them: display mode, window size, mouse. `hooks()` lists them all |
+| [src/factory.rs](src/factory.rs) | The wrapper around `IDirect3D9` that only the game gets |
+| [src/com.rs](src/com.rs) | A vtable of our own for a single COM object |
+| [src/d3d9.rs](src/d3d9.rs) | Structures of Direct3D 9, and its methods, called past our replacements |
+| [src/device.rs](src/device.rs) | `CreateDevice`, `Reset`, `Present` and more: which device gets the screen, and what Direct3D is asked for |
+| [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
+| [src/window.rs](src/window.rs) | The borderless window, its window procedure, and the mapping of coordinates (`View`) |
+| [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
+| [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
+| [src/log.rs](src/log.rs) | `d3d9_borderless.log` and the `log!` macro |
+| [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `helpers.rs` and `fake_d3d.rs` are for all of them |
+| [tests/mock_game/](tests/mock_game/src) | `player`, its plug-in `renderer` with an `overlay` inside, `launcher`, and `observer`, the eyes and hands of the test |
+| [scripts/integration_test.py](scripts/integration_test.py) | Starts the mock game with the compiled DLL and looks at the desktop from outside |
+
+## Rules that are easy to break
+
+- **Only the game lives in the made-up world.** The modules in the folder of the `.exe` and its subfolders are patched,
+  and nobody else. Direct3D, the driver and overlays must see the real window and the real monitor.
+- **Nobody else may find a function of ours.** Overlays and Windows itself replace the same functions, remember one
+  original for each, and would end up in a circle with us. So the real `IDirect3D9` stays as it is and the game gets a
+  wrapper, the device gets a vtable of its own, and the address in the export table is changed before anybody asks.
+- **Call Direct3D by way of `d3d9.rs`**, as in `device::present(object, …)`. A call through the vtable of the object
+  would come back to our replacement.
+- **No lock is held during a call that can send a message.** The window procedure would wait for the same lock forever.
+- **A window is rearranged by its own thread only**, with the private message in `window.rs`.
+- **`DllMain` runs under the loader lock:** no threads, no waiting, no Direct3D.
+- **Never take the game down.** A panic ends the process. If something can fail on the machine of a player, write a line
+  to the log and go on in the next best way. The last resort is what the game would have done without the DLL.
+- **The game must not notice.** It finds its own values in the structures that it has passed, the last `Release` returns
+  zero, and `Present` leaves the state of the device as it was.
+- **The log is all that you will ever see.** Every decision that matters has a line. What happens again and again, such
+  as clicks and frames, has a limit.
+- **A regular window belongs to the player.** Without `-d3d9-borderless` it stays as it is.
+
+## What we know about Windows, Direct3D and overlays
+
+You will not find this in the documentation of Microsoft or Valve. It has been measured on Windows and under Wine, or
+it comes from logs of players. If you need to know more, do not rely on your memory, [measure it](#experiments).
+
+- Direct3D of Windows keeps the vtable of a device **inside the device** and fills it anew whenever a state block is
+  recorded. A replacement in there does not last, but the pointer to a table of ours does.
+- A pure device does answer `GetViewport` and `GetScissorRect`, which should not work according to the documentation.
+- In Wine all devices share one vtable, and `GetBackBuffer` of the device goes through the vtable of the swap chain.
+- A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well.
+- What a game draws with GDI over the picture is visible, but it is not stretched.
+- **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in some compatibility modes,
+  such as Windows XP, and also when a program is started for the first time from its folder. Once a call has gone
+  through it, it replaces some methods of `IDirect3D9` and of the device as well, and finds the originals by the address
+  of the vtable. That does not work with a vtable of ours, so the calls of the game must not go through the layer.
+- **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
+  `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
+  `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the
+  count of `ShowCursor`, the shape of the cursor and the cursor of the window class when it opens, and puts back the
+  first two. Under Proton there is another library of the same name, which may not have the function.
+
+## Commands
+
+On Linux, where [.cargo/config.toml](.cargo/config.toml) sets the target and runs the tests with Wine:
+
+```sh
+cargo build --release                                   # target/i686-pc-windows-gnu/release/d3d9.dll
+xvfb-run cargo test                                     # unit tests
+python3 scripts/integration_test.py                     # the DLL inside the mock game
+python3 scripts/integration_test.py "overlay of steam"  # only the cases with these words in the name
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo +nightly fmt --all --check                        # stable skips the rule for imports
+```
+
+On Windows add `--target i686-pc-windows-msvc` to all `cargo` commands but `fmt`, and use `python` instead of `python3`.
+The monitor has to be larger than 1280x768. [CONTRIBUTING.md](CONTRIBUTING.md#prerequisites) tells what to install.
+
+**In a sandbox** that cannot reach `static.rust-lang.org`, the target cannot be installed. Build the standard library
+instead: link `$(rustc --print sysroot)/lib/rustlib/src/rust` to a clone of `rust-lang/rust` at the tag of the toolchain
+(`library` with its submodule `library/backtrace` is enough), set `RUSTC_BOOTSTRAP=1`, and add
+`-Z build-std=std,panic_abort,panic_unwind,test` to the `cargo` commands. The integration test accepts finished files:
+name their folder in `D3D9_BORDERLESS_BIN`.
+
+## Tests
+
+**Unit tests** call the functions of a module one by one and create real windows. A test that touches the state of the
+DLL holds the guard from `exclusive()`, because that state is in statics. `fake_d3d.rs` stands in for Direct3D: it
+writes down every call, and ends the run if a rule of Direct3D is broken. If you learn about another habit of the real
+one, teach it to the fake.
+
+**The integration test** runs the compiled DLL in the mock game, with real devices. The arguments of `player.exe` are
+steps, such as `window=1024x768 renderer device=fullscreen:1024x768`. They are described at the top of
+[player.rs](tests/mock_game/src/player.rs) and read like the log, so **the log of a real game is easily turned into a
+case**: add one to a list in the script, such as `CASES`. What cannot be said with a step needs a new step, or a new
+habit of the renderer or of the overlay.
+
+Both have to pass on Windows and under Wine. Each of the two is stricter than the other in some points.
+
+- A new test has to fail without the change. Take the change out and look.
+- Name a test after the behavior that it checks, without a `test_` prefix.
+- On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.
+- In a new folder the mock game is started for the first time, so the compatibility layer is there. The case
+  `overlay of Steam` relies on that. A compatibility mode is a string value in
+  `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`, with the path of the `.exe` as its name and
+  `~ WINXPSP3`, for example, as its data.
+- On ARM Wine needs an emulator, and two things may happen that are not our bugs. The mock game hangs in a drawing call:
+  set `csmt` to 0 (`REG_DWORD`) in `HKCU\Software\Wine\Direct3D`. The unit tests crash: set `RUST_TEST_THREADS=1`.
+
+### Experiments
+
+If you have to know what Windows really does, let the mock game print it on a Windows runner of GitHub, from a branch of
+your own. `check.yml` has a manual trigger, and the branch may have another version of it:
+`gh workflow run check.yml --ref <branch>`. Such code does not belong in a pull request. What you have learned does.
+
+### Real games
+
+No test replaces a real game, and only a player can tell whether a change of the behavior works there. Give them a DLL,
+say exactly what to look at, and ask for `d3d9_borderless.log` in any case, not only if something is wrong. If the log
+leaves a question open, improve the log.
+
+## Continuous integration
+
+[check.yml](.github/workflows/check.yml) runs for every pull request, after every push to `master`, and by hand:
+
+- **clippy** and **fmt** on stable, beta and nightly. Only nightly enforces the rule for [imports](#conventions);
+- **build_and_test**, the unit tests, on Ubuntu with Wine and on Windows, with all three toolchains;
+- **integration** on Ubuntu with Wine and on Windows, with stable.
+
+Actions are pinned to a commit, with the version in a comment if there is one. The [action that installs
+Wine](.github/actions/wine/action.yml) is our own and caches the packages, because the mirror of Ubuntu is very slow at
+times. [Dependabot](.github/dependabot.yml) looks after the crates and the actions once a week.
+
+[release.yml](.github/workflows/release.yml) builds the DLL that players get and drafts a release. **Only the maintainer
+runs it and publishes the draft.** Do not start it, and do not create tags or releases.
+
+## Conventions
+
+- **Language:** code, comments, documents, commits and pull requests are in English. Many readers are not native
+  speakers, so use short sentences and plain words.
+- **Comments** say why, not what. The reason for an odd line is usually a game, an overlay or a habit of Direct3D: name
+  it.
+- **Imports:** one `use` for each item. `rustfmt.toml` asks for that, but only a nightly rustfmt does it. Stable prints
+  a warning and passes.
+- **`unsafe`:** almost everything in the DLL is called by the game or calls Windows, so `unsafe_op_in_unsafe_fn` is
+  allowed there. The mock game has `unsafe` blocks.
+- **Versions** in `Cargo.toml` are complete: `major.minor.patch`.
+- **Dependencies:** think twice before you add one. The DLL runs inside the programs of other people.
+- **Markdown** is wrapped at 120 characters, except for tables, the changelog, and the guides for contributors and
+  releases.
+- **Personal data** stays out: no names of players, and no logs or paths with the name of a Windows user.
+- **Git:** one topic for each branch and pull request, and [Conventional Commits](https://www.conventionalcommits.org)
+  such as `feat:`, `fix:`, `docs:`, `test:`, `ci:` or `build:`. `master` only changes by way of pull requests with green
+  checks, merged with a merge commit.
+
+## Definition of Done
+
+A change is **not complete** until all of the following hold. Use judgement about which items apply, but do not skip one
+silently: say so.
+
+1. **Tests.** New behavior and every fixed bug are covered by a unit test, a case of the integration test, or both. The
+   test fails without the change.
+2. **Documents.** Update all of those that the change concerns:
+   - [docs/technical-overview.md](docs/technical-overview.md): how something works, a replaced function, method or
+     message, a limitation;
+   - [README.md](README.md): installation, options, and lines of the log that a player may ask about;
+   - [docs/tested-games.md](docs/tested-games.md): what a player of a certain game has to do or gets to see;
+   - [CONTRIBUTING.md](CONTRIBUTING.md): setup, commands, the structure of the project;
+   - this file: rules, commands, CI, and what you have learned about Windows, Direct3D, Wine or an overlay.
+
+   No document obviously belongs to some changes, so also go through these:
+   - a new module → the list at the top of [src/lib.rs](src/lib.rs), the table in [README.md](README.md), and the
+     [module map](#module-map);
+   - another text of a line in the log → [README.md](README.md), the technical overview, and the script of the
+     integration test, which looks for some of them;
+   - a workflow, an action, `rustfmt.toml`, or a command → [Commands](#commands), [Continuous
+     integration](#continuous-integration) and the checks below, and the same commands in
+     [CONTRIBUTING.md](CONTRIBUTING.md);
+   - something else to ask players about → the [issue forms](.github/ISSUE_TEMPLATE).
+3. **Changelog.** Whatever a player notices has a line under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), in words
+   that a player understands. Tests, CI and refactoring do not need one.
+4. **Checks.** These pass locally, on Linux or on Windows (see [Commands](#commands) for the differences):
+   ```sh
+   cargo +nightly fmt --all --check
+   cargo clippy --workspace --all-targets --all-features -- -D warnings
+   cargo test
+   python3 scripts/integration_test.py
+   ```
+5. **The other platform.** The checks of the pull request are green, on Windows and under Wine. Look at them before you
+   call the work done, and before anything is merged.
+6. **A real game.** If the behavior has changed, there is a DLL to try, and a list of what to look at.
+
+Report the outcome honestly. If a check fails, a step was skipped, or a cause is only a guess, say so.
