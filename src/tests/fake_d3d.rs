@@ -22,6 +22,8 @@ use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::io::Write;
+use std::io::stderr;
 use std::mem::forget;
 use std::mem::replace;
 use std::mem::take;
@@ -32,6 +34,7 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::thread;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
@@ -276,10 +279,14 @@ fn desc_of(surface: Object) -> SurfaceDesc {
     }
 }
 
-/// A panic cannot leave a method of Direct3D
+/// Ends the whole run: a panic cannot leave a method of Direct3D, and Wine would wait for a debugger
+/// after a crash
 fn give_up(what: &str) -> ! {
-    eprintln!("Direct3D has got {what}");
-    process::abort();
+    let thread = thread::current();
+    let test = thread.name().unwrap_or("a test");
+    // `eprintln!` would keep it until the test has ended
+    let _ = writeln!(stderr(), "{test}: Direct3D has got {what}");
+    process::exit(101);
 }
 
 extern "system" fn unexpected() {
@@ -927,6 +934,13 @@ impl Device {
             Some((_, Call::SetViewport(left, w))) if (*left, *w) == (x, width) => {}
             _ => panic!("the viewport got lost"),
         }
+    }
+
+    /// Limits drawing to this rectangle, as (left, top, right, bottom)
+    pub fn set_scissor(&self, (left, top, right, bottom): Edges) {
+        let area = rect(left, top, right, bottom);
+        let hr = unsafe { call!(device::set_scissor_rect(self.0, &area)) };
+        assert_eq!(hr, 0);
     }
 
     /// Creates a render target of 16x16 and draws into it together with the first one

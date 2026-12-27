@@ -9,6 +9,7 @@ use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
 use crate::tests::fake_d3d::Call;
+use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::Frame;
 use crate::tests::fake_d3d::INVALID_CALL;
@@ -179,6 +180,11 @@ fn game_in_the_resolution_of_the_monitor_has_the_real_back_buffer() {
     assert_eq!(device.release(), (0, 0));
 }
 
+fn devices_released(d3d: &Direct3D) -> usize {
+    let released = |call| matches!(call, Call::ReleaseDevice(0)).then_some(());
+    d3d.calls(|_, call| released(call)).len()
+}
+
 /// The render targets that the DLL has created, with the number of samples and whether they can be
 /// locked
 fn targets_created(d3d: &Direct3D) -> Vec<(u32, i32)> {
@@ -211,7 +217,8 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     assert_eq!(targets_created(&d3d), [(0, 1)]);
     assert_eq!(device.back_buffer(1), Ok(back_buffer));
     assert_eq!(device.back_buffer(2), Err(INVALID_CALL));
-    assert_eq!(device.back_buffer_of_chain(), (back_buffer, (800, 600)));
+    let chain = |device: &Device| device.back_buffer_of_chain();
+    assert_eq!(chain(&device), (back_buffer, (800, 600)));
 
     // As after a real CreateDevice, the game can begin to draw right away
     let ([target, ..], depth, viewport, scissor) = device.state();
@@ -223,33 +230,50 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     // The real one does not need any of this
     let got = d3d.requests()[0];
     assert_eq!((got.format, got.auto_depth_stencil, got.flags), (0, 0, 0));
+
+    // Another one after a reset. A windowed device may leave the format to Direct3D.
+    request_mode(640, 480);
+    params = windowed(640, 480, game.0);
+    params.format = 0;
+    assert_eq!(device.reset(&mut params), 0);
+    let back_buffer = device.back_buffer(0).unwrap();
+    assert_eq!(describe(back_buffer), ((640, 480), X8R8G8B8, 0));
+    assert_eq!(targets_created(&d3d), [(0, 1), (0, 0)]);
+    assert_eq!(chain(&device), (back_buffer, (640, 480)));
 }
 
 /// Most games go on from where they were before `Present`
 #[test]
 fn frame_is_copied_and_the_game_does_not_notice() {
     let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(600, 600, game.0);
-    params.auto_depth_stencil = 0;
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    assert!(!device.has_depth_test());
-    for _ in 0..2 {
-        device.set_viewport((10, 20, 30, 40));
-        let before = device.state();
-        assert_eq!(before.2, [10, 20, 30, 40]);
-        let copied = copies(&d3d).len();
-        assert_eq!(device.present(), borderless());
-        assert_eq!(device.state(), before);
-        let [(from, _)] = copies(&d3d)[copied..] else {
-            panic!("one copy was expected")
+    for auto_depth_stencil in [1, 0] {
+        let (game, d3d) = (GameWindow::new(), Direct3D::new());
+        let mut params = PresentParams {
+            auto_depth_stencil,
+            ..fullscreen(600, 600, game.0)
         };
-        assert_eq!(Ok(from), device.back_buffer(0));
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert_eq!(device.has_depth_test(), auto_depth_stencil == 1);
+        for _ in 0..2 {
+            device.set_viewport((10, 20, 30, 40));
+            device.set_scissor((5, 6, 70, 80));
+            let before = device.state();
+            assert_eq!((before.2, before.3), ([10, 20, 30, 40], (5, 6, 70, 80)));
+            assert_eq!(before.1.is_null(), auto_depth_stencil == 0);
 
-        assert_eq!(device.present_by_chain(), borderless());
-        assert_eq!(device.state(), before);
-        // Next time there is one more target. It is not for overlays, either.
-        device.add_render_target();
+            let copied = copies(&d3d).len();
+            assert_eq!(device.present(), borderless());
+            assert_eq!(device.state(), before);
+            let [(from, _)] = copies(&d3d)[copied..] else {
+                panic!("one copy was expected")
+            };
+            assert_eq!(Ok(from), device.back_buffer(0));
+
+            assert_eq!(device.present_by_chain(), borderless());
+            assert_eq!(device.state(), before);
+            // Next time there is one more target. It is not for overlays, either.
+            device.add_render_target();
+        }
     }
 }
 
@@ -359,6 +383,7 @@ fn canvas_is_there_if_the_game_cannot_have_its_own_back_buffer() {
         let [_, got] = d3d.requests()[..] else {
             panic!("the second attempt was expected to work")
         };
+        assert_eq!(devices_released(&d3d), 1, "the first attempt");
         assert_eq!((got.width, got.format), (600, X8R8G8B8));
         assert_eq!((got.window, got.auto_depth_stencil), (canvas, 1));
         assert_eq!(params.window, game.0);
