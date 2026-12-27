@@ -44,7 +44,7 @@ straight to the system library, which is loaded by its full path (see `real()` i
 
 `DllMain` does as little as possible, because Windows holds the loader lock while it runs. It opens the log file, turns
 off DPI virtualisation (otherwise sizes and coordinates would be scaled when Windows display scaling is above 100%),
-looks for `-d3d9-borderless` in the command line and patches the import tables. Windows and Direct3D are not touched
+looks for its options in the command line and patches the import tables. Windows and Direct3D are not touched
 until the game creates a device.
 
 ```mermaid
@@ -101,7 +101,7 @@ name gets the replacements too.
 | `GetCursorPos` | The position on the game screen |
 | `SetCursorPos` | Moves the cursor to the matching point of the monitor |
 | `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
-| `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam) |
+| `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam). With `-d3d9-hide-cursor`, `SetCursor` does [nothing](#coordinates-and-the-cursor) |
 | `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
 | `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window, the truth for other windows. A regular window has its frame around that |
 | `GetWindowLong` (A and W) | The styles that the game has given to its regular window, the truth for everything else |
@@ -223,7 +223,8 @@ Direct3D as well, and some players want a real window.
 The option also helps against the third way to change the display mode. *Art of Murder: Hunt for the Puppeteer* switches
 the monitor before it loads the renderer, and by the time the desktop mode is restored, Windows has rearranged the
 icons on the desktop. It does so whether or not the change is marked as temporary (`CDS_FULLSCREEN`). With the option
-`-window` the game leaves the monitor alone, and this DLL makes up for the small window.
+`-window` the game leaves the monitor alone, and this DLL makes up for the small window. It also leaves the arrow of
+Windows alone, although it draws a cursor of its own, so it needs [another option](#coordinates-and-the-cursor).
 
 There are two conditions, which keep the devices away that games and libraries create for their own needs:
 
@@ -345,7 +346,7 @@ From then on the window procedure also looks after the messages:
 | Message | What happens |
 | --- | --- |
 | Mouse messages | Their coordinates are converted to the game screen |
-| `WM_SETCURSOR` | If the overlay of Steam has just been closed, the cursor becomes what the game has made of it |
+| `WM_SETCURSOR` | If the overlay of Steam has just been closed, the cursor becomes what the game has made of it. With `-d3d9-hide-cursor` there is none |
 | `WM_SIZE`, `WM_MOVE` | Carry the resolution of the game and (0, 0) |
 | `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects. In a regular window the picture gets the new size |
 | `WM_WINDOWPOSCHANGED` | The window does not stay topmost |
@@ -387,6 +388,12 @@ and the positions that the game gets are limited in the same way.
 `SetViewport` tells where that part is. A viewport as high as the screen, in the middle of it and at least 5:4 wide
 means a picture between two bars. The game also uses the whole screen in the same frame, to clear the bars and to draw
 sprites, so one such viewport within 30 frames is enough.
+
+Many games draw a cursor of their own. In fullscreen they hide that of Windows, but in a window some of them do not: the
+player would have a hard time getting out of it. Nobody has to get out of a window that covers the whole monitor, so
+there are two cursors now, and the DLL cannot know which of them the player needs. With `-d3d9-hide-cursor` in the
+command line it answers `WM_SETCURSOR` by itself, with no cursor at all, as long as the window is borderless and the
+overlay of Steam is closed. If the game calls `SetCursor`, it gets the usual answer and nothing else happens.
 
 ## What the game believes
 

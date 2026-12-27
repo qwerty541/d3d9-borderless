@@ -22,12 +22,17 @@ Unlike wrappers that only replace Direct3D, it also handles games that switch th
 
 To uninstall, delete the file.
 
-A game that runs in a regular window stays in it. If you want that window to cover the monitor too, add
-`-d3d9-borderless` to the launch options of the game. This way you can also use a windowed mode instead of a fullscreen
-one that causes trouble.
-
 Windows 10 or later is required. Only one `d3d9.dll` fits into a folder, so it cannot be combined with other wrappers
 that use the same name, such as dgVoodoo2, DXVK or ReShade.
+
+### Options
+
+Most games need none. The options go to the command line of the game, that is, to its launch options.
+
+| Option | What it does |
+| --- | --- |
+| `-d3d9-borderless` | A game that runs in a regular window stays in it. With this option, that window covers the monitor too. This way you can also use a windowed mode instead of a fullscreen one that causes trouble |
+| `-d3d9-hide-cursor` | Hides the cursor of Windows over the picture. It is for games that draw a cursor of their own and leave the other one there too, as some do in a window. The overlay of Steam still has its cursor |
 
 ## Tested games
 
@@ -46,7 +51,7 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored, but the icons on the desktop may have moved. A windowed mode of the game may help, with `-d3d9-borderless` |
 | `ok, the device is windowed` | Direct3D has accepted the borderless window. The size of the back buffer is on the same line: it is that of the monitor, whatever the resolution of the game is |
 | `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
-| `a regular window, left alone` | The game runs in a window. Add `-d3d9-borderless` to its launch options to let that window cover the monitor |
+| `a regular window, left alone` | The game runs in a window. The [option](#options) `-d3d9-borderless` lets that window cover the monitor |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse, and whether the cursor of Windows is visible |
 | `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
@@ -54,6 +59,8 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 
 If videos are small and in the upper left corner, the game draws them without Direct3D. This is not supported yet, see
 the [limitations](docs/technical-overview.md#limitations).
+
+If there are two cursors, that of the game and the arrow of Windows, try the [option](#options) `-d3d9-hide-cursor`.
 
 If something else is wrong, please [report a bug](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml)
 with the log file.
