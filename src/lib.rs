@@ -71,12 +71,18 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
             // Without this, Windows virtualises sizes and coordinates when display scaling is
             // above 100%
             SetProcessDPIAware();
-            if std::env::args_os().any(|arg| arg.eq_ignore_ascii_case(device::OPTION)) {
+            let has_option =
+                |option: &str| std::env::args_os().any(|arg| arg.eq_ignore_ascii_case(option));
+            if has_option(device::OPTION) {
                 log!(
                     "{}: regular windows get the whole screen too",
                     device::OPTION
                 );
                 device::EXPAND_WINDOWS.store(true, Relaxed);
+            }
+            if has_option(cursor::OPTION) {
+                log!("{}: the cursor of Windows stays away", cursor::OPTION);
+                cursor::HIDE.store(true, Relaxed);
             }
             iat::replace_export(
                 module.cast(),

@@ -11,6 +11,8 @@
 use crate::steam;
 use crate::window;
 use std::cell::Cell;
+use std::ptr::null_mut;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
@@ -21,6 +23,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GCL_HCURSOR;
 use windows_sys::Win32::UI::WindowsAndMessaging::GET_CLASS_LONG_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR;
 use windows_sys::core::BOOL;
+
+/// The player adds this to the command line of a game that draws its own cursor and leaves that of
+/// Windows there, too. Some do that in a window, where the player may want to get out of it.
+pub const OPTION: &str = "-d3d9-hide-cursor";
+
+/// Whether the option is there
+pub static HIDE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the cursor of Windows has to stay away from the picture now. The overlay of Steam needs it.
+pub fn is_unwanted() -> bool {
+    HIDE.load(Relaxed) && window::current().is_some() && !steam::overlay_is_open()
+}
 
 // Windows has a count and a shape for each thread
 thread_local! {
@@ -56,8 +70,14 @@ pub unsafe extern "system" fn show_cursor(show: BOOL) -> i32 {
 }
 
 pub unsafe extern "system" fn set_cursor(shape: HCURSOR) -> HCURSOR {
-    if SHAPE.replace(Some(shape)) != Some(shape) {
+    let before = SHAPE.replace(Some(shape));
+    if before != Some(shape) {
         log_call(format_args!("SetCursor({shape:p})"));
+    }
+    if is_unwanted() {
+        let real = user32::SetCursor(null_mut());
+        // The game gets back what it has set
+        return before.unwrap_or(real);
     }
     user32::SetCursor(shape)
 }

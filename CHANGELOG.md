@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The option `-d3d9-borderless` in the command line of a game lets its regular window cover the monitor too. In Art of Murder: Hunt for the Puppeteer it keeps the desktop icons in place, because in a window the game does not touch the display mode.
+- The option `-d3d9-hide-cursor` hides the cursor of Windows over the picture. It is for games that draw a cursor of their own and leave the other one there too, as Art of Murder: Hunt for the Puppeteer does in a window.
 - The overlay of Steam works even if the launch options start the game by way of `cmd`. Steam does not bring it there, so the DLL loads it.
 - The log names the modules in the process that belong neither to the game nor to Windows, such as overlays, and tells which of them are between the game and Direct3D.
 

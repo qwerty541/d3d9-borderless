@@ -4,8 +4,10 @@ use crate::cursor;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::set_overlay_of_steam;
+use crate::window;
 use crate::window::pack;
 use std::ptr::null_mut;
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -196,6 +198,39 @@ fn count_stays_if_it_does_not_show_a_hidden_cursor() {
         -3,
         "it is hidden anyway"
     );
+}
+
+/// A game may draw its own cursor and leave that of Windows there
+#[test]
+fn player_can_do_without_the_cursor_of_windows() {
+    let _guard = exclusive();
+    let (arrow, cross, hand) = (load(IDC_ARROW), load(IDC_CROSS), load(IDC_HAND));
+    unsafe { SetCursor(arrow) };
+    cursor::HIDE.store(true, Relaxed);
+    let game = enter(arrow);
+    assert_eq!(shape(), NOTHING, "it goes before the mouse moves");
+    move_mouse(&game);
+    assert_eq!(shape(), NOTHING);
+
+    // The game does not notice
+    unsafe {
+        cursor::set_cursor(cross);
+        assert_eq!((cursor::set_cursor(hand), shape()), (cross, NOTHING));
+    }
+    assert_eq!(class_cursor(game.0), arrow);
+
+    // The overlay of Steam has no other
+    for _ in 0..2 {
+        open_overlay(&game);
+        close_overlay(&game);
+        assert_eq!(shape(), NOTHING);
+    }
+
+    // And a window that the DLL leaves alone keeps what it has
+    unsafe { window::leave() };
+    move_mouse(&game);
+    assert_eq!(shape(), arrow);
+    unsafe { SetClassLongW(game.0, GCL_HCURSOR, 0) };
 }
 
 /// The game sees the results of the real functions

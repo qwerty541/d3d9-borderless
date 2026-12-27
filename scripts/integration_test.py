@@ -535,12 +535,14 @@ class Test:
 
     def test_cursor_after_the_overlay_of_steam(self):
         """The overlay shows the cursor of Windows while it is open. A game that has hidden this cursor
-        to draw its own must not have two of them afterwards."""
+        to draw its own must not have two of them afterwards. If it has not hidden it, the player can
+        do that."""
         nothing = "hide-cursor=class hide-cursor=shape"
         for name, before, after in (("a visible cursor", "", ""),
                                     ("a hidden cursor", "hide-cursor=count", ""),
                                     ("no cursor", nothing, ""),
-                                    ("no cursor any more", "", nothing)):
+                                    ("no cursor any more", "", nothing),
+                                    ("the option -d3d9-hide-cursor", "-d3d9-hide-cursor", "")):
             case = "overlay of Steam and " + name
             if not self.wanted(case):
                 continue

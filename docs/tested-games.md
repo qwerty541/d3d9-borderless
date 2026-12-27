@@ -5,7 +5,7 @@ something goes wrong is in the [README](../README.md).
 
 | Game | Platform | Engine | Folder for `d3d9.dll` | Launch options | Result | Comment |
 | --- | --- | --- | --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless & rem %command%` | Works on Windows 10, with the overlay of Steam | Without the launch options the game changes the display mode before the DLL is loaded, and the icons on the desktop may move. "Save the aspect ratio" switches to another mode then, and the cursor jumps for a moment, with and without the DLL. With the launch options this setting does nothing. The picture keeps its proportions in any case |
+| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless -d3d9-hide-cursor & rem %command%` | Works on Windows 10, with the overlay of Steam | Without the launch options the game changes the display mode before the DLL is loaded, and the icons on the desktop may move. "Save the aspect ratio" switches to another mode then, and the cursor jumps for a moment, with and without the DLL. With the launch options this setting does nothing, and the game leaves the arrow of Windows over its own cursor, which is why there is `-d3d9-hide-cursor`. The picture keeps its proportions in any case |
 
 The folder is given relative to that of the game. The same game from another platform may be a different version, so it
 gets a row of its own.
@@ -26,7 +26,7 @@ cmd /c start "" /d <folder> <program> <options> & rem %command%
 ```
 
 - `start "" /d <folder>` starts the program in its own folder, where it looks for its files.
-- `<options>` are those of the game, plus `-d3d9-borderless` if a regular window should cover the monitor.
+- `<options>` are those of the game, plus [those of the DLL](../README.md#options).
 - Steam puts its own command in the place of `%command%`, and `rem` makes `cmd` ignore it. Without `%command%` Steam
   would take the whole line for options of its own command.
 

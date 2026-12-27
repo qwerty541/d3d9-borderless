@@ -1,6 +1,7 @@
 //! What two or more test files use.
 
 use crate::com::Object;
+use crate::cursor::HIDE;
 use crate::device::EXPAND_WINDOWS;
 use crate::screen;
 use crate::steam::IS_USING_MOUSE;
@@ -48,6 +49,7 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     // A failed test poisons the lock, which means nothing to the next one
     let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     EXPAND_WINDOWS.store(false, Relaxed);
+    HIDE.store(false, Relaxed);
     IS_USING_MOUSE.store(0, Relaxed);
     overlay_has_been_closed();
     unsafe {

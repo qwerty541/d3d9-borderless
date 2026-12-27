@@ -462,6 +462,10 @@ unsafe fn arrange(view: View, tell: bool) {
     if !view.arranged {
         SetForegroundWindow(view.root);
     }
+    if cursor::is_unwanted() {
+        // Windows would ask for it only when the mouse moves
+        SetCursor(null_mut());
+    }
     InvalidateRect(view.root, null(), 1);
     // By the second time every frame from before is through
     BARS_TO_CLEAN.store(if canvas.is_null() { 0 } else { 2 }, Relaxed);
@@ -735,7 +739,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             lp = pack(g.x, g.y);
         }
         // The cursor has moved, and Windows wants to know what it should look like here
-        WM_SETCURSOR if steam::overlay_has_been_closed() => cursor::put_back(hwnd),
+        WM_SETCURSOR => {
+            if steam::overlay_has_been_closed() {
+                cursor::put_back(hwnd);
+            }
+            if lp as i16 as u32 == HTCLIENT && cursor::is_unwanted() {
+                SetCursor(null_mut());
+                return 1;
+            }
+        }
         // The game must see its own resolution, not the size of the monitor
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
             update(hwnd, |s| s.told = view.game);
