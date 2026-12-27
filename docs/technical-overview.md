@@ -204,11 +204,11 @@ their real coordinates.
 
 It also shows the arrow of Windows, which many games hide to draw a cursor of their own. A game has three ways to do
 that, and may combine them: it calls `ShowCursor` until the count is negative, it calls `SetCursor` with nothing, or its
-window class has no cursor, so that Windows does not bring one back when the mouse moves. According to its log the
-overlay remembers all three and puts back the first two. A window class without a cursor keeps the arrow, and from then
-on there would be two cursors. So the DLL remembers what the game has done, too. When the mouse moves for the first time
-after the overlay has been closed, the window class gets back what the game has given to it, and a cursor that the game
-has hidden is hidden again.
+window class has no cursor, so that Windows does not bring one back when the mouse moves. The overlay remembers all
+three when it opens and puts them back when it closes, as far as we have seen. If it ever forgot one of them, there
+would be two cursors from then on. So the DLL remembers what the game has done, too. When the mouse moves for the first
+time after the overlay has been closed, the window class gets back what the game has given to it, and a cursor that the
+game has hidden is hidden again.
 
 ### Which device is meant for the whole screen
 
@@ -537,7 +537,7 @@ The game puts back a mode that has never changed, and ends.
   colors of pixels, results of clicks. The game itself checks on every frame that the back buffer is what it has asked
   for and that `Present` has not changed anything. The same game is also run without the DLL, to prove that the test can
   see a mode change, and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described
-  above and leaves the cursor behind as that of Steam does.
+  above and leaves an arrow behind, which that of Steam might do.
 
 Both run on Windows, and under Wine on Linux. The [guide for contributors](../CONTRIBUTING.md#testing) has the commands.
 

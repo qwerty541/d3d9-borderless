@@ -112,8 +112,10 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
   `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
   `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the
-  count of `ShowCursor`, the shape of the cursor and the cursor of the window class when it opens, and puts back the
-  first two. Under Proton there is another library of the same name, which may not have the function.
+  count of `ShowCursor`, the shape of the cursor and the cursor of the window class when it opens. In the logs of a
+  player the class had no cursor while the overlay was open, and got its arrow back afterwards. What becomes of a class
+  that had none before, nobody has seen yet. Under Proton there is another library of the same name, which may not have
+  the function.
 
 ## Commands
 
