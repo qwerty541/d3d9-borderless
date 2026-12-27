@@ -14,6 +14,7 @@
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
 //! - `d3d9`: the structures and methods of Direct3D 9;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
+//! - `winmm`: the second name of this DLL, which gets it into the game earlier;
 //! - `log`: the log file.
 //!
 //! `docs/technical-overview.md` explains how the parts work together.
@@ -39,6 +40,7 @@ mod steam;
 #[cfg(test)]
 mod tests;
 mod window;
+mod winmm;
 
 use com::Object;
 use iat::Hook;
@@ -49,7 +51,9 @@ use std::hint::black_box;
 use std::mem::transmute;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
 use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_PIN;
@@ -61,19 +65,38 @@ use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetProcessDPIAware;
 use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
+use windows_sys::core::w;
 
 #[unsafe(no_mangle)]
 unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         stay_loaded();
+        let is_winmm = iat::module_name(module).eq_ignore_ascii_case(winmm::NAME);
+        if is_winmm {
+            winmm::load();
+        }
+        if another_copy_is_active() {
+            return 1;
+        }
+        D3D9_BORDERLESS_IS_ACTIVE.store(true, Relaxed);
+
         let exe = iat::module_path(null_mut());
         if let Some(dir) = exe.parent() {
             log::init(dir);
             log!(
-                "d3d9-borderless {} loaded into {}",
+                "d3d9-borderless {} loaded into {}{}",
                 env!("CARGO_PKG_VERSION"),
-                exe.display()
+                exe.display(),
+                if is_winmm { " as winmm.dll" } else { "" }
             );
+            let fixes = iat::compatibility_fixes();
+            if !fixes.is_empty() {
+                log!("Windows has fixes for this game: {}", fixes.join(", "));
+            }
+            if !is_winmm && let Some(reason) = winmm::why_not_first(dir) {
+                log!("winmm.dll of this folder: {reason}");
+            }
+            take_the_place_of_direct3d(module, is_winmm);
             // Without this, Windows virtualises sizes and coordinates when display scaling is
             // above 100%
             SetProcessDPIAware();
@@ -90,18 +113,13 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
                 log!("{}: the cursor of Windows stays away", cursor::OPTION);
                 cursor::HIDE.store(true, Relaxed);
             }
-            iat::replace_export(
-                module.cast(),
-                c"Direct3DCreate9",
-                create9 as *const () as usize,
-            );
             let mut hooks = screen::hooks();
             hooks.push(Hook {
                 dll: c"d3d9.dll",
                 name: c"Direct3DCreate9",
                 replacement: direct3d_create9 as *const () as usize,
             });
-            iat::init(module, dir, hooks);
+            iat::init(dir, hooks);
         }
     }
     1
@@ -115,19 +133,61 @@ unsafe fn stay_loaded() {
     GetModuleHandleExW(flags, DllMain as *const () as *const u16, &mut null_mut());
 }
 
-/// Address of a function from the real d3d9.dll. In a 32-bit process on 64-bit Windows the path
-/// is redirected to SysWOW64.
-unsafe fn real(name: &CStr) -> usize {
-    static SYSTEM_D3D9: OnceLock<usize> = OnceLock::new();
-    let module = *SYSTEM_D3D9.get_or_init(|| {
-        let mut path = [0u16; 512];
-        let len = GetSystemDirectoryW(path.as_mut_ptr(), 260) as usize;
-        for (slot, c) in path[len..].iter_mut().zip("\\d3d9.dll".encode_utf16()) {
-            *slot = c;
+/// From now on, whoever looks for `Direct3DCreate9` finds `create9`.
+///
+/// Under the second name, the `d3d9.dll` of the game is another file: that of Windows, a second copy
+/// of this one, or another wrapper. It is loaded right now, before an overlay can look into it.
+unsafe fn take_the_place_of_direct3d(module: HMODULE, is_winmm: bool) {
+    let mut library = module;
+    if is_winmm {
+        library = LoadLibraryW(w!("d3d9.dll"));
+        if library.is_null() {
+            log!("d3d9.dll does not load, error {}", GetLastError());
+            return;
         }
-        LoadLibraryW(path.as_ptr()) as usize
-    });
-    GetProcAddress(module as HMODULE, name.as_ptr() as *const u8).map_or(0, |f| f as usize)
+        log!("Direct3D is in {}", iat::module_path(library).display());
+        REAL_D3D9.get_or_init(|| library as usize);
+        REAL_CREATE9.get_or_init(|| real(c"Direct3DCreate9"));
+    }
+    iat::replace_export(
+        library.cast(),
+        c"Direct3DCreate9",
+        create9 as *const () as usize,
+    );
+}
+
+/// Whether this copy of the DLL does the work. The player may put it into the folder under both
+/// names, and the two have to find each other.
+#[unsafe(no_mangle)]
+static D3D9_BORDERLESS_IS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+unsafe fn another_copy_is_active() -> bool {
+    let name = c"D3D9_BORDERLESS_IS_ACTIVE".as_ptr().cast();
+    iat::modules()
+        .filter_map(|module| GetProcAddress(module, name))
+        .any(|flag| (*(flag as *const AtomicBool)).load(Relaxed))
+}
+
+/// Loads a library of Windows, past everything that has its name in the folder of the game. In a
+/// 32-bit process on 64-bit Windows the path is redirected to SysWOW64.
+unsafe fn system_library(name: &str) -> HMODULE {
+    let mut path = [0u16; 512];
+    let len = GetSystemDirectoryW(path.as_mut_ptr(), 260) as usize;
+    let name = ['\\' as u16].into_iter().chain(name.encode_utf16());
+    for (slot, c) in path[len..].iter_mut().zip(name) {
+        *slot = c;
+    }
+    LoadLibraryW(path.as_ptr())
+}
+
+/// The library that does the work in the end
+static REAL_D3D9: OnceLock<usize> = OnceLock::new();
+static REAL_CREATE9: OnceLock<usize> = OnceLock::new();
+
+/// Address of a function from the real library
+unsafe fn real(name: &CStr) -> usize {
+    let module = *REAL_D3D9.get_or_init(|| system_library("d3d9.dll") as usize);
+    iat::exported(module as *mut u8, name)
 }
 
 type Direct3DCreate = unsafe extern "system" fn(u32) -> Object;
@@ -153,9 +213,9 @@ unsafe extern "system" fn Direct3DCreate9(sdk_version: u32) -> Object {
 /// The function that programs find under the name of the one above
 #[inline(never)]
 unsafe extern "system" fn create9(sdk_version: u32) -> Object {
-    let create: Direct3DCreate = transmute(real(c"Direct3DCreate9"));
-    let d3d = create(sdk_version);
-    if d3d.is_null() || WRAPPED_LATER.get() {
+    let real = *REAL_CREATE9.get_or_init(|| real(c"Direct3DCreate9"));
+    let d3d = transmute::<usize, Direct3DCreate>(real)(sdk_version);
+    if d3d.is_null() || WRAPPED_LATER.get() || !D3D9_BORDERLESS_IS_ACTIVE.load(Relaxed) {
         return d3d;
     }
     factory::wrap(d3d)

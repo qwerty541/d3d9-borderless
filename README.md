@@ -18,12 +18,16 @@ Unlike wrappers that only replace Direct3D, it also handles games that switch th
 1. Download `d3d9.dll` from the [latest release](https://github.com/qwerty541/d3d9-borderless/releases/latest).
 2. Put it into the folder of the program that draws the game. It is not always the one that you start: a launcher may
    start another `.exe` from a subfolder.
-3. Look into the [list of tested games](docs/tested-games.md): some of them need launch options.
+3. If the monitor still switches when the game starts, download `winmm.dll` from the same page and put it next to the
+   first file. Some games change the display mode before they load Direct3D. This is the same DLL under another name,
+   which gets it into the game earlier.
+4. Look into the [list of tested games](docs/tested-games.md) to see what else a game needs.
 
-To uninstall, delete the file.
+To uninstall, delete the files.
 
 Windows 10 or later is required. Only one `d3d9.dll` fits into a folder, so it cannot be combined with other wrappers
-that use the same name, such as dgVoodoo2, DXVK or ReShade.
+that use the same name, such as dgVoodoo2, DXVK or ReShade. Nobody has tried yet whether they get along with `winmm.dll`
+alone.
 
 ### Options
 
@@ -48,7 +52,10 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | --- | --- |
 | No log file | The DLL was not loaded: it is in the wrong folder, or the game does not use Direct3D 9 |
 | `1024x768 requested …, ignored` | The game tried to change the display mode |
-| `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored, but the icons on the desktop may have moved. A windowed mode of the game may help, with `-d3d9-borderless` |
+| `loaded into … as winmm.dll` | The file with this name was loaded first and does the work. The other one, if it is there, does nothing |
+| `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored, but the icons on the desktop may have moved. `winmm.dll` may help, see [Installation](#installation), or a windowed mode of the game, with the [option](#options) `-d3d9-borderless` |
+| `winmm.dll of this folder: nobody has needed it yet` | The file is there, but too late to help. If the game is from Steam, turn its overlay on: the overlay needs `winmm.dll` from the beginning |
+| `winmm.dll of this folder: too late, …` | Usually Windows has a compatibility fix for the game, and the line before names `AcGenral.DLL`. Look at the "Compatibility" tab in the properties of the `.exe`: "Disable fullscreen optimizations" and the modes for Windows 95 and 98 are such fixes |
 | `ok, the device is windowed` | Direct3D has accepted the borderless window. The size of the back buffer is on the same line: it is that of the monitor, whatever the resolution of the game is |
 | `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
 | `a regular window, left alone` | The game runs in a window. The [option](#options) `-d3d9-borderless` lets that window cover the monitor |
@@ -81,6 +88,7 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
 | [`src/d3d9.rs`](src/d3d9.rs) | The structures and methods of Direct3D 9 |
 | [`src/steam.rs`](src/steam.rs) | The overlay of Steam, if it has got lost on the way |
+| [`src/winmm.rs`](src/winmm.rs) | The second name of the DLL, which gets it into the game earlier |
 | [`src/cursor.rs`](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [`src/log.rs`](src/log.rs) | The log file |
 

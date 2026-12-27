@@ -9,8 +9,8 @@ A `d3d9.dll` that players put next to an old 32-bit Direct3D 9 game. The game be
 to, say, 1024x768. In fact it runs in a borderless window that covers the whole monitor, and the display mode never
 changes.
 
-- **Users** are players, not programmers. They download one file and copy it into a folder. When something goes wrong,
-  all that comes back is `d3d9_borderless.log`.
+- **Users** are players, not programmers. They put one file into a folder, or two: `d3d9.dll`, and for some games the
+  same file under the name `winmm.dll`. When something goes wrong, all that comes back is `d3d9_borderless.log`.
 - **The DLL is for any game.** It was written for *Art of Murder: Hunt for the Puppeteer*, a Virtools game, but no code
   may depend on a certain game. What a player has to know about a game goes to
   [docs/tested-games.md](docs/tested-games.md).
@@ -33,8 +33,9 @@ changes.
 
 ## How it works, in short
 
-1. The game loads this `d3d9.dll` instead of the one of Windows. `DllMain` patches the import tables of the modules of
-   the game, so that their calls of certain Windows functions come here.
+1. The game loads this `d3d9.dll` instead of the one of Windows, or this `winmm.dll`, which it may need earlier.
+   `DllMain` patches the import tables of the modules of the game, so that their calls of certain Windows functions come
+   here.
 2. `ChangeDisplaySettings` reports success and does nothing. The size is remembered as the mode of the game.
 3. `Direct3DCreate9` returns a wrapper. Its `CreateDevice` makes the window of the game borderless and asks the real
    Direct3D for a windowed device with a back buffer as large as the monitor.
@@ -59,6 +60,7 @@ changes.
 | [src/window.rs](src/window.rs) | The borderless window, its window procedure, and the mapping of coordinates (`View`) |
 | [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
+| [src/winmm.rs](src/winmm.rs) | The functions of `winmm.dll`, the second name of the DLL, which gets it into the game earlier |
 | [src/log.rs](src/log.rs) | `d3d9_borderless.log` and the `log!` macro |
 | [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `helpers.rs` and `fake_d3d.rs` are for all of them |
 | [tests/mock_game/](tests/mock_game/src) | `player`, its plug-in `renderer` with an `overlay` inside, `launcher`, and `observer`, the eyes and hands of the test |
@@ -70,7 +72,8 @@ changes.
   and nobody else. Direct3D, the driver and overlays must see the real window and the real monitor.
 - **Nobody else may find a function of ours.** Overlays and Windows itself replace the same functions, remember one
   original for each, and would end up in a circle with us. So the real `IDirect3D9` stays as it is and the game gets a
-  wrapper, the device gets a vtable of its own, and the address in the export table is changed before anybody asks.
+  wrapper, the device gets a vtable of its own, and the address of `Direct3DCreate9` in the export table of the
+  `d3d9.dll` of the game is changed before anybody asks.
 - **Call Direct3D by way of `d3d9.rs`**, as in `device::present(object, …)`. A call through the vtable of the object
   would come back to our replacement.
 - **No lock is held during a call that can send a message.** The window procedure would wait for the same lock forever.
@@ -93,7 +96,16 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   recorded. A replacement in there does not last, but the pointer to a table of ours does.
 - A pure device does answer `GetViewport` and `GetScissorRect`, which should not work according to the documentation.
 - In Wine all devices share one vtable, and `GetBackBuffer` of the device goes through the vtable of the swap chain.
-- A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well.
+- A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
+  50 ms after the change. On the virtual monitor of a GitHub runner one can be faster than that, but on a real one a
+  single change takes about 330 ms.
+- The desktop mode is restored in `CreateDevice` and not earlier. A game that gets `WM_DISPLAYCHANGE` while it is still
+  loading may not be ready for that: the window of Art of Murder: Hunt for the Puppeteer shrinks to nothing.
+- **`winmm.dll` in the folder of a game** is loaded together with the overlay of Steam, before the first instruction of
+  the game. It is not if the game has a compatibility fix that needs `AcGenral.DLL`, such as "Disable fullscreen
+  optimizations", `DISABLETHEMES`, `256COLOR`, `WIN98` or `IgnoreFreeLibrary`. This library needs `winmm.dll` too, comes
+  even earlier, and always gets that of Windows. The modes for Windows XP to 8 only need `AcLayers.DLL` and do no harm.
+  The variable `__COMPAT_LAYER` in the environment of a program has the same effect as the registry.
 - What a game draws with GDI over the picture is visible, but it is not stretched.
 - **An engine may unload its plug-ins, and this DLL with them,** while its window is being destroyed. That is why the
   DLL pins itself. A crash in a window procedure can stay invisible: Windows and Wine swallow it and go on. Windows then
@@ -106,9 +118,10 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   misses every tenth picture or more. `DwmFlush` is no substitute: the game was down to 17 frames per second.
   `DCompositionWaitForCompositorClock`, which only newer versions have, came back at once on that monitor.
 - **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in some compatibility modes,
-  such as Windows XP, and also when a program is started for the first time from its folder. Once a call has gone
-  through it, it replaces some methods of `IDirect3D9` and of the device as well, and finds the originals by the address
-  of the vtable. That does not work with a vtable of ours, so the calls of the game must not go through the layer.
+  such as Windows XP, and also when a program is started for the first time from its folder. `GetProcAddress` returns
+  the function of the layer then, to us as well, which is why `iat::exported` reads the export table. Once a call has
+  gone through the layer, it replaces some methods of `IDirect3D9` and of the device as well, and finds the originals by
+  the address of the vtable. That does not work with a vtable of ours, so the calls of the game must not go through it.
 - **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
   `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
   `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the

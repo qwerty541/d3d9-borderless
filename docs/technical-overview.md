@@ -24,7 +24,7 @@ An old game runs at 1024x768 because it switches the monitor to that mode. There
 | --- | --- | --- |
 | 1 | The game calls `ChangeDisplaySettings`. It often creates a *windowed* Direct3D device of the same size after that | The call is swallowed: it reports success and does nothing |
 | 2 | Direct3D does it, because the game asks for an exclusive fullscreen device (`Windowed = FALSE`) | The game gets a windowed device instead |
-| 3 | A launcher, or the game itself, before this DLL is loaded | Too late to prevent, so the desktop mode is restored. A [regular window](#regular-windows) avoids the change |
+| 3 | A launcher, or the game itself, before Direct3D is loaded | If this DLL is there already, thanks to its [second name](#the-second-name), the same as 1. Otherwise it is too late, and the desktop mode is restored. A [regular window](#regular-windows) avoids the change as well |
 
 A wrapper that only replaces Direct3D sees nothing but the second way. That is why such wrappers do not help with some
 games: the monitor is switched by a function that has nothing to do with Direct3D.
@@ -79,6 +79,40 @@ sequenceDiagram
     end
 ```
 
+### The second name
+
+*`winmm.rs`*
+
+An engine may load its renderer as a plug-in, and this DLL together with it. *Art of Murder: Hunt for the Puppeteer*
+switches the monitor before that. The desktop mode can be restored, but by then Windows has rearranged the icons on the
+desktop, and the monitor has gone black twice. It does not help to be quick: on a real monitor a single change takes a
+third of a second.
+
+So the same file also works under the name of `winmm.dll`, which is not on the list of known DLLs either. Windows loads
+this library before the first instruction of the game in two cases:
+
+- the `.exe` needs it by itself, as many old games do;
+- the overlay of Steam needs it. Steam puts the overlay into a new program before this one runs, and Windows looks for
+  the libraries of the overlay in the folder of the program first.
+
+Otherwise it comes later, for example together with the sound, and has no advantage over the first name.
+
+Three things are different under this name:
+
+- **Everybody in the process gets this `winmm.dll`**, so it has all the functions of the real one. Each of them is a
+  single jump to the real function. A jump leaves the arguments on the stack as they are, so the DLL does not have to
+  know them.
+- **The `d3d9.dll` of the game is another file**, usually that of Windows. This DLL loads it right away and gives its
+  `Direct3DCreate9` another address, that of our own function. From there on everything is as under the first name,
+  [overlays](#overlays) included.
+- **There may be two copies of this DLL.** The player should put both files into the folder, because the second name may
+  come too late. If Windows has a compatibility fix for the game, a part of it (`AcGenral.DLL`) needs `winmm.dll` even
+  earlier, and always gets that of Windows. The copy that is loaded first does the work, and the other one passes all
+  calls on. They find each other by a variable that the DLL exports, `D3D9_BORDERLESS_IS_ACTIVE`.
+
+The log tells what has happened: its first line ends with `as winmm.dll`, or one of the next lines tells why not, and
+which fixes are there.
+
 ## Replacing Windows functions
 
 *`iat.rs`, the replacements are in `screen.rs`*
@@ -89,7 +123,8 @@ table redirects the calls of this one module and of nobody else.
 
 That precision is the reason to do it this way. **Only modules from the folder of the `.exe` and its subfolders are
 patched.** The game has to live in a world with a 1024x768 screen, but Direct3D, the video driver and overlays have to
-see the real one. If `GetClientRect` lied to Direct3D too, `Present` would stretch the picture to the wrong size.
+see the real one. If `GetClientRect` lied to Direct3D too, `Present` would stretch the picture to the wrong size. For
+the same reason a `d3d9.dll` or `winmm.dll` in this folder is left alone: it stands for that of Windows.
 
 Modules come and go, so the tables are patched
 
@@ -180,8 +215,9 @@ It also finds [a back buffer as large as the monitor](#the-back-buffer) and has 
 The compatibility layer of Windows (`apphelp.dll`) is there if the player has chosen a compatibility mode for the game,
 and whenever Windows starts a program for the first time. It has a function of its own for `Direct3DCreate9`, and
 `GetProcAddress` returns that one. So an overlay would put its jump there, and the calls of the game, which do not need
-the layer, would go past both of them. The layer recognizes the function of this DLL by its address. As soon as the DLL
-is loaded, it writes another address into its own export table, and the layer keeps out of it.
+the layer, would go past both of them. The layer recognizes the function by its address. As soon as this DLL is loaded,
+it writes another address into the export table of the `d3d9.dll` that the game gets, and the layer keeps out of it. For
+the same reason the DLL does not use `GetProcAddress` to find the real functions. It reads the export table by itself.
 
 The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
 GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
@@ -227,11 +263,10 @@ With `-d3d9-borderless` in the command line of the game, a regular window gets t
 it on its own, because it cannot know what a window is for: launchers, editors and video players draw into windows with
 Direct3D as well, and some players want a real window.
 
-The option also helps against the third way to change the display mode. *Art of Murder: Hunt for the Puppeteer* switches
-the monitor before it loads the renderer, and by the time the desktop mode is restored, Windows has rearranged the
-icons on the desktop. It does so whether or not the change is marked as temporary (`CDS_FULLSCREEN`). With the option
-`-window` the game leaves the monitor alone, and this DLL makes up for the small window. It also leaves the arrow of
-Windows alone, although it draws a cursor of its own, so it needs [another option](#coordinates-and-the-cursor).
+The option also helps against the third way to change the display mode, if the [second name](#the-second-name) does not:
+with the option `-window`, *Art of Murder: Hunt for the Puppeteer* leaves the monitor alone, and this DLL makes up for
+the small window. But a game may treat a window differently. This one hides the arrow of Windows only in fullscreen,
+although it always draws a cursor of its own, so it needs [another option](#coordinates-and-the-cursor), too.
 
 There are two conditions, which keep the devices away that games and libraries create for their own needs:
 

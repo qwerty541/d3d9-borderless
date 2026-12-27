@@ -11,6 +11,7 @@ mod overlay;
 
 use std::ffi::c_void;
 use std::mem::forget;
+use std::mem::transmute;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -25,6 +26,8 @@ use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameA;
+use windows::Win32::System::LibraryLoader::GetProcAddress;
+use windows::Win32::System::LibraryLoader::LoadLibraryA;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::BOOL;
@@ -33,6 +36,7 @@ use windows::core::HRESULT;
 use windows::core::Interface;
 use windows::core::PCSTR;
 use windows::core::Result;
+use windows::core::s;
 
 /// Under the name of the overlay of Steam this library is one, and goes to work as soon as it is
 /// loaded.
@@ -402,6 +406,17 @@ unsafe fn draw_rectangle(device: &IDirect3DDevice9, area: RECT, color: u32) -> R
     }
 }
 
+/// Some renderers look the function up by its name, as that of Virtools does
+unsafe fn direct3d_by_name() -> IDirect3D9 {
+    type Function = unsafe extern "system" fn(u32) -> *mut c_void;
+    unsafe {
+        let library = LoadLibraryA(s!("d3d9.dll")).expect("no d3d9.dll");
+        let function = GetProcAddress(library, s!("Direct3DCreate9")).expect("no Direct3DCreate9");
+        let create = transmute::<unsafe extern "system" fn() -> isize, Function>(function);
+        IDirect3D9::from_raw(create(D3D_SDK_VERSION))
+    }
+}
+
 /// Makes this renderer do something as other games do it. Returns false if it cannot do that.
 #[unsafe(no_mangle)]
 extern "system" fn adopt_habit(name: PCSTR) -> bool {
@@ -413,6 +428,10 @@ extern "system" fn adopt_habit(name: PCSTR) -> bool {
             b"high-color" => &mut habits.high_color,
             b"pure-device" => &mut habits.pure_device,
             b"swap-chain" => &mut habits.swap_chain,
+            b"direct3d-by-name" => {
+                renderer.direct3d = unsafe { direct3d_by_name() };
+                return Ok(());
+            }
             _ => return Err(Error::from_hresult(E_FAIL)),
         } = true;
         Ok(())

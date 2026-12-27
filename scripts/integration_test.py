@@ -132,9 +132,9 @@ def windows(folder, show):
     env.update(
         WINEPREFIX=os.path.join(folder, "wine"),
         WINEDEBUG="-all",
-        # Take d3d9.dll from the folder of the game first. Do without .NET, a browser engine and
-        # entries in the desktop menu.
-        WINEDLLOVERRIDES="d3d9=n,b;mscoree=;mshtml=;winemenubuilder.exe=d",
+        # Look for these libraries in the folder of the game first, as Windows does. Do without
+        # .NET, a browser engine and entries in the desktop menu.
+        WINEDLLOVERRIDES="d3d9,winmm=n,b;mscoree=;mshtml=;winemenubuilder.exe=d",
     )
     display = None
     if shutil.which("Xvfb") and not show:
@@ -208,9 +208,12 @@ class Desktop:
 class Game:
     """One launch of the mock game, in a new folder. `steps` are the arguments of the player (see
     player.rs). With `launcher`, the game is started by a program that sets this mode first. With
-    `steam`, it is started as if by Steam, which has not brought its overlay along."""
+    `steam`, it is started as if by Steam, which has not brought its overlay along. With `fix`,
+    Windows has a compatibility fix for it. `names` are those of the DLL in the folder of the
+    game."""
 
-    def __init__(self, start, binaries, folder, steps, launcher=None, dll=True, steam=False):
+    def __init__(self, start, binaries, folder, steps, launcher=None, steam=False, fix=False,
+                 names=("d3d9.dll",)):
         shutil.rmtree(folder, ignore_errors=True)
         player = os.path.join(folder, "player")
         os.makedirs(os.path.join(player, "plugins"))
@@ -223,8 +226,7 @@ class Game:
             "player/plugins/renderer.dll": "renderer.dll",
             "player/plugins/logic.dll": "renderer.dll",  # the same code, but another module
         }
-        if dll:
-            files["player/d3d9.dll"] = "d3d9.dll"
+        files.update({"player/" + name: "d3d9.dll" for name in names})
         for destination, name in files.items():
             shutil.copy(os.path.join(binaries, name), os.path.join(folder, destination))
 
@@ -238,6 +240,10 @@ class Game:
         if steam:
             path = os.path.join(folder, "steam").replace("\\", "/")
             extra = {"SteamGameId": "480", "SteamPath": path if WINDOWS else "Z:" + path}
+        if fix:
+            # Wine has no fixes, but it can do the same as this one: load its own winmm.dll first
+            extra = ({"__COMPAT_LAYER": "IgnoreFreeLibrary"} if WINDOWS
+                     else {"WINEDLLOVERRIDES": "d3d9=n,b;winmm=b"})
         self.process = start(command, extra=extra, cwd=folder, stderr=subprocess.DEVNULL)
         self.lines = []
         threading.Thread(target=self._read, daemon=True).start()
@@ -406,6 +412,8 @@ CASES = [
      "window=1024x768 renderer lock device=fullscreen:1024x768 frames=5 reset=fullscreen:1024x768"),
     ("swap chain", (1280, 720), "window=1024x768 renderer swap-chain device=fullscreen:1024x768"
      " frames=5 reset=fullscreen:1280x720"),
+    ("Direct3D by a function pointer", (1024, 768),
+     "window=1024x768 renderer direct3d-by-name device=fullscreen:1024x768"),
 ]
 
 # What the logs of Art of Murder: Hunt for the Puppeteer show, see docs/technical-overview.md
@@ -441,6 +449,9 @@ CASES_WITH_LAUNCHER = [
      "window=1024x768 renderer device=windowed:1024x768"),
     ("Art of Murder 2 in 4:3", (1024, 768), ART_OF_MURDER + "tiny-device"),
 ]
+
+# The files that the player may put into the folder if the first name alone comes too late
+SECOND_NAME = [("winmm.dll",), ("d3d9.dll", "winmm.dll")]
 
 
 class Test:
@@ -519,22 +530,25 @@ class Test:
         time for the first frame. While the overlay is open, the cursor can go wherever it draws.
 
         This is the first launch from a new folder. Windows adds a compatibility layer then, and it
-        must not come between the overlay and Direct3D."""
-        case = "overlay of Steam"
-        if not self.wanted(case):
-            return
+        must not come between us and the overlay, or between the overlay and Direct3D."""
         desktop = self.desktop
-        with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, folder="new game",
-                       steam=True) as game:
-            check_picture(case, game, desktop, (1024, 768))
-            self.check_overlay(case, game, "GameOverlayRenderer.dll")
-            for is_open, clip in ((True, f"0 0 {desktop.width} {desktop.height}"),
-                                  (False, desktop.ask("clip"))):
-                self.toggle_overlay(case, game, is_open)
-                if not wait_until(lambda: desktop.ask("clip") == clip):
-                    seen = desktop.ask("clip")
-                    fail(f"[{case}] the cursor can move in {seen}, not in {clip}", game.output())
-            check_picture(case, game, desktop, (1024, 768))
+        for names in ("d3d9.dll",), *SECOND_NAME:
+            files = " and ".join(names)
+            case = "overlay of Steam with " + files
+            if not self.wanted(case):
+                continue
+            with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, folder="new game with " + files,
+                           steam=True, names=names) as game:
+                check_picture(case, game, desktop, (1024, 768))
+                self.check_overlay(case, game, "GameOverlayRenderer.dll")
+                for is_open, clip in ((True, f"0 0 {desktop.width} {desktop.height}"),
+                                      (False, desktop.ask("clip"))):
+                    self.toggle_overlay(case, game, is_open)
+                    if not wait_until(lambda: desktop.ask("clip") == clip):
+                        seen = desktop.ask("clip")
+                        fail(f"[{case}] the cursor can move in {seen}, not in {clip}",
+                             game.output())
+                check_picture(case, game, desktop, (1024, 768))
 
     def test_cursor_after_the_overlay_of_steam(self):
         """The overlay shows the cursor of Windows while it is open. A game that has hidden this cursor
@@ -614,6 +628,39 @@ class Test:
         if self.wanted(case):
             with self.game(case, steps, modes=early) as game:
                 check_picture(case, game, self.desktop, (1024, 768))
+
+    def test_second_name(self):
+        """The game changes the display mode before it loads the renderer. As `winmm.dll`, which the
+        game needs from the beginning, the DLL is there in time. It may be there twice, and only one
+        of the two does the work."""
+        for names in SECOND_NAME:
+            for step in "", "direct3d-by-name", "overlay=jumps:both", "overlay=slots:both":
+                case = " and ".join(names) + (f" with {step}" if step else "")
+                if not self.wanted(case):
+                    continue
+                steps = f"window=1024x768 mode=1024x768 renderer {step} device=windowed:1024x768"
+                with self.game(case, steps, names=names) as game:
+                    check_picture(case, game, self.desktop, (1024, 768))
+                    if step.startswith("overlay"):
+                        self.check_overlay(case, game, "overlay.dll")
+                    if " as winmm.dll" not in game.log().splitlines()[0]:
+                        fail(f"[{case}] the DLL has come too late", game.output())
+
+    def test_second_name_and_a_fix(self):
+        """A compatibility fix needs the `winmm.dll` of Windows before ours can come. The first name
+        still does its part, and the log tells why the second one has not helped."""
+        names = SECOND_NAME[-1]
+        case = " and ".join(names) + " with a compatibility fix"
+        if not self.wanted(case):
+            return
+        steps = "window=1024x768 mode=1024x768 renderer device=windowed:1024x768"
+        early = mode_was_changed_too_early(self.desktop, "1024x768")
+        with self.game(case, steps, modes=early, names=names, fix=True) as game:
+            check_picture(case, game, self.desktop, (1024, 768))
+            for line in ("Windows has fixes for this game: AcGenral.DLL",
+                         "winmm.dll of this folder: too late"):
+                if WINDOWS and line not in game.log():
+                    fail(f"[{case}] there is no line `{line}` in the log", game.output())
 
     def test_what_the_game_believes(self):
         """The game asks Windows about its screen and its window, and gets the answers that it would
@@ -734,7 +781,7 @@ class Test:
         steps = "window=1024x768 renderer mode=1024x768 device=windowed:1024x768"
         changed = [self.desktop.mode, "1024x768", self.desktop.mode]
         if self.wanted(case):
-            with self.game(case, steps, modes=changed, dll=False):
+            with self.game(case, steps, modes=changed, names=()):
                 pass
 
 
@@ -759,6 +806,8 @@ def main():
             test.test_cursor_after_the_overlay_of_steam()
             test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()
+            test.test_second_name()
+            test.test_second_name_and_a_fix()
             test.test_what_the_game_believes()
             test.test_what_a_window_believes()
             test.test_unloading()
