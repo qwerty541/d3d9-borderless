@@ -78,32 +78,8 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 
 ## Building and testing
 
-The DLL has to be 32-bit, like the games.
-
-On Ubuntu, with Wine for the tests:
-
-```sh
-sudo dpkg --add-architecture i386 && sudo apt update
-sudo apt install gcc-mingw-w64-i686 wine wine32:i386 xvfb
-rustup target add i686-pc-windows-gnu
-
-cargo build --release                 # target/i686-pc-windows-gnu/release/d3d9.dll
-xvfb-run cargo test                   # unit tests
-python3 scripts/integration_test.py   # the DLL inside a mock game
-```
-
-On Windows, with the Visual Studio Build Tools:
-
-```sh
-rustup target add i686-pc-windows-msvc
-
-cargo build --release --target i686-pc-windows-msvc
-cargo test --target i686-pc-windows-msvc
-python scripts/integration_test.py
-```
-
-The tests open windows and move the cursor. On Linux `xvfb-run` hides that, and the integration test takes care of it by
-itself.
+The DLL is written in Rust. The [guide for contributors](CONTRIBUTING.md#development-setup) explains how to build it and
+how to run the tests, on Windows and on Linux.
 
 ## License
 

@@ -1,4 +1,8 @@
 /target/
 
+# Claude Code session files
+/.claude/worktrees/
+/.claude/settings.local.json
+
 # Python bytecode
 __pycache__/
