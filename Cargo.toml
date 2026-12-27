@@ -11,7 +11,7 @@ name = "d3d9"            # the file has to be called d3d9.dll
 crate-type = ["cdylib"]
 
 [dependencies.windows-sys]
-version = "0.101"
+version = "0.101.0"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
