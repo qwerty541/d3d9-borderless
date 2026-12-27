@@ -1,5 +1,6 @@
 //! What Direct3D and the game get to see when a device is created, reset and used.
 
+use crate::device::EXPAND_WINDOWS;
 use crate::device::PresentParams;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
@@ -11,8 +12,10 @@ use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::window;
+use crate::window::Role;
 use crate::window::pack;
 use std::ptr::null_mut;
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
@@ -48,7 +51,7 @@ fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
     }
 }
 
-fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
+pub fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
     PresentParams {
         windowed: 0,
         refresh_rate: 60,
@@ -131,6 +134,66 @@ fn regular_window_is_left_alone() {
         assert!(device.present().is_null());
     }
     assert_eq!(device.set_cursor_position(10, 20), (10, 20));
+}
+
+/// The player has started the game in a window and has added our option
+#[test]
+fn window_gets_the_whole_screen_if_the_player_wants_that() {
+    let _guard = exclusive();
+    EXPAND_WINDOWS.store(true, Relaxed);
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = windowed(1024, 768, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let view = window::current().expect("no borderless window");
+    assert_eq!((view.game, view.role), ((1024, 768), Role::Window));
+    assert_eq!(d3d.requests()[0].window, view.canvas);
+    assert_eq!((params.window, device.present()), (game.0, view.canvas));
+
+    // Another size, and then the size of the window in the eyes of the game
+    for size in [(1280, 720), (0, 0)] {
+        device.reset(&mut windowed(size.0, size.1, game.0));
+        assert_eq!(window::current().unwrap().game, (1280, 720));
+        assert_eq!(device.present(), view.canvas);
+    }
+
+    // The game goes fullscreen and comes back
+    device.reset(&mut fullscreen(800, 600, game.0));
+    assert_eq!(window::current().unwrap().role, Role::Fullscreen);
+    device.reset(&mut params);
+    let now = window::current().unwrap();
+    assert_eq!((now.game, now.role), ((1024, 768), Role::Window));
+}
+
+#[test]
+fn only_one_window_gets_the_whole_screen() {
+    let _guard = exclusive();
+    EXPAND_WINDOWS.store(true, Relaxed);
+    let (game, other, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
+    let create = |window: &GameWindow, size| {
+        let device = d3d.create_device(window.0, &mut windowed(size, size, window.0));
+        (device.unwrap(), window::current())
+    };
+    let (_tiny, view) = create(&game, 8);
+    assert!(view.is_none());
+
+    let (main, view) = create(&game, 0);
+    let canvas = view.expect("no borderless window").canvas;
+    let (_tiny, _) = create(&other, 8);
+    let (second, view) = create(&other, 600);
+    assert_eq!(view.unwrap().canvas, canvas);
+    assert_eq!(main.present(), canvas);
+    for _ in 0..40 {
+        assert!(second.present().is_null());
+    }
+
+    // The screen is free again
+    drop(main);
+    for _ in 0..30 {
+        second.present();
+    }
+    let view = window::current().unwrap();
+    assert_eq!((view.root, view.game), (other.0, (600, 600)));
+    assert_eq!(second.present(), view.canvas);
 }
 
 /// What the player of Virtools does: it switches the display mode and creates a windowed device

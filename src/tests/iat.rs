@@ -1,9 +1,12 @@
 //! Import table patching, on a module put together by hand.
 
 use crate::iat::Hook;
+use crate::iat::foreign_modules;
 use crate::iat::is_inside;
+use crate::iat::module_path;
 use crate::iat::patch_module;
 use std::path::Path;
+use std::ptr::null_mut;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
@@ -193,4 +196,16 @@ fn only_modules_from_the_game_folder_count() {
     ] {
         assert_eq!(is_inside(Path::new(path), game), expected, "{path}");
     }
+}
+
+/// To another game the test itself is a foreign module, unlike the libraries of Windows
+#[test]
+fn foreign_modules_are_found() {
+    let own = module_path(null_mut());
+    let name = own.file_name().unwrap().to_string_lossy();
+    let found = foreign_modules(Path::new(r"C:\nowhere"));
+    assert!(found.iter().any(|module| *module == name), "{found:?}");
+    assert!(!found.iter().any(|m| m.eq_ignore_ascii_case("kernel32.dll")));
+    let found = foreign_modules(own.parent().unwrap());
+    assert!(!found.iter().any(|module| *module == name), "{found:?}");
 }

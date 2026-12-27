@@ -14,6 +14,7 @@
 mod com;
 mod device;
 mod exports;
+mod factory;
 mod fake_d3d;
 mod helpers;
 mod iat;

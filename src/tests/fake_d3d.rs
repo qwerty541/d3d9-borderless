@@ -5,9 +5,9 @@
 
 use crate::com;
 use crate::com::Object;
-use crate::device;
 use crate::device::PresentParams;
 use crate::device::Viewport;
+use crate::factory;
 use crate::tests::helpers::primary_monitor;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -27,6 +27,7 @@ pub const INVALID_CALL: HRESULT = 0x8876_086C_u32 as HRESULT;
 /// A call that has reached Direct3D
 #[derive(Clone, Copy)]
 pub enum Call {
+    CheckDeviceFormat([u32; 6]),
     CreateDevice(PresentParams),
     Reset(PresentParams),
     /// With the window that the frame goes to, if it is not the default one
@@ -63,10 +64,12 @@ pub fn viewport(x: u32, y: u32, width: u32, height: u32) -> Viewport {
 struct Com {
     vtable: *mut usize,
     references: u32,
+    /// The object that has created this one
+    parent: Object,
 }
 
 /// Objects are never freed, so no two of them ever have the same address
-fn new_object(methods: usize, known: &[(usize, *const ())]) -> Object {
+fn new_object(parent: Object, methods: usize, known: &[(usize, *const ())]) -> Object {
     let mut vtable = vec![unexpected as *const () as usize; methods];
     for (index, method) in known {
         vtable[*index] = *method as usize;
@@ -74,6 +77,7 @@ fn new_object(methods: usize, known: &[(usize, *const ())]) -> Object {
     let object = Com {
         vtable: vtable.leak().as_mut_ptr(),
         references: 1,
+        parent,
     };
     Box::into_raw(Box::new(object)) as Object
 }
@@ -81,6 +85,30 @@ fn new_object(methods: usize, known: &[(usize, *const ())]) -> Object {
 extern "system" fn unexpected() {
     eprintln!("a Direct3D method that nobody should call");
     process::abort();
+}
+
+unsafe extern "system" fn query_interface(
+    this: Object,
+    _: *const c_void,
+    out: *mut Object,
+) -> HRESULT {
+    (*(this as *mut Com)).references += 1;
+    *out = this;
+    0
+}
+
+unsafe extern "system" fn check_device_format(
+    this: Object,
+    adapter: u32,
+    kind: u32,
+    adapter_format: u32,
+    usage: u32,
+    resource: u32,
+    format: u32,
+) -> HRESULT {
+    let arguments = [adapter, kind, adapter_format, usage, resource, format];
+    lock(&CALLS).push((this as usize, Call::CheckDeviceFormat(arguments)));
+    INVALID_CALL
 }
 
 unsafe extern "system" fn get_adapter_monitor(_: Object, _: u32) -> HMONITOR {
@@ -102,9 +130,11 @@ unsafe extern "system" fn create_device(
         // Direct3D tells the program what it has got
         (*params).back_buffers = 1;
         *device = new_object(
+            this,
             119,
             &[
                 (2, release as *const ()),
+                (6, get_direct3d as *const ()),
                 (11, set_cursor_position as *const ()),
                 (16, reset as *const ()),
                 (17, present as *const ()),
@@ -119,6 +149,13 @@ unsafe extern "system" fn release(this: Object) -> u32 {
     let com = &mut *(this as *mut Com);
     com.references -= 1;
     com.references
+}
+
+unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESULT {
+    let parent = (*(this as *const Com)).parent;
+    (*(parent as *mut Com)).references += 1;
+    *out = parent;
+    0
 }
 
 unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, _: u32) {
@@ -147,23 +184,78 @@ unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) 
     0
 }
 
-/// IDirect3D9, as the game gets it from this DLL
-pub struct Direct3D(Object);
+/// IDirect3D9
+pub struct Direct3D {
+    /// As the game gets it from this DLL
+    pub object: Object,
+    /// As Direct3D has made it
+    pub real: Object,
+}
 
 impl Direct3D {
     /// Forgets whatever other tests have done, so hold the `exclusive` guard
     pub fn new() -> Self {
         lock(&CALLS).clear();
         lock(&RESULTS).clear();
-        let object = new_object(
+        let real = new_object(
+            null_mut(),
             17,
             &[
+                (0, query_interface as *const ()),
+                (2, release as *const ()),
+                (10, check_device_format as *const ()),
                 (15, get_adapter_monitor as *const ()),
                 (16, create_device as *const ()),
             ],
         );
-        unsafe { device::hook_factory(object) };
-        Self(object)
+        let object = unsafe { factory::wrap(real) };
+        Self { object, real }
+    }
+
+    /// Asks whether the device supports a format, with these six arguments
+    pub fn check_device_format(&self, [a, b, c, d, e, f]: [u32; 6]) -> HRESULT {
+        type Method = unsafe extern "system" fn(Object, u32, u32, u32, u32, u32, u32) -> HRESULT;
+        unsafe {
+            let method: Method = transmute(com::method(self.object, 10));
+            method(self.object, a, b, c, d, e, f)
+        }
+    }
+
+    /// The arguments of every such call that has reached the real object
+    pub fn checked_formats(&self) -> Vec<[u32; 6]> {
+        lock(&CALLS)
+            .iter()
+            .filter_map(|(this, call)| match call {
+                Call::CheckDeviceFormat(arguments) if *this == self.real as usize => {
+                    Some(*arguments)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The interface that the game gets if it asks for one more
+    pub fn query_interface(&self) -> Object {
+        type Method = unsafe extern "system" fn(Object, *const c_void, *mut Object) -> HRESULT;
+        let mut found = null_mut();
+        unsafe {
+            let method: Method = transmute(com::method(self.object, 0));
+            assert_eq!(method(self.object, null(), &mut found), 0);
+        }
+        found
+    }
+
+    pub fn release(&self) -> u32 {
+        unsafe {
+            let method: unsafe extern "system" fn(Object) -> u32 =
+                transmute(com::method(self.object, 2));
+            method(self.object)
+        }
+    }
+
+    /// How many times the real object still has to be released
+    pub fn references(&self) -> u32 {
+        unsafe { (*(self.real as *const Com)).references }
     }
 
     pub fn create_device(
@@ -182,8 +274,8 @@ impl Direct3D {
         ) -> HRESULT;
         let mut device = null_mut();
         let hr = unsafe {
-            let method: Method = transmute(com::method(self.0, 16));
-            method(self.0, 0, 1, focus, 0, params, &mut device)
+            let method: Method = transmute(com::method(self.object, 16));
+            method(self.object, 0, 1, focus, 0, params, &mut device)
         };
         if hr < 0 { Err(hr) } else { Ok(Device(device)) }
     }
@@ -209,6 +301,17 @@ impl Direct3D {
 pub struct Device(Object);
 
 impl Device {
+    /// The object that the game gets from GetDirect3D
+    pub fn direct3d(&self) -> Object {
+        type Method = unsafe extern "system" fn(Object, *mut Object) -> HRESULT;
+        let mut found = null_mut();
+        unsafe {
+            let method: Method = transmute(com::method(self.0, 6));
+            assert_eq!(method(self.0, &mut found), 0);
+        }
+        found
+    }
+
     pub fn reset(&self, params: &mut PresentParams) -> HRESULT {
         type Method = unsafe extern "system" fn(Object, *mut PresentParams) -> HRESULT;
         unsafe {

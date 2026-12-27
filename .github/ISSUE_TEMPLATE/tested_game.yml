@@ -1,14 +1,33 @@
 name: Tested game
-description: You have tried a game that is not in the README yet
+description: You have tried a game that is not on the list yet
 body:
+  - type: markdown
+    attributes:
+      value: The answers go to the [list of tested games](https://github.com/qwerty541/d3d9-borderless/blob/master/docs/tested-games.md), column by column.
+
   - type: input
     id: game
     attributes:
       label: Game
-      description: Its name and where it is from, because the versions differ.
-      placeholder: "Art of Murder: Hunt for the Puppeteer, Steam"
+      placeholder: "Art of Murder: Hunt for the Puppeteer"
     validations:
       required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Where the game is from, because the versions differ.
+      placeholder: Steam, GOG, Epic Games Store, a disc
+    validations:
+      required: true
+
+  - type: input
+    id: engine
+    attributes:
+      label: Engine
+      description: If you know it.
+      placeholder: Virtools
 
   - type: input
     id: folder
@@ -18,6 +37,13 @@ body:
       placeholder: player
     validations:
       required: true
+
+  - type: input
+    id: launch-options
+    attributes:
+      label: Launch options
+      description: What has to be added in Steam, in a shortcut or in a command line, if anything.
+      placeholder: "-window -d3d9-borderless"
 
   - type: dropdown
     id: result
@@ -31,10 +57,10 @@ body:
       required: true
 
   - type: textarea
-    id: notes
+    id: comment
     attributes:
-      label: What others should know
-      description: Settings of the game that matter, or what is wrong.
+      label: Comment
+      description: What others should know, such as settings of the game that matter, or what is wrong.
 
   - type: upload
     id: log

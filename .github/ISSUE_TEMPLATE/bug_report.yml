@@ -6,8 +6,16 @@ body:
     id: game
     attributes:
       label: Game
-      description: Its name and where it is from, because the versions differ.
-      placeholder: "Art of Murder: Hunt for the Puppeteer, Steam"
+      placeholder: "Art of Murder: Hunt for the Puppeteer"
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Where the game is from, because the versions differ.
+      placeholder: Steam, GOG, Epic Games Store, a disc
     validations:
       required: true
 
@@ -19,6 +27,13 @@ body:
       placeholder: player
     validations:
       required: true
+
+  - type: input
+    id: launch-options
+    attributes:
+      label: Launch options
+      description: What you have added in Steam, in a shortcut or in a command line, if anything.
+      placeholder: "-window -d3d9-borderless"
 
   - type: textarea
     id: problem

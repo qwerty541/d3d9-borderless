@@ -1,0 +1,97 @@
+//! The Direct3D object of the game, a wrapper around the real one.
+//!
+//! This DLL may not be alone in the process: overlays replace `CreateDevice`, too. An overlay finds
+//! the method in the vtable of `IDirect3D9`, which all such objects share. If our replacement were
+//! in there, it would take that for one more original, and the two would call each other forever.
+//! So the real object stays as Direct3D has made it, and only the game gets to see this one.
+
+use crate::com;
+use crate::com::Object;
+use crate::device;
+use crate::device::PresentParams;
+use std::arch::naked_asm;
+use std::ffi::c_void;
+use std::mem::transmute;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::core::HRESULT;
+
+#[repr(C)]
+struct Factory {
+    vtable: *const *const (),
+    /// `forward` relies on it being the second field
+    real: Object,
+}
+
+/// Calls a method of the real object: puts it into the place of ours among the arguments, whatever
+/// the others are, and goes on in the real method.
+#[unsafe(naked)]
+unsafe extern "system" fn forward<const METHOD: usize>() {
+    naked_asm!(
+        "mov eax, [esp + 4]",
+        "mov eax, [eax + 4]",
+        "mov [esp + 4], eax",
+        "mov eax, [eax]",
+        "jmp dword ptr [eax + {offset}]",
+        offset = const METHOD * 4,
+    )
+}
+
+macro_rules! forward_all {
+    ($($method:literal)+) => { [$(forward::<$method> as *const ()),+] };
+}
+
+const QUERY_INTERFACE: usize = 0;
+/// The last five are those of `IDirect3D9Ex`, in case somebody asks for this interface
+const METHODS: usize = 22;
+
+struct Vtable([*const (); METHODS]);
+
+// Nothing but addresses of functions inside
+unsafe impl Sync for Vtable {}
+
+static VTABLE: Vtable = {
+    let mut methods = forward_all!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21);
+    methods[QUERY_INTERFACE] = query_interface as *const ();
+    methods[device::CREATE_DEVICE] = create_device as *const ();
+    Vtable(methods)
+};
+
+/// Wraps an object that has come from `Direct3DCreate9`. The reference that belongs to the caller
+/// goes over to the wrapper.
+pub unsafe fn wrap(real: Object) -> Object {
+    let vtable = VTABLE.0.as_ptr();
+    // Eight bytes that are never freed: the references are counted by the real object
+    Box::into_raw(Box::new(Factory { vtable, real })) as Object
+}
+
+/// The real object behind the wrapper
+unsafe fn real(this: Object) -> Object {
+    (*(this as *const Factory)).real
+}
+
+unsafe extern "system" fn query_interface(
+    this: Object,
+    id: *const c_void,
+    out: *mut Object,
+) -> HRESULT {
+    type Method = unsafe extern "system" fn(Object, *const c_void, *mut Object) -> HRESULT;
+    let real = real(this);
+    let method: Method = transmute(com::method(real, QUERY_INTERFACE));
+    let hr = method(real, id, out);
+    if hr >= 0 && *out == real {
+        *out = this;
+    }
+    hr
+}
+
+unsafe extern "system" fn create_device(
+    this: Object,
+    adapter: u32,
+    kind: i32,
+    focus: HWND,
+    flags: u32,
+    params: *mut PresentParams,
+    out: *mut Object,
+) -> HRESULT {
+    device::create(real(this), this, adapter, kind, focus, flags, params, out)
+}

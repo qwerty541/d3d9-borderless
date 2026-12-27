@@ -17,9 +17,12 @@ use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
 use windows_sys::Win32::System::LibraryLoader;
 use windows_sys::Win32::UI::WindowsAndMessaging as user32;
+use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
+use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
 use windows_sys::core::BOOL;
 
 pub fn hooks() -> Vec<Hook> {
@@ -41,7 +44,9 @@ pub fn hooks() -> Vec<Hook> {
             c"ScreenToClient" => screen_to_client,
             c"ClientToScreen" => client_to_screen,
             c"GetClientRect" => get_client_rect,
-            c"GetWindowRect" => get_window_rect;
+            c"GetWindowRect" => get_window_rect,
+            c"GetWindowLongA" => get_window_long_a,
+            c"GetWindowLongW" => get_window_long_w;
         c"kernel32.dll":
             c"LoadLibraryA" => load_library_a,
             c"LoadLibraryW" => load_library_w,
@@ -206,12 +211,7 @@ pub unsafe extern "system" fn client_to_screen(hwnd: HWND, point: *mut POINT) ->
 pub unsafe extern "system" fn get_client_rect(hwnd: HWND, rect: *mut RECT) -> BOOL {
     match window::current() {
         Some(view) if view.manages(hwnd) => {
-            *rect = RECT {
-                left: 0,
-                top: 0,
-                right: view.game.0,
-                bottom: view.game.1,
-            };
+            *rect = window::whole(view.game);
             1
         }
         _ => user32::GetClientRect(hwnd, rect),
@@ -220,8 +220,28 @@ pub unsafe extern "system" fn get_client_rect(hwnd: HWND, rect: *mut RECT) -> BO
 
 pub unsafe extern "system" fn get_window_rect(hwnd: HWND, rect: *mut RECT) -> BOOL {
     match window::current() {
-        Some(view) if view.manages(hwnd) => get_client_rect(hwnd, rect),
+        Some(view) if view.manages(hwnd) => {
+            *rect = window::window_rect(view, hwnd);
+            1
+        }
         _ => user32::GetWindowRect(hwnd, rect),
+    }
+}
+
+pub unsafe extern "system" fn get_window_long_a(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> i32 {
+    window_long(hwnd, index, user32::GetWindowLongA(hwnd, index))
+}
+
+pub unsafe extern "system" fn get_window_long_w(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> i32 {
+    window_long(hwnd, index, user32::GetWindowLongW(hwnd, index))
+}
+
+/// A game that is about to resize its window asks for the style, to know how large the frame is
+fn window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, real: i32) -> i32 {
+    match (window::current(), index) {
+        (Some(view), GWL_STYLE) => window::style(view, hwnd, real as u32) as i32,
+        (Some(view), GWL_EXSTYLE) => window::ex_style(view, hwnd, real as u32) as i32,
+        _ => real,
     }
 }
 

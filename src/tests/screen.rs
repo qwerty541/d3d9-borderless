@@ -6,6 +6,7 @@ use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::window;
+use crate::window::Role;
 use std::collections::BTreeSet;
 use std::ptr::null;
 use std::ptr::null_mut;
@@ -19,10 +20,16 @@ use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
+use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRect;
+use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_MOUSEPRESENT;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 use windows_sys::core::BOOL;
 
 fn mode_a(width: u32, height: u32) -> DEVMODEA {
@@ -130,6 +137,46 @@ fn game_window_fills_the_game_screen() {
     unsafe { screen_to_client(game.0, &mut p) };
     unsafe { client_to_screen(game.0, &mut p) };
     assert_eq!((p.x, p.y), (12, 34));
+}
+
+/// A game that knows nothing about a borderless window finds the one that it has created
+#[test]
+fn regular_window_keeps_its_frame_in_the_eyes_of_the_game() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let styles = || unsafe {
+        [
+            get_window_long_a(game.0, GWL_STYLE),
+            get_window_long_w(game.0, GWL_STYLE),
+            get_window_long_w(game.0, GWL_EXSTYLE),
+        ]
+    };
+    let before = styles();
+    game.enter_as(Role::Window, (1024, 768));
+    let visible = WS_VISIBLE as i32;
+    assert_eq!(
+        styles(),
+        [before[0] | visible, before[1] | visible, before[2]]
+    );
+
+    let (mut client, mut outer, mut expected) = Default::default();
+    unsafe {
+        get_client_rect(game.0, &mut client);
+        get_window_rect(game.0, &mut outer);
+        expected = RECT {
+            right: 1024,
+            bottom: 768,
+            ..expected
+        };
+        AdjustWindowRect(&mut expected, WS_OVERLAPPEDWINDOW, 0);
+    }
+    assert_eq!(edges(client), (0, 0, 1024, 768));
+    assert_eq!(edges(outer), edges(expected));
+
+    // A window that covers the screen has nothing to hide
+    game.enter((1024, 768));
+    let real = unsafe { GetWindowLongW(game.0, GWL_STYLE) };
+    assert_eq!(styles()[0], real);
 }
 
 /// A window that the DLL does not manage, such as a dialog, has honest coordinates of its own

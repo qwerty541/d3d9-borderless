@@ -1,13 +1,16 @@
 //! What two or more test files use.
 
+use crate::device::EXPAND_WINDOWS;
 use crate::screen;
 use crate::window;
+use crate::window::Role;
 use crate::window::View;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::LRESULT;
@@ -41,6 +44,7 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     // A failed test poisons the lock, which means nothing to the next one
     let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    EXPAND_WINDOWS.store(false, Relaxed);
     unsafe {
         window::leave();
         screen::change_display_settings_a(null(), 0);
@@ -68,6 +72,7 @@ pub fn view(monitor: RECT, game: (i32, i32)) -> View {
         root: null_mut(),
         target: null_mut(),
         canvas: null_mut(),
+        role: Role::Screen,
         game,
         monitor,
         picture: window::fit(monitor, game),
@@ -195,7 +200,11 @@ impl GameWindow {
 
     /// Turns the window into a borderless one, as for a device of this size
     pub fn enter(&self, game: (i32, i32)) -> View {
-        let canvas = unsafe { window::enter(self.0, primary_monitor().0, game, false) };
+        self.enter_as(Role::Screen, game)
+    }
+
+    pub fn enter_as(&self, role: Role, game: (i32, i32)) -> View {
+        let canvas = unsafe { window::enter(self.0, primary_monitor().0, game, role) };
         let view = window::current().expect("no borderless window");
         assert_eq!(canvas, Some(view.canvas));
         view
