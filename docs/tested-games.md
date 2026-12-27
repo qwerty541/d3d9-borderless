@@ -5,7 +5,7 @@ something goes wrong is in the [README](../README.md).
 
 | Game | Platform | Engine | Folder for `d3d9.dll` | Launch options | Result | Comment |
 | --- | --- | --- | --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless & rem %command%` | Works on Windows 10 | Without the launch options the game changes the display mode before the DLL is loaded, and the icons on the desktop may move. The cursor jumps for a moment when "Save the aspect ratio" is changed, with and without the DLL |
+| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless & rem %command%` | Works on Windows 10, with the overlay of Steam | Without the launch options the game changes the display mode before the DLL is loaded, and the icons on the desktop may move. "Save the aspect ratio" switches to another mode then, and the cursor jumps for a moment, with and without the DLL. With the launch options this setting does nothing. The picture keeps its proportions in any case |
 
 The folder is given relative to that of the game. The same game from another platform may be a different version, so it
 gets a row of its own.
@@ -15,8 +15,8 @@ whether it works or not.
 
 ## Launch options
 
-In Steam they go to Properties → General → Launch options. For games from elsewhere, put them at the end of the target of
-a shortcut.
+In Steam they go to Properties → General → Launch options. For games from elsewhere, put them at the end of the target
+of a shortcut.
 
 A game with a launcher may not pass them on to the program that draws the picture. Then Steam has to start that program
 itself, which takes a longer line:
