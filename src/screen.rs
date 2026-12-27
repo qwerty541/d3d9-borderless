@@ -2,6 +2,7 @@
 
 use crate::iat;
 use crate::iat::Hook;
+use crate::steam;
 use crate::window;
 use std::ffi::c_void;
 use std::mem::transmute;
@@ -282,6 +283,7 @@ unsafe extern "system" fn get_proc_address(module: HMODULE, name: *const u8) -> 
 }
 
 fn loaded(module: HMODULE) -> HMODULE {
+    steam::load_overlay();
     iat::patch_game_modules();
     module
 }

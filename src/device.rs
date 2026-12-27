@@ -295,6 +295,14 @@ unsafe fn with_borderless(
     (hr, true)
 }
 
+/// Writes down who is in front of a method of Direct3D, if anybody is
+unsafe fn log_go_between(name: &str, method: usize) {
+    let module = iat::runs_in(method);
+    if !module.eq_ignore_ascii_case("d3d9.dll") {
+        crate::log!("{name} goes to {module} first");
+    }
+}
+
 /// `IDirect3D9::CreateDevice` as the game gets it. `d3d` is the real object, and `factory` is the
 /// one that the game knows.
 #[allow(clippy::too_many_arguments)]
@@ -320,11 +328,13 @@ pub unsafe fn create(
     };
     iat::patch_game_modules();
     iat::log_foreign_modules();
+    log_go_between("CreateDevice", real as usize);
 
     let (hr, borderless) = with_borderless("CreateDevice", &device, params, |p| {
         real(d3d, adapter, kind, focus, flags, p, out)
     });
     if hr >= 0 {
+        log_go_between("Present", com::method(*out, PRESENT));
         com::own_vtable(*out);
         com::replace(*out, RELEASE, release as *const ());
         com::replace(*out, GET_DIRECT3D, get_direct3d as *const ());

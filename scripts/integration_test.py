@@ -118,9 +118,11 @@ def dependencies(dll):
 
 @contextlib.contextmanager
 def windows(folder, show):
-    """Everything needed to run Windows programs. Yields a function that starts one."""
+    """Everything needed to run Windows programs. Yields a function that starts one, with `extra`
+    environment variables."""
     if WINDOWS:
-        yield lambda command, **kwargs: popen(command, **kwargs)
+        yield lambda command, extra=(), **kwargs: popen(command, env=dict(os.environ, **dict(extra)),
+                                                        **kwargs)
         return
 
     if not shutil.which("wine"):
@@ -158,7 +160,8 @@ def windows(folder, show):
         wine("wine", "reg", "add", key, "/v", "GrabPointer", "/d", "N", "/f")
         # The desktop is created once and stays, so start over
         wine("wineboot", "--kill")
-        yield lambda command, **kwargs: popen(["wine"] + command, env=env, **kwargs)
+        yield lambda command, extra=(), **kwargs: popen(["wine"] + command,
+                                                        env=dict(env, **dict(extra)), **kwargs)
     finally:
         wine("wineboot", "--kill", check=False)
         if display:
@@ -203,15 +206,18 @@ class Desktop:
 
 class Game:
     """One launch of the mock game, in a new folder. `steps` are the arguments of the player (see
-    player.rs). With `launcher`, the game is started by a program that sets this mode first."""
+    player.rs). With `launcher`, the game is started by a program that sets this mode first. With
+    `steam`, it is started as if by Steam, which has not brought its overlay along."""
 
-    def __init__(self, start, binaries, folder, steps, launcher=None, dll=True):
+    def __init__(self, start, binaries, folder, steps, launcher=None, dll=True, steam=False):
         shutil.rmtree(folder, ignore_errors=True)
         player = os.path.join(folder, "player")
         os.makedirs(os.path.join(player, "plugins"))
+        os.makedirs(os.path.join(folder, "steam"))
         files = {
             "launcher.exe": "launcher.exe",
             "overlay.dll": "renderer.dll",
+            "steam/GameOverlayRenderer.dll": "renderer.dll",
             "player/player.exe": "player.exe",
             "player/plugins/renderer.dll": "renderer.dll",
             "player/plugins/logic.dll": "renderer.dll",  # the same code, but another module
@@ -227,7 +233,11 @@ class Game:
             command = [os.path.join(folder, "launcher.exe"), launcher] + command
             if not WINDOWS:
                 command[2] = "Z:" + command[2].replace("/", "\\")
-        self.process = start(command, cwd=folder, stderr=subprocess.DEVNULL)
+        extra = {}
+        if steam:
+            path = os.path.join(folder, "steam").replace("\\", "/")
+            extra = {"SteamGameId": "480", "SteamPath": path if WINDOWS else "Z:" + path}
+        self.process = start(command, extra=extra, cwd=folder, stderr=subprocess.DEVNULL)
         self.lines = []
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -459,12 +469,28 @@ class Test:
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_OVERLAY):
             with self.game(case, OPTION + steps) as game:
                 check_picture(case, game, self.desktop, size)
-                if "also in the process: overlay.dll" not in game.log():
-                    fail(f"[{case}] the log says nothing about the overlay", game.output())
+                self.check_overlay(case, game, "overlay.dll")
         early = mode_was_changed_too_early(self.desktop, "1024x768")
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_LAUNCHER):
             with self.game(case, steps, modes=early, launcher="1024x768") as game:
                 check_picture(case, game, self.desktop, size)
+
+    def check_overlay(self, case, game, name):
+        """The log has to tell who is in the process and between the game and Direct3D."""
+        for line in (f"also in the process: {name}", f"CreateDevice goes to {name} first",
+                     f"Present goes to {name} first"):
+            if line not in game.log():
+                fail(f"[{case}] there is no line `{line}` in the log", game.output())
+
+    def test_overlay_of_steam(self):
+        """Steam has started the game, but its overlay has got lost on the way. The DLL loads it in
+        time for the first frame."""
+        case = "overlay of Steam"
+        if not self.wanted(case):
+            return
+        with self.game(case, OPTION + ART_OF_MURDER_IN_A_WINDOW, steam=True) as game:
+            check_picture(case, game, self.desktop, (1024, 768))
+            self.check_overlay(case, game, "GameOverlayRenderer.dll")
 
     def test_bars_drawn_by_the_game(self):
         early = mode_was_changed_too_early(self.desktop, "1024x768")
@@ -610,6 +636,7 @@ def main():
             test.test_dependencies()
             test.test_without_the_dll()
             test.test_borderless()
+            test.test_overlay_of_steam()
             test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()

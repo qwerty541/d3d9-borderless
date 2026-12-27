@@ -6,9 +6,11 @@
 
 mod overlay;
 
+use std::ffi::c_void;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D9::*;
@@ -16,9 +18,24 @@ use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
 use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::LibraryLoader::GetModuleFileNameA;
+use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::core::BOOL;
 use windows::core::HRESULT;
 use windows::core::Result;
+
+/// Under the name of the overlay of Steam this library is one, and goes to work as soon as it is
+/// loaded.
+#[unsafe(no_mangle)]
+extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
+    let mut path = [0u8; 1024];
+    let length = unsafe { GetModuleFileNameA(Some(module), &mut path) } as usize;
+    if reason == DLL_PROCESS_ATTACH && path[..length].ends_with(b"\\GameOverlayRenderer.dll") {
+        overlay::start_overlay(true, true, true);
+    }
+    true.into()
+}
 
 const BLACK: u32 = 0xff000000;
 const BACKGROUND: u32 = 0xff14285a;
