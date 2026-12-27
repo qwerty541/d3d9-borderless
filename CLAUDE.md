@@ -143,6 +143,9 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 
 - A new test has to fail without the change. Take the change out and look.
 - Name a test after the behavior that it checks, without a `test_` prefix.
+- A failure that is gone in the next run is a bug as well. Repeat the test a hundred times on a runner and let it print
+  what it sees.
+- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.
 - In a new folder the mock game is started for the first time, so the compatibility layer is there. The case
   `overlay of Steam` relies on that. A compatibility mode is a string value in
