@@ -4,9 +4,9 @@
 //! count is negative, to call `SetCursor` with nothing, and to have no cursor in the window class,
 //! so that Windows does not bring the arrow back when the mouse moves.
 //!
-//! The overlay of Steam shows the arrow while it is open. It gives the arrow to the window class,
-//! too, and leaves it there if there was nothing before: from then on there would be two cursors. So
-//! this module remembers what the game has done, and does it again after the overlay is closed.
+//! The overlay of Steam shows the arrow while it is open, and puts everything back afterwards, as far
+//! as we have seen. If something remained, there would be two cursors from then on. So this module
+//! remembers what the game has done, and does it again after the overlay is closed.
 
 use crate::steam;
 use crate::window;

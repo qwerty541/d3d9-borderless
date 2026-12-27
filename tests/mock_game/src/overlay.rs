@@ -348,7 +348,7 @@ impl Cursor {
         unsafe {
             while ShowCursor(false) > self.count {}
             SetCursor(Some(self.shape));
-            // This is the bug
+            // If there was nothing before, the arrow stays. An overlay could forget that.
             if self.of_class != 0 {
                 SetClassLongA(self.window, GCL_HCURSOR, self.of_class as i32);
             }
