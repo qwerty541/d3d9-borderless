@@ -288,6 +288,7 @@ unsafe extern "system" fn get_proc_address(module: HMODULE, name: *const u8) -> 
 }
 
 fn loaded(module: HMODULE) -> HMODULE {
+    cursor::look_before_others_come();
     steam::load_overlay();
     iat::patch_game_modules();
     module

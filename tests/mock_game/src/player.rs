@@ -383,7 +383,8 @@ fn run(step: &str) -> String {
         }
         "hide-cursor" => unsafe {
             match value {
-                "count" => while ShowCursor(false) >= 0 {},
+                // Without a mouse -1 would not mean anything
+                "count" => while ShowCursor(false) >= -1 {},
                 "shape" => _ = SetCursor(None),
                 "class" => _ = SetClassLongA(main_window(), GCL_HCURSOR, 0),
                 _ => panic!("unknown way to hide the cursor: {value}"),

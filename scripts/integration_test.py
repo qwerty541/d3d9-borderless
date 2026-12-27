@@ -533,9 +533,10 @@ class Test:
                     fail(f"[{case}] the cursor can move in {seen}, not in {clip}", game.output())
             check_picture(case, game, desktop, (1024, 768))
 
-    def test_cursor_after_the_overlay_of_steam(self):
-        """The overlay shows the cursor of Windows while it is open. A game that has hidden this cursor
-        to draw its own must not have two of them afterwards."""
+    def test_cursor_with_the_overlay_of_steam(self):
+        """A game that has hidden the cursor of Windows to draw its own must not have two of them. The
+        overlay shows that of Windows while it is open. It also does so in the beginning, if it comes
+        after the game has hidden the cursor. Then nobody has moved the mouse yet."""
         nothing = "hide-cursor=class hide-cursor=shape"
         for name, before, after in (("a visible cursor", "", ""),
                                     ("a hidden cursor", "hide-cursor=count", ""),
@@ -547,17 +548,19 @@ class Test:
             steps = f"framed=1024x768 {before} renderer device=windowed:1024x768 {after}"
             with self.game(case, OPTION + steps, steam=True) as game:
                 own = "no" if before or after else "yes"
+                self.check_cursor(case, game, own, move=False)
                 self.check_cursor(case, game, own)
                 for is_open in (True, False, True, False):
                     self.toggle_overlay(case, game, is_open)
                     self.check_cursor(case, game, "yes" if is_open else own)
 
-    def check_cursor(self, case, game, expected):
-        """Whether the cursor of Windows is visible over the picture. It changes when the mouse
+    def check_cursor(self, case, game, expected, move=True):
+        """Whether the cursor of Windows is visible over the picture. It usually changes when the mouse
         moves."""
         x, y = self.desktop.width // 2, self.desktop.height // 2
-        self.desktop.ask("click", x, y)
-        self.desktop.ask("click", x + 50, y)
+        if move:
+            self.desktop.ask("click", x, y)
+            self.desktop.ask("click", x + 50, y)
         if not wait_until(lambda: self.desktop.ask("visible") == expected):
             what = "hidden" if expected == "yes" else "visible"
             fail(f"[{case}] the cursor of Windows is {what}", game.output())
@@ -727,7 +730,7 @@ def main():
             test.test_borderless()
             test.test_resolution_of_the_monitor()
             test.test_overlay_of_steam()
-            test.test_cursor_after_the_overlay_of_steam()
+            test.test_cursor_with_the_overlay_of_steam()
             test.test_bars_drawn_by_the_game()
             test.test_mode_changed_before_the_dll_is_loaded()
             test.test_what_the_game_believes()

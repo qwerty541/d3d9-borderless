@@ -147,6 +147,7 @@ unsafe extern "system" fn create9(sdk_version: u32) -> Object {
 /// in whatever comes out. It has to find the real method there, see `factory`. So the object is
 /// wrapped here, where nobody but the game is going to see it.
 unsafe extern "system" fn direct3d_create9(sdk_version: u32) -> Object {
+    cursor::look_before_others_come();
     steam::load_overlay();
     WRAPPED_LATER.set(true);
     // The compiler must not skip the beginning of the function: this is where the overlay is

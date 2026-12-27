@@ -8,6 +8,7 @@ use crate::back_buffer;
 use crate::back_buffer::BackBuffer;
 use crate::com;
 use crate::com::Object;
+use crate::cursor;
 use crate::d3d9::DISCARD_DEPTH_STENCIL;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INTERVAL_DEFAULT;
@@ -655,6 +656,7 @@ unsafe fn prepare_frame(device: Object) -> Option<View> {
     if time_to_check || OVERLAY_WAS_OPEN.swap(overlay_is_open, Relaxed) != overlay_is_open {
         // Windows drops the cursor clip when the active window changes, so put it back
         window::current().unwrap_or(view).confine_cursor();
+        cursor::check(view.root);
     }
     Some(view)
 }

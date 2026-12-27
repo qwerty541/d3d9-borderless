@@ -725,7 +725,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
                     p.y,
                     g.x,
                     g.y,
-                    if cursor::is_visible() {
+                    if cursor::visible_shape().is_some() {
                         "visible"
                     } else {
                         "hidden"
@@ -735,7 +735,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             lp = pack(g.x, g.y);
         }
         // The cursor has moved, and Windows wants to know what it should look like here
-        WM_SETCURSOR if steam::overlay_has_been_closed() => cursor::put_back(hwnd),
+        WM_SETCURSOR if !steam::overlay_is_open() && cursor::put_back(hwnd) => return 1,
         // The game must see its own resolution, not the size of the monitor
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
             update(hwnd, |s| s.told = view.game);

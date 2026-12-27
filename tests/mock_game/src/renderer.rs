@@ -41,7 +41,7 @@ extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL
     let mut path = [0u8; 1024];
     let length = unsafe { GetModuleFileNameA(Some(module), &mut path) } as usize;
     if reason == DLL_PROCESS_ATTACH && path[..length].ends_with(b"\\GameOverlayRenderer.dll") {
-        overlay::start_overlay(true, true, true);
+        overlay::start_overlay_of_steam();
     }
     true.into()
 }

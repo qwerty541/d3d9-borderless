@@ -58,6 +58,8 @@ type Params = *mut c_void;
 static JUMPS: AtomicBool = AtomicBool::new(true);
 /// Whether the overlay is still waiting for the library of Windows to come
 static WAITING: AtomicBool = AtomicBool::new(false);
+/// Whether the overlay shows the cursor of Windows with the next frame, although it is not open
+static SHOWS_CURSOR: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 static OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -365,6 +367,9 @@ unsafe extern "system" fn present(
 ) -> i32 {
     type Method = unsafe extern "system" fn(Object, Handle, Handle, Handle, Handle) -> i32;
     let ours = present as *const () as usize;
+    if SHOWS_CURSOR.swap(false, Relaxed) {
+        while unsafe { ShowCursor(true) } < 0 {}
+    }
     unsafe { look_at_keyboard(this) };
     if unsafe { draw_overlay(this) }.is_ok() {
         FRAMES.fetch_add(1, Relaxed);
@@ -401,6 +406,13 @@ pub extern "system" fn start_overlay(jumps: bool, game: bool, windows: bool) {
             windows_library()
         });
     }
+}
+
+/// The overlay of Steam believes that it has been there from the beginning. If the game has hidden the
+/// cursor before, it does not know about that.
+pub fn start_overlay_of_steam() {
+    start_overlay(true, true, true);
+    SHOWS_CURSOR.store(true, Relaxed);
 }
 
 /// How many frames the overlay has drawn over

@@ -170,6 +170,86 @@ fn cursor_that_the_game_has_hidden_is_hidden_again() {
     assert_eq!(count(), -1);
 }
 
+/// The game has hidden the cursor before the DLL was there. The overlay comes later and shows it.
+#[test]
+fn cursor_that_was_hidden_early_is_hidden_again() {
+    let _guard = exclusive();
+    let game = enter(load(IDC_ARROW));
+    begin_with_count_zero();
+    unsafe {
+        ShowCursor(0);
+        ShowCursor(0);
+        cursor::look();
+        ShowCursor(1);
+        ShowCursor(1);
+    }
+    move_mouse(&game);
+    assert_eq!(count(), -2);
+
+    // Now it is the game that wants to see it
+    unsafe {
+        assert_eq!(cursor::show_cursor(1), -1);
+        assert_eq!(cursor::show_cursor(1), 0);
+    }
+    move_mouse(&game);
+    assert_eq!((count(), shape()), (0, load(IDC_ARROW)));
+}
+
+/// This is how the count begins, with and without a mouse
+#[test]
+fn cursor_that_nobody_has_hidden_is_left_alone() {
+    let _guard = exclusive();
+    let game = enter(load(IDC_ARROW));
+    begin_with_count_zero();
+    unsafe {
+        if GetSystemMetrics(SM_MOUSEPRESENT) == 0 {
+            ShowCursor(0);
+        }
+        cursor::look();
+        while ShowCursor(1) < 1 {}
+    }
+    move_mouse(&game);
+    assert_eq!(count(), 1);
+}
+
+/// A player with a gamepad may never touch the mouse
+#[test]
+fn hidden_cursor_does_not_wait_for_the_mouse() {
+    let _guard = exclusive();
+    let game = enter(load(IDC_ARROW));
+    begin_with_count_zero();
+    let messages_after_a_check = || unsafe {
+        let mut message = MSG::default();
+        let mut next = || PeekMessageA(&mut message, game.0, WM_SETCURSOR, WM_SETCURSOR, PM_REMOVE);
+        while next() != 0 {}
+        cursor::check(game.0);
+        next()
+    };
+    unsafe { SetForegroundWindow(game.0) };
+    // It depends on Windows whether it lets the window of a test come to the front
+    let in_front = unsafe { GetForegroundWindow() } == game.0;
+    assert_eq!(messages_after_a_check(), 0, "nobody hides it");
+
+    unsafe {
+        while cursor::show_cursor(0) >= -1 {}
+        assert_eq!(messages_after_a_check(), 0, "it is hidden");
+        while ShowCursor(1) < 0 {}
+        // Without a mouse Windows may keep the cursor to itself
+        let mut info = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        GetCursorInfo(&mut info);
+        let is_shown = info.flags == CURSOR_SHOWING;
+        assert_eq!(messages_after_a_check(), (in_front && is_shown) as i32);
+        set_overlay_of_steam(true);
+        assert_eq!(messages_after_a_check(), 0, "the overlay needs it");
+        set_overlay_of_steam(false);
+        assert_eq!(cursor::show_cursor(1), 1);
+        assert_eq!(messages_after_a_check(), 0, "the game wants to see it");
+    }
+}
+
 #[test]
 fn count_stays_if_it_does_not_show_a_hidden_cursor() {
     let _guard = exclusive();
