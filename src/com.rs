@@ -121,11 +121,18 @@ unsafe fn own_table(original: *const usize, count: usize) -> *mut usize {
 /// The entries around the beginning of a table, except for those that are not in the same part of
 /// the memory
 unsafe fn readable(table: *const usize) -> impl Iterator<Item = Option<*const usize>> {
-    let mut region = MEMORY_BASIC_INFORMATION::default();
-    VirtualQuery(table as *const c_void, &mut region, size_of_val(&region));
-    let start = region.BaseAddress as usize;
-    let memory = start..start + region.RegionSize;
+    let region = |address: *const usize| {
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        VirtualQuery(address as *const c_void, &mut region, size_of_val(&region));
+        let start = region.BaseAddress as usize;
+        start..start + region.RegionSize
+    };
     let first = table.wrapping_sub(BEFORE);
+    // Windows does not look back: a region begins with the page of the address that one asks for
+    let mut memory = region(first);
+    if !memory.contains(&(table as usize)) {
+        memory = region(table);
+    }
     (0..BEFORE + AFTER)
         .map(move |index| first.wrapping_add(index))
         .map(move |entry| memory.contains(&(entry as usize)).then_some(entry))

@@ -10,6 +10,9 @@ use crate::window::Role;
 use std::collections::BTreeSet;
 use std::ptr::null;
 use std::ptr::null_mut;
+use std::thread::sleep;
+use std::time::Duration;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
@@ -23,11 +26,13 @@ use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_MOUSEPRESENT;
+use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 use windows_sys::core::BOOL;
@@ -210,23 +215,29 @@ fn cursor_moves_in_game_coordinates() {
     let _guard = exclusive();
     let game = GameWindow::new();
     let view = game.enter((1024, 768));
-    let real = |x, y| unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y);
-        let mut p = POINT::default();
-        assert_ne!(get_cursor_pos(&mut p), 0);
-        (p.x, p.y)
+    // Windows reports success at once, but now and then the cursor gets there up to 40 ms later
+    type Position = unsafe extern "system" fn(*mut POINT) -> BOOL;
+    let expect = |position: Position, expected: (i32, i32)| {
+        let start = Instant::now();
+        loop {
+            let mut p = POINT::default();
+            assert_ne!(unsafe { position(&mut p) }, 0);
+            if (p.x, p.y) == expected || start.elapsed() > Duration::from_secs(1) {
+                return assert_eq!((p.x, p.y), expected);
+            }
+            sleep(Duration::from_millis(1));
+        }
     };
     let (left, middle) = (
         view.picture.left,
         (view.monitor.top + view.monitor.bottom) / 2,
     );
-    assert_eq!(real(left, middle), (0, 384));
+    unsafe { SetCursorPos(left, middle) };
+    expect(get_cursor_pos, (0, 384));
 
     unsafe { set_cursor_pos(100, 200) };
-    let mut p = POINT::default();
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
-    let expected = view.to_screen(POINT { x: 100, y: 200 });
-    assert_eq!((p.x, p.y), (expected.x, expected.y));
+    let there = view.to_screen(POINT { x: 100, y: 200 });
+    expect(GetCursorPos, (there.x, there.y));
 }
 
 /// The rectangle is in game coordinates, and on the monitor it would lock the cursor in a corner
