@@ -1,68 +1,132 @@
-//! Replaces methods of COM objects right in their vtables.
+//! Replaces methods of COM objects.
+//!
+//! An object begins with a pointer to its vtable, the table of its methods. The object gets another
+//! table from us, so a replacement concerns only those who hold this very object.
+//!
+//! The original table remains in use. Direct3D of Windows keeps one in every device and fills it
+//! anew whenever a program records a state block. A replacement in there would be gone by then, and
+//! a copy would soon be out of date. So our table has nothing but the replacements, and functions
+//! that look into the original one at the last moment.
 
-use crate::iat;
-use std::collections::BTreeMap;
+use std::arch::naked_asm;
+use std::collections::BTreeSet;
 use std::ffi::c_void;
-use std::slice;
 use std::sync::Mutex;
-use windows_sys::Win32::System::Memory::MEM_IMAGE;
 use windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION;
 use windows_sys::Win32::System::Memory::VirtualQuery;
 
 pub type Object = *mut c_void;
 
-/// How much of a vtable is copied. Compilers keep the type information right before the methods,
-/// and a library may add methods of its own after those of the interface, so this is more than any
-/// interface of Direct3D needs.
+/// How many entries before and after the beginning of a table are copied. Compilers keep the type
+/// information right before the methods, and a library may add methods of its own after those of the
+/// interface, so this is more than any interface of Direct3D needs.
 const BEFORE: usize = 4;
 const AFTER: usize = 256;
 
-/// What was in the replaced slots, by the address of the slot. Objects of one class may share a
-/// vtable or have one each, and a replacement has to work either way.
-static ORIGINAL: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
-
-unsafe fn slot(object: Object, index: usize) -> *mut usize {
-    (*(object as *mut *mut usize)).add(index)
+/// The table that an object gets from us. The object points to `methods`.
+#[repr(C)]
+struct Table {
+    before: [usize; BEFORE],
+    methods: [usize; AFTER],
+    /// The methods in the original table. `forward` relies on it being the next field.
+    original: *const usize,
 }
 
-/// Address of the method that callers get now
-pub unsafe fn method(object: Object, index: usize) -> usize {
-    *slot(object, index)
+/// Where the methods of our tables are
+static OURS: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+/// Calls the method that is in the original table now. Whatever the arguments are, the object is the
+/// first one.
+#[unsafe(naked)]
+unsafe extern "system" fn forward<const METHOD: usize>() {
+    naked_asm!(
+        "mov eax, [esp + 4]",
+        "mov eax, [eax]",
+        "mov eax, [eax + {original}]",
+        "jmp dword ptr [eax + {method}]",
+        original = const AFTER * 4,
+        method = const METHOD * 4,
+    )
 }
 
-/// Gives the object a vtable of its own if it has to share one with the whole class. After that a
-/// replacement concerns only those who hold this very object.
-pub unsafe fn own_vtable(object: Object) {
-    let vtable = object as *mut *mut usize;
-    let mut region = MEMORY_BASIC_INFORMATION::default();
-    VirtualQuery(*vtable as *const c_void, &mut region, size_of_val(&region));
-    // The vtable of a class is a constant in some library, and that of one object is on the heap
-    if region.Type != MEM_IMAGE {
-        return;
-    }
-    let (start, size) = (region.BaseAddress as *mut usize, region.RegionSize);
-    let end = start.byte_add(size);
-    let first = (*vtable).wrapping_sub(BEFORE).max(start);
-    let last = (*vtable).wrapping_add(AFTER).min(end);
-    let copy = slice::from_raw_parts(first, last.offset_from(first) as usize).to_vec();
-    // It is a kilobyte, and nobody knows for how long somebody is going to need it
-    *vtable = copy
-        .leak()
-        .as_mut_ptr()
-        .offset((*vtable).offset_from(first));
+macro_rules! forward_all {
+    ($($tens:literal)+) => {
+        [$(
+            forward::<{ $tens * 10 }>,
+            forward::<{ $tens * 10 + 1 }>,
+            forward::<{ $tens * 10 + 2 }>,
+            forward::<{ $tens * 10 + 3 }>,
+            forward::<{ $tens * 10 + 4 }>,
+            forward::<{ $tens * 10 + 5 }>,
+            forward::<{ $tens * 10 + 6 }>,
+            forward::<{ $tens * 10 + 7 }>,
+            forward::<{ $tens * 10 + 8 }>,
+            forward::<{ $tens * 10 + 9 }>,
+        )+]
+    };
 }
 
-/// Safe to call repeatedly: a method that is already replaced stays as it is.
-pub unsafe fn replace(object: Object, index: usize, new: *const ()) {
-    let slot = slot(object, index);
-    if *slot != new as usize {
-        ORIGINAL.lock().unwrap().insert(slot as usize, *slot);
-        iat::write_pointer(slot, new as usize);
-    }
+/// Enough for `IDirect3DDevice9`, which has 119 methods
+static FORWARD: [unsafe extern "system" fn(); 120] = forward_all!(0 1 2 3 4 5 6 7 8 9 10 11);
+
+unsafe fn table(object: Object) -> *mut usize {
+    *(object as *const *mut usize)
 }
 
-/// Address of the method that was there before `replace`
+/// Address of the method that callers would get without us
 pub unsafe fn original(object: Object, index: usize) -> usize {
-    let slot = slot(object, index) as usize;
-    ORIGINAL.lock().unwrap()[&slot]
+    let methods = table(object);
+    if OURS.lock().unwrap().contains(&(methods as usize)) {
+        let original = *(methods.add(AFTER) as *const *const usize);
+        *original.add(index)
+    } else {
+        *methods.add(index)
+    }
+}
+
+/// Replaces methods of an object, given by their indices. `count` is how many methods its interface
+/// has. Safe to call repeatedly.
+pub unsafe fn replace(object: Object, count: usize, replacements: &[(usize, *const ())]) {
+    let mut methods = table(object);
+    if !OURS.lock().unwrap().contains(&(methods as usize)) {
+        methods = own_table(methods, count);
+        *(object as *mut *mut usize) = methods;
+    }
+    for &(index, replacement) in replacements {
+        *methods.add(index) = replacement as usize;
+    }
+}
+
+/// A new table, which leads to the original one for now
+unsafe fn own_table(original: *const usize, count: usize) -> *mut usize {
+    let mut table = Table {
+        before: [0; BEFORE],
+        methods: [0; AFTER],
+        original,
+    };
+    let all = table.before.iter_mut().chain(&mut table.methods);
+    for (entry, at) in all.zip(readable(original)) {
+        // What comes after the methods of the interface is copied: it may be anything
+        *entry = at.map_or(0, |at| *at);
+    }
+    for (entry, function) in table.methods.iter_mut().zip(&FORWARD[..count]) {
+        *entry = *function as usize;
+    }
+    // It is a kilobyte, and nobody knows for how long somebody is going to need it
+    let methods = Box::leak(Box::new(table)).methods.as_mut_ptr();
+    OURS.lock().unwrap().insert(methods as usize);
+    methods
+}
+
+/// The entries around the beginning of a table, except for those that are not in the same part of
+/// the memory
+unsafe fn readable(table: *const usize) -> impl Iterator<Item = Option<*const usize>> {
+    let mut region = MEMORY_BASIC_INFORMATION::default();
+    VirtualQuery(table as *const c_void, &mut region, size_of_val(&region));
+    let start = region.BaseAddress as usize;
+    let memory = start..start + region.RegionSize;
+    let first = table.wrapping_sub(BEFORE);
+    (0..BEFORE + AFTER)
+        .map(move |index| first.wrapping_add(index))
+        .map(move |entry| memory.contains(&(entry as usize)).then_some(entry))
 }

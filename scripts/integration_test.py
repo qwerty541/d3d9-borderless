@@ -555,13 +555,14 @@ class Test:
                 fail(f"[{case}] the game does not know its new size", game.output())
 
     def test_state_blocks(self):
-        """While a game records a state block, Direct3D of Windows switches some methods of the device
-        by itself, and back later. Nothing may get lost on the way. Whether the DLL notices the bars
-        that are drawn like this is another matter."""
+        """Whenever a game records a state block, Direct3D of Windows brings its own methods back into
+        the device. If ours were gone, the next reset would change the display mode. Whether the DLL
+        notices the bars that are drawn like this is another matter."""
         case = "state blocks"
         if not self.wanted(case):
             return
-        steps = "window=1280x720 renderer device=fullscreen:1280x720 bars state-blocks"
+        steps = ("window=1280x720 renderer state-blocks device=fullscreen:1280x720 frames=5"
+                 " reset=fullscreen:1280x720 bars")
         with self.game(case, steps) as game:
             check_picture(case, game, self.desktop, (1280, 720), bar=160, check_clip=False)
 

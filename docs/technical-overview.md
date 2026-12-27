@@ -114,9 +114,11 @@ A Direct3D object starts with a pointer to a table of its methods, the vtable. T
 - **`IDirect3D9`**, which creates the devices. On Windows all such objects share one vtable, so a change in there would
   concern everybody in the process. The game gets a wrapper instead, an object with a vtable of its own: `CreateDevice`
   is ours, and the other methods go on to the real object.
-- **`IDirect3DDevice9`**, the device. On Windows every device carries its own vtable inside, and Direct3D switches some
-  of the methods by itself while a game records a state block. So the methods are replaced right there, and no other
-  device is concerned. In Wine all devices share a vtable, so the device gets a copy of it first.
+- **`IDirect3DDevice9`**, the device. It remains the same object, because Direct3D hands it out in other ways, too, but it
+  gets a vtable from us. A replacement in the original one would not last: on Windows every device carries its vtable
+  inside, and Direct3D fills it anew whenever a game records a state block. In Wine all devices share one. So the new
+  table has our replacements, and for every other method a tiny function that goes on to whatever the original table has
+  at that moment.
 
 The methods are found by their indices from `d3d9.h`:
 

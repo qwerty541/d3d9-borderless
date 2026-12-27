@@ -223,8 +223,8 @@ fn same_name(a: &CStr, b: &CStr) -> bool {
     a.to_bytes().eq_ignore_ascii_case(b.to_bytes())
 }
 
-/// Writes a pointer to read-only memory (an IAT entry or a COM vtable slot).
-pub unsafe fn write_pointer(slot: *mut usize, value: usize) {
+/// Writes a pointer to read-only memory, such as an import table
+unsafe fn write_pointer(slot: *mut usize, value: usize) {
     let (page, size) = (slot as *const c_void, size_of::<usize>());
     let mut old = 0;
     VirtualProtect(page, size, PAGE_EXECUTE_READWRITE, &mut old);

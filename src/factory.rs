@@ -76,7 +76,7 @@ unsafe extern "system" fn query_interface(
 ) -> HRESULT {
     type Method = unsafe extern "system" fn(Object, *const c_void, *mut Object) -> HRESULT;
     let real = real(this);
-    let method: Method = transmute(com::method(real, QUERY_INTERFACE));
+    let method: Method = transmute(com::original(real, QUERY_INTERFACE));
     let hr = method(real, id, out);
     if hr >= 0 && *out == real {
         *out = this;

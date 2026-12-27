@@ -1,11 +1,14 @@
 //! Replacing methods of COM objects.
 
-use crate::com;
 use crate::com::Object;
+use crate::com::original;
+use crate::com::replace;
+use crate::tests::helpers::method;
+use std::mem::transmute;
 
 /// An object that consists of a vtable pointer, as COM requires
-fn object(vtable: &mut [usize]) -> [usize; 1] {
-    [vtable.as_mut_ptr() as usize]
+fn object(vtable: &[usize]) -> [usize; 1] {
+    [vtable.as_ptr() as usize]
 }
 
 fn pointer(object: &mut [usize; 1]) -> Object {
@@ -16,73 +19,74 @@ const NEW: *const () = 0x9999 as *const ();
 
 #[test]
 fn method_is_replaced_and_the_original_is_kept() {
-    let mut vtable = [10, 20, 30];
-    let mut object = object(&mut vtable);
-    let object = pointer(&mut object);
+    let vtable = [10, 20, 30];
+    let (mut a, mut b) = (object(&vtable), object(&vtable));
+    let (a, b) = (pointer(&mut a), pointer(&mut b));
     unsafe {
-        com::replace(object, 1, NEW);
-        assert_eq!(com::method(object, 1), 0x9999);
-        assert_eq!(com::original(object, 1), 20);
-        assert_eq!((com::method(object, 0), com::method(object, 2)), (10, 30));
+        replace(a, 3, &[(1, NEW)]);
+        assert_eq!(method(a, 1), 0x9999);
+        assert_eq!([0, 1, 2].map(|i| original(a, i)), vtable);
+        // It concerns this object only, even if others share the table
+        assert_eq!([0, 1, 2].map(|i| method(b, i)), vtable);
+        assert_eq!(original(b, 1), 20);
     }
+    assert_eq!(vtable, [10, 20, 30]);
 }
 
 /// The second pass must not mistake the replacement for the original: it would call itself forever
 #[test]
 fn replacing_twice_keeps_the_first_original() {
-    let mut vtable = [10, 20];
-    let mut object = object(&mut vtable);
+    let vtable = [10, 20];
+    let mut object = object(&vtable);
     let object = pointer(&mut object);
     unsafe {
-        com::replace(object, 0, NEW);
-        com::replace(object, 0, NEW);
-        assert_eq!(com::original(object, 0), 10);
+        replace(object, 2, &[(0, NEW)]);
+        replace(object, 2, &[(0, NEW), (1, NEW)]);
+        assert_eq!([0, 1].map(|i| method(object, i)), [0x9999; 2]);
+        assert_eq!([0, 1].map(|i| original(object, i)), vtable);
     }
 }
 
+/// A library may keep something of its own around the methods of the interface
 #[test]
-fn objects_with_a_shared_vtable_share_the_replacement() {
-    let mut vtable = [10, 20];
-    let (mut a, mut b) = (object(&mut vtable), object(&mut vtable));
-    let (a, b) = (pointer(&mut a), pointer(&mut b));
+fn neighbours_of_the_methods_are_kept() {
+    let memory = [1, 2, 3, 4, 10, 20, 30, 40];
+    let mut object = object(&memory[4..]);
+    let object = pointer(&mut object);
     unsafe {
-        com::replace(a, 0, NEW);
-        com::replace(b, 0, NEW);
-        assert_eq!((com::original(a, 0), com::original(b, 0)), (10, 10));
+        replace(object, 2, &[(0, NEW)]);
+        assert_eq!([2, 3].map(|i| method(object, i)), [30, 40]);
+        let table = *(object as *const *const usize);
+        assert_eq!(*(table.sub(4) as *const [usize; 4]), [1, 2, 3, 4]);
     }
 }
 
-/// Two devices of one process may be of different kinds, each with methods of its own
-#[test]
-fn objects_with_their_own_vtables_keep_their_own_originals() {
-    let (mut first, mut second) = ([10, 20], [30, 40]);
-    let (mut a, mut b) = (object(&mut first), object(&mut second));
-    let (a, b) = (pointer(&mut a), pointer(&mut b));
-    unsafe {
-        com::replace(a, 0, NEW);
-        com::replace(b, 0, NEW);
-        assert_eq!((com::original(a, 0), com::original(b, 0)), (10, 30));
-    }
+type Method = unsafe extern "system" fn(Object, u32, u32) -> u32;
+
+unsafe extern "system" fn add(_: Object, a: u32, b: u32) -> u32 {
+    a + b
 }
 
-/// The vtable of a class, a constant in the library, as Direct3D of Wine has it
-static SHARED: [usize; 3] = [10, 20, 30];
+unsafe extern "system" fn multiply(_: Object, a: u32, b: u32) -> u32 {
+    a * b
+}
 
+/// Direct3D of Windows does it to the devices
 #[test]
-fn object_gets_a_vtable_of_its_own_only_if_it_has_to_share_one() {
-    let shared = || [SHARED.as_ptr() as usize];
-    let (mut a, mut b) = (shared(), shared());
-    let (a, b) = (pointer(&mut a), pointer(&mut b));
-    let mut vtable = vec![40, 50];
-    let mut own = object(&mut vtable);
-    unsafe {
-        com::own_vtable(a);
-        com::replace(a, 1, NEW);
-        assert_eq!((com::method(a, 1), com::original(a, 1)), (0x9999, 20));
-        assert_eq!([0, 2].map(|i| com::method(a, i)), [10, 30]);
-        assert_eq!([0, 1, 2].map(|i| com::method(b, i)), [10, 20, 30]);
+fn table_can_be_filled_anew_at_any_time() {
+    let mut vtable = [add as *const () as usize, add as *const () as usize];
+    let mut object = object(&vtable);
+    let object = pointer(&mut object);
+    let call = |index| unsafe { transmute::<usize, Method>(method(object, index))(object, 6, 7) };
+    unsafe { replace(object, 2, &[(1, multiply as *const ())]) };
+    assert_eq!([0, 1].map(call), [13, 42]);
 
-        com::own_vtable(pointer(&mut own));
+    // Through a pointer, because the compiler believes that nobody else looks at the array
+    let entries = vtable.as_mut_ptr();
+    unsafe {
+        entries.write_volatile(multiply as *const () as usize);
+        entries.add(1).write_volatile(30);
     }
-    assert_eq!(own[0], vtable.as_ptr() as usize);
+    assert_eq!([0, 1].map(call), [42, 42]);
+    assert_eq!(unsafe { original(object, 1) }, 30);
 }
