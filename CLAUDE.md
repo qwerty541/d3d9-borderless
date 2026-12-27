@@ -55,6 +55,7 @@ changes.
 | [src/d3d9.rs](src/d3d9.rs) | Structures of Direct3D 9, and its methods, called past our replacements |
 | [src/device.rs](src/device.rs) | `CreateDevice`, `Reset`, `Present` and more: which device gets the screen, and what Direct3D is asked for |
 | [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
+| [src/clock.rs](src/clock.rs) | The monitor as a clock: the game waits for it after a frame, and not Direct3D before it |
 | [src/window.rs](src/window.rs) | The borderless window, its window procedure, and the mapping of coordinates (`View`) |
 | [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
@@ -98,6 +99,12 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   DLL pins itself. A crash in a window procedure can stay invisible: Windows and Wine swallow it and go on. Windows then
   adds a fix by itself, a value such as `$ IgnoreFreeLibrary<d3d9.dll>` in the registry key `AppCompatFlags\Layers` (see
   [Tests](#tests)), and `AcGenral.DLL` is in the process from then on.
+- **`Present` with the interval `ONE` hands the frame over after it has waited**, in a window. The frame then misses the
+  picture of the desktop that Windows puts together at this moment, and gets on the monitor one picture later. With
+  `IMMEDIATE` and `D3DKMTWaitForVerticalBlankEvent` after it, the way from the mouse to the desktop took 27 ms instead
+  of 54 on Windows Server 2022. Wine does not have this function, and on the virtual monitor of Windows Server 2025 it
+  misses every tenth picture or more. `DwmFlush` is no substitute: the game was down to 17 frames per second.
+  `DCompositionWaitForCompositorClock`, which only newer versions have, came back at once on that monitor.
 - **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in some compatibility modes,
   such as Windows XP, and also when a program is started for the first time from its folder. Once a call has gone
   through it, it replaces some methods of `IDirect3D9` and of the device as well, and finds the originals by the address

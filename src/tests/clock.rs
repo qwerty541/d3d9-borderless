@@ -1,0 +1,132 @@
+//! Waiting for the monitor.
+
+use crate::clock::Clock;
+use crate::clock::KNOWN;
+use crate::clock::Tick;
+use crate::tests::helpers::exclusive;
+use crate::tests::helpers::primary_monitor;
+use std::ptr::null;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
+use std::thread::sleep;
+use std::time::Duration;
+use std::time::Instant;
+use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
+use windows_sys::Win32::Foundation::NTSTATUS;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+use windows_sys::core::w;
+
+type Output = *const D3DKMT_WAITFORVERTICALBLANKEVENT;
+
+/// So long takes a picture of the monitor in `every_picture`
+const PICTURE: Duration = Duration::from_millis(10);
+
+unsafe extern "system" fn every_picture(_: Output) -> NTSTATUS {
+    sleep(PICTURE);
+    0
+}
+
+/// Every third picture gets lost
+unsafe extern "system" fn almost_every_picture(_: Output) -> NTSTATUS {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let is_lost = COUNT.fetch_add(1, Relaxed) % 3 == 1;
+    sleep(PICTURE * if is_lost { 2 } else { 1 });
+    0
+}
+
+unsafe extern "system" fn at_once(_: Output) -> NTSTATUS {
+    0
+}
+
+unsafe extern "system" fn very_late(_: Output) -> NTSTATUS {
+    sleep(Duration::from_millis(150));
+    0
+}
+
+unsafe extern "system" fn never(_: Output) -> NTSTATUS {
+    -1
+}
+
+fn clock(tick: Tick) -> Clock {
+    Clock {
+        tick,
+        adapter: 1,
+        source: 0,
+        period: PICTURE,
+    }
+}
+
+/// How long it takes on average
+fn time_of(count: u32, wait: impl Fn()) -> Duration {
+    let start = Instant::now();
+    (0..count).for_each(|_| wait());
+    start.elapsed() / count
+}
+
+#[test]
+fn clock_has_to_be_as_fast_as_a_monitor() {
+    for (name, tick, is_one) in [
+        ("every picture", every_picture as Tick, true),
+        ("almost every picture", almost_every_picture, true),
+        ("at once", at_once, false),
+        ("very late", very_late, false),
+        ("never", never, false),
+    ] {
+        assert_eq!(unsafe { clock(tick).works() }, is_one, "{name}");
+    }
+}
+
+#[test]
+fn game_waits_for_one_picture() {
+    let _guard = exclusive();
+    let clock = clock(every_picture);
+    let time = time_of(5, || unsafe { clock.wait() });
+    assert!((PICTURE..2 * PICTURE).contains(&time), "{time:?}");
+}
+
+/// It must not stutter because of the clock
+#[test]
+fn game_goes_by_the_time_if_the_clock_loses_pictures() {
+    let _guard = exclusive();
+    let clock = clock(almost_every_picture);
+    let wait = || unsafe { clock.wait() };
+    let picture = time_of(20, || assert_eq!(unsafe { every_picture(null()) }, 0));
+    let before = time_of(100, wait);
+    let after = time_of(30, wait);
+    let case = format!("a picture takes {picture:?}, the game {before:?} and later {after:?}");
+    assert!(before > picture * 5 / 4, "{case}");
+    assert!(
+        (picture * 9 / 10..picture * 11 / 10).contains(&after),
+        "{case}"
+    );
+}
+
+/// The monitor may be off, and there are games that rely on it
+#[test]
+fn game_never_runs_as_fast_as_it_can() {
+    let _guard = exclusive();
+    for tick in [at_once as Tick, never] {
+        let clock = clock(tick);
+        let time = time_of(10, || unsafe { clock.wait() });
+        assert!((PICTURE * 9 / 10..2 * PICTURE).contains(&time), "{time:?}");
+    }
+}
+
+/// Wine does not have the function that this takes
+#[test]
+fn monitor_of_windows_is_a_clock() {
+    let is_possible = unsafe {
+        let name = c"D3DKMTWaitForVerticalBlankEvent".as_ptr().cast();
+        GetProcAddress(GetModuleHandleW(w!("gdi32.dll")), name).is_some()
+    };
+    let _guard = exclusive();
+    *KNOWN.lock().unwrap() = None;
+    let clock = unsafe { Clock::of(primary_monitor().0) };
+    assert_eq!(clock.is_some(), is_possible);
+    if let Some(clock) = clock {
+        let time = time_of(30, || unsafe { clock.wait() });
+        let of_a_monitor = Duration::from_millis(2)..Duration::from_millis(50);
+        assert!(of_a_monitor.contains(&time), "{time:?}");
+    }
+}

@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Overlays such as that of Steam are in the resolution of the monitor now. Before, they were in that of the game, stretched together with its picture. The real back buffer is as large as the monitor, and the game draws into a render target of the size that it has asked for.
+- Games react to the mouse sooner. A frame goes to the monitor as soon as it is ready, and the game waits after that. Direct3D does it the other way around in a window, and the frame arrives one picture later.
 - While the overlay of Steam is open, the cursor can go to the black bars too.
 - The project is dual-licensed now, under the Apache License 2.0 or the MIT license, at your option. Before, it was the MIT license alone.
 

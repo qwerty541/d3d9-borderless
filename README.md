@@ -76,6 +76,7 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | [`src/factory.rs`](src/factory.rs) | The Direct3D object that the game gets instead of the real one |
 | [`src/device.rs`](src/device.rs) | Direct3D methods that turn fullscreen into a window |
 | [`src/back_buffer.rs`](src/back_buffer.rs) | What the game draws into, and how it gets to the monitor |
+| [`src/clock.rs`](src/clock.rs) | The monitor, which the game waits for after a frame |
 | [`src/window.rs`](src/window.rs) | The borderless window and the mapping of coordinates |
 | [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
 | [`src/d3d9.rs`](src/d3d9.rs) | The structures and methods of Direct3D 9 |

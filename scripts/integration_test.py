@@ -659,6 +659,18 @@ class Test:
         if not wait_until(lambda: game.find("the window is gone")):
             fail(f"[{case}] the window procedure has crashed", game.output())
 
+    def test_speed(self):
+        """`Present` keeps the game in step with the monitor, whoever waits for it. Under Wine there is
+        no monitor to wait for."""
+        case = "in step with the monitor"
+        if not self.wanted(case):
+            return
+        with self.game(case, "window=1024x768 renderer hurry device=fullscreen:1024x768") as game:
+            time.sleep(2)
+        speed = int(game.find(r"speed (\d+) frames per second")[0].group(1))
+        if WINDOWS and not 20 <= speed <= 100:
+            fail(f"[{case}] {speed} frames per second", game.output())
+
     def test_state_blocks(self):
         """Whenever a game records a state block, Direct3D of Windows brings its own methods back into
         the device. If ours were gone, the next reset would change the display mode. Whether the DLL
@@ -750,6 +762,7 @@ def main():
             test.test_what_the_game_believes()
             test.test_what_a_window_believes()
             test.test_unloading()
+            test.test_speed()
             test.test_state_blocks()
             test.test_hardware_cursor()
             test.test_switching_to_another_window()
