@@ -20,6 +20,8 @@
 //! - `state-blocks`, `lock`, `high-color`, `pure-device` and `swap-chain`, before the device, make the
 //!   renderer do something as other games do it (see `Habits` in renderer.rs);
 //! - `hardware-cursor` lets Direct3D draw the cursor;
+//! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
+//!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;
 //! - `frames=30` draws some frames before the next step.
 //!
 //! Options that begin with a minus are for somebody else.
@@ -379,6 +381,14 @@ fn run(step: &str) -> String {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());
         }
+        "hide-cursor" => unsafe {
+            match value {
+                "count" => while ShowCursor(false) >= 0 {},
+                "shape" => _ = SetCursor(None),
+                "class" => _ = SetClassLongA(main_window(), GCL_HCURSOR, 0),
+                _ => panic!("unknown way to hide the cursor: {value}"),
+            }
+        },
         "frames" => {
             let count = value.parse().expect("not a number");
             return result((0..count).fold(HRESULT(0), |_, _| draw_frame()));
@@ -410,6 +420,9 @@ fn describe_screen() -> String {
 
 fn main() {
     let start = Instant::now();
+    // If there is no mouse, the cursor is hidden from the beginning
+    while unsafe { ShowCursor(true) } < 1 {}
+    unsafe { ShowCursor(false) };
     for step in env::args().skip(1).filter(|arg| !arg.starts_with('-')) {
         println!("step {step}: {}", run(&step));
     }

@@ -10,6 +10,7 @@
 //!
 //! Meanwhile the game believes that it runs on, say, a 1024x768 screen with the origin at (0, 0).
 
+use crate::cursor;
 use crate::screen;
 use crate::steam;
 use std::ptr::null;
@@ -532,6 +533,8 @@ pub struct Subclassed {
     told: (i32, i32),
     /// The style and the extended style that the game has given to the window
     wanted: (u32, u32),
+    /// The cursor that the game has given to the window class
+    cursor: u32,
 }
 
 static SUBCLASSED: Mutex<Vec<Subclassed>> = Mutex::new(Vec::new());
@@ -631,12 +634,32 @@ unsafe fn subclass(hwnd: HWND) {
             GetWindowLongW(hwnd, GWL_STYLE) as u32,
             GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
         ),
+        cursor: GetClassLongW(hwnd, GCL_HCURSOR),
     });
     if unicode {
         SetWindowLongW(hwnd, GWLP_WNDPROC, ours);
     } else {
         SetWindowLongA(hwnd, GWLP_WNDPROC, ours);
     }
+}
+
+/// The game gives another cursor to a window class
+pub unsafe fn set_class_cursor(hwnd: HWND, cursor: u32) {
+    let class = |hwnd| GetClassLongW(hwnd, GCW_ATOM);
+    let mut list = SUBCLASSED.lock().unwrap();
+    list.iter_mut()
+        .filter(|s| class(s.hwnd as HWND) == class(hwnd))
+        .for_each(|s| s.cursor = cursor);
+}
+
+/// Gives the cursors of the game back to its window classes. Returns whether somebody else had
+/// changed them.
+pub unsafe fn put_class_cursors_back() -> bool {
+    let mut changed = false;
+    for s in SUBCLASSED.lock().unwrap().iter() {
+        changed |= SetClassLongW(s.hwnd as HWND, GCL_HCURSOR, s.cursor as i32) != s.cursor;
+    }
+    changed
 }
 
 fn arrange_message() -> u32 {
@@ -697,15 +720,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             let g = view.to_game(p);
             if msg == WM_LBUTTONDOWN && CLICKS_LOGGED.fetch_add(1, Relaxed) < 10 {
                 crate::log!(
-                    "click: monitor ({}, {}) -> game ({}, {})",
+                    "click: monitor ({}, {}) -> game ({}, {}), the cursor of Windows is {}",
                     p.x,
                     p.y,
                     g.x,
-                    g.y
+                    g.y,
+                    if cursor::is_visible() {
+                        "visible"
+                    } else {
+                        "hidden"
+                    }
                 );
             }
             lp = pack(g.x, g.y);
         }
+        // The cursor has moved, and Windows wants to know what it should look like here
+        WM_SETCURSOR if steam::overlay_has_been_closed() => cursor::put_back(hwnd),
         // The game must see its own resolution, not the size of the monitor
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
             update(hwnd, |s| s.told = view.game);

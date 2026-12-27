@@ -21,6 +21,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D9::D3DBACKBUFFER_TYPE_MONO;
 use windows::Win32::Graphics::Direct3D9::D3DFMT_X8R8G8B8;
@@ -37,6 +38,13 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
+use windows::Win32::UI::WindowsAndMessaging::GCL_HCURSOR;
+use windows::Win32::UI::WindowsAndMessaging::HCURSOR;
+use windows::Win32::UI::WindowsAndMessaging::IDC_ARROW;
+use windows::Win32::UI::WindowsAndMessaging::LoadCursorW;
+use windows::Win32::UI::WindowsAndMessaging::SetClassLongA;
+use windows::Win32::UI::WindowsAndMessaging::SetCursor;
+use windows::Win32::UI::WindowsAndMessaging::ShowCursor;
 use windows::core::Interface;
 use windows::core::Result;
 use windows::core::s;
@@ -282,14 +290,70 @@ unsafe fn draw_overlay(this: Object) -> Result<()> {
 }
 
 /// Opens or closes the overlay when the keys go down
-fn look_at_keyboard() {
+unsafe fn look_at_keyboard(device: Object) {
     static WERE_DOWN: AtomicBool = AtomicBool::new(false);
+    static GAME: Mutex<Option<Cursor>> = Mutex::new(None);
     let is_down = |key| unsafe { GetAsyncKeyState(key) } < 0;
     let are_down = is_down(VK_SHIFT.0 as i32) && is_down(VK_TAB.0 as i32);
     if are_down && !WERE_DOWN.load(Relaxed) {
-        OPEN.fetch_xor(true, Relaxed);
+        let mut game = GAME.lock().unwrap();
+        match game.take() {
+            Some(cursor) => unsafe { cursor.put_back() },
+            None => *game = unsafe { window(device).ok().map(|window| Cursor::show(window)) },
+        }
+        OPEN.store(game.is_some(), Relaxed);
     }
     WERE_DOWN.store(are_down, Relaxed);
+}
+
+/// The window that the device draws into
+unsafe fn window(device: Object) -> Result<HWND> {
+    unsafe {
+        let raw = device.cast::<c_void>();
+        let device = IDirect3DDevice9::from_raw_borrowed(&raw).expect("no device");
+        let mut params = Default::default();
+        device.GetSwapChain(0)?.GetPresentParameters(&mut params)?;
+        Ok(params.hDeviceWindow)
+    }
+}
+
+/// The cursor of Windows as the game has left it. The log of the overlay of Steam tells what it does
+/// to the cursor: it remembers these three, and puts the first two back.
+struct Cursor {
+    count: i32,
+    shape: HCURSOR,
+    window: HWND,
+    of_class: u32,
+}
+
+unsafe impl Send for Cursor {}
+
+impl Cursor {
+    /// Shows an arrow for as long as the overlay is open
+    unsafe fn show(window: HWND) -> Self {
+        unsafe {
+            let arrow = LoadCursorW(None, IDC_ARROW).unwrap();
+            let count = ShowCursor(true) - 1;
+            while ShowCursor(true) < 0 {}
+            Self {
+                count,
+                shape: SetCursor(Some(arrow)),
+                window,
+                of_class: SetClassLongA(window, GCL_HCURSOR, arrow.0 as i32),
+            }
+        }
+    }
+
+    unsafe fn put_back(&self) {
+        unsafe {
+            while ShowCursor(false) > self.count {}
+            SetCursor(Some(self.shape));
+            // This is the bug
+            if self.of_class != 0 {
+                SetClassLongA(self.window, GCL_HCURSOR, self.of_class as i32);
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn present(
@@ -301,7 +365,7 @@ unsafe extern "system" fn present(
 ) -> i32 {
     type Method = unsafe extern "system" fn(Object, Handle, Handle, Handle, Handle) -> i32;
     let ours = present as *const () as usize;
-    look_at_keyboard();
+    unsafe { look_at_keyboard(this) };
     if unsafe { draw_overlay(this) }.is_ok() {
         FRAMES.fetch_add(1, Relaxed);
     }

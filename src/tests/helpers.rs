@@ -4,6 +4,7 @@ use crate::com::Object;
 use crate::device::EXPAND_WINDOWS;
 use crate::screen;
 use crate::steam::IS_USING_MOUSE;
+use crate::steam::overlay_has_been_closed;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
@@ -48,6 +49,7 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     EXPAND_WINDOWS.store(false, Relaxed);
     IS_USING_MOUSE.store(0, Relaxed);
+    overlay_has_been_closed();
     unsafe {
         window::leave();
         screen::change_display_settings_a(null(), 0);

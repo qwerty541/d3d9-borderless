@@ -76,13 +76,26 @@ pub unsafe fn find_overlay() {
     }
 }
 
+/// Whether the overlay has been open since `overlay_has_been_closed` was true
+static HAS_BEEN_OPEN: AtomicBool = AtomicBool::new(false);
+
 /// Whether the player has opened the overlay
 pub fn overlay_is_open() -> bool {
     type Function = unsafe extern "C" fn() -> u8;
-    match IS_USING_MOUSE.load(Relaxed) {
+    let is_open = match IS_USING_MOUSE.load(Relaxed) {
         0 => false,
         function => unsafe { transmute::<usize, Function>(function)() != 0 },
+    };
+    if is_open {
+        HAS_BEEN_OPEN.store(true, Relaxed);
     }
+    is_open
+}
+
+/// Whether the overlay has been closed since the last call. Somebody has to ask whether it is open
+/// from time to time, and `Present` does.
+pub fn overlay_has_been_closed() -> bool {
+    !overlay_is_open() && HAS_BEEN_OPEN.swap(false, Relaxed)
 }
 
 /// Where Steam is installed
