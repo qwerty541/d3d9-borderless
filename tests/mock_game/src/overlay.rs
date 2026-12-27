@@ -197,7 +197,7 @@ unsafe fn hook_library(module: HMODULE) {
 /// Gets into the game. The overlay looks for Direct3D in the `d3d9.dll` that the game has loaded,
 /// in that of Windows, or in both.
 #[unsafe(no_mangle)]
-extern "system" fn start_overlay(jumps: bool, game: bool, windows: bool) {
+pub extern "system" fn start_overlay(jumps: bool, game: bool, windows: bool) {
     JUMPS.store(jumps, Relaxed);
     WAITING.store(game && windows, Relaxed);
     unsafe {

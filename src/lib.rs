@@ -9,6 +9,7 @@
 //! - `device`: the Direct3D methods that turn fullscreen into a window;
 //! - `window`: the borderless window and the mapping of coordinates;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
+//! - `steam`: the overlay of Steam, if it has got lost on the way;
 //! - `log`: the log file.
 //!
 //! `docs/technical-overview.md` explains how the parts work together.
@@ -26,6 +27,7 @@ mod factory;
 mod iat;
 mod log;
 mod screen;
+mod steam;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -124,6 +126,7 @@ unsafe extern "system" fn Direct3DCreate9(sdk_version: u32) -> Object {
 /// in whatever comes out. It has to find the real method there, see `factory`. So the object is
 /// wrapped here, where nobody but the game is going to see it.
 unsafe extern "system" fn direct3d_create9(sdk_version: u32) -> Object {
+    steam::load_overlay();
     WRAPPED_LATER.set(true);
     // The compiler must not skip the beginning of the function: this is where the overlay is
     let d3d = black_box(Direct3DCreate9 as Direct3DCreate)(sdk_version);

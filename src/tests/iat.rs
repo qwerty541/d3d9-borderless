@@ -5,6 +5,7 @@ use crate::iat::foreign_modules;
 use crate::iat::is_inside;
 use crate::iat::module_path;
 use crate::iat::patch_module;
+use crate::iat::runs_in;
 use std::path::Path;
 use std::ptr::null_mut;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
@@ -208,4 +209,36 @@ fn foreign_modules_are_found() {
     assert!(!found.iter().any(|m| m.eq_ignore_ascii_case("kernel32.dll")));
     let found = foreign_modules(own.parent().unwrap());
     assert!(!found.iter().any(|module| *module == name), "{found:?}");
+}
+
+#[test]
+fn jumps_at_the_beginning_of_a_function_are_followed() {
+    fn function() {}
+    let function = function as fn() as usize;
+    let own = module_path(null_mut());
+    let own = own.file_name().unwrap().to_string_lossy();
+    unsafe { assert_eq!(runs_in(function), own) };
+
+    // Pieces of code that belong to nobody, each of them with a jump to the one before
+    let pointer = function;
+    let mut indirect = [0u8; 6];
+    indirect[..2].copy_from_slice(&[0xff, 0x25]);
+    indirect[2..].copy_from_slice(&(&raw const pointer as usize).to_le_bytes());
+    let jump = |from: *const u8, to: *const u8| {
+        let [a, b, c, d] = (to as usize).wrapping_sub(from as usize + 5).to_le_bytes();
+        [0xe9, a, b, c, d]
+    };
+    let mut far = [0u8; 6];
+    let code = jump(far.as_ptr(), indirect.as_ptr());
+    far[..5].copy_from_slice(&code);
+    // Windows leaves room for a long jump before a function, and for a short one back to it
+    let mut short = [0, 0, 0, 0, 0, 0xeb, 0xf9, 0, 0, 0, 0];
+    let code = jump(short.as_ptr(), far.as_ptr());
+    short[..5].copy_from_slice(&code);
+    for code in [&indirect[..], &far, &short[5..]] {
+        unsafe { assert_eq!(runs_in(code.as_ptr() as usize), own) };
+    }
+
+    let nowhere = [0x90u8; 6];
+    unsafe { assert_eq!(runs_in(nowhere.as_ptr() as usize), "unknown code") };
 }

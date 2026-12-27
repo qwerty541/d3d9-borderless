@@ -160,7 +160,20 @@ So the calls go through everybody once, and the overlay works as in any windowed
 game → this DLL → overlay → Direct3D
 ```
 
-The log has a line `also in the process: …` with the names of such modules.
+The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
+GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
+
+### The overlay of Steam
+
+*`steam.rs`*
+
+Steam loads its overlay into the program that it starts, and the overlay follows to the programs that this one starts.
+It does not follow console programs, so launch options that begin with `cmd` leave the game without the overlay.
+
+If the environment says that Steam has started the game (`SteamOverlayGameId` or `SteamGameId`), and
+`GameOverlayRenderer.dll` is not in the process, this DLL loads it from the folder of Steam. The library that games use
+to talk to Steam does the same. The overlay waits for Direct3D to appear, so it has to be there first: it is loaded when
+the game loads its next module or calls `Direct3DCreate9`, whichever comes first.
 
 ### Which device is meant for the whole screen
 

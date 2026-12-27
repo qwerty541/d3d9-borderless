@@ -14,8 +14,11 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
+use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
+use windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleExW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE;
 use windows_sys::Win32::System::Memory::VirtualProtect;
@@ -133,6 +136,33 @@ pub fn log_foreign_modules() {
         crate::log!("also in the process: {}", now.join(", "));
         *known = now;
     }
+}
+
+/// The module whose code runs first when somebody calls this function. Overlays put a jump at the
+/// beginning of a function, sometimes by way of some memory that does not belong to any module.
+pub unsafe fn runs_in(function: usize) -> String {
+    let mut at = function;
+    // Nobody jumps that many times, except in a circle
+    for _ in 0..8 {
+        let code = *(at as *const [u8; 6]);
+        at = match code {
+            [0xe9, a, b, c, d, _] => (at + 5).wrapping_add(usize::from_le_bytes([a, b, c, d])),
+            [0xeb, distance, ..] => (at + 2).wrapping_add_signed(distance as i8 as isize),
+            [0xff, 0x25, a, b, c, d] => *(usize::from_le_bytes([a, b, c, d]) as *const usize),
+            _ => break,
+        };
+    }
+    let mut module = null_mut();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if GetModuleHandleExW(flags, at as *const u16, &mut module) == 0 {
+        return "unknown code".to_string();
+    }
+    let path = module_path(module);
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn module_path(module: HMODULE) -> PathBuf {

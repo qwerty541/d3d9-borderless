@@ -29,3 +29,5 @@ cmd /c start "" /d <folder> <program> <options> & rem %command%
 - `<options>` are those of the game, plus `-d3d9-borderless` if a regular window should cover the monitor.
 - Steam puts its own command in the place of `%command%`, and `rem` makes `cmd` ignore it. Without `%command%` Steam
   would take the whole line for options of its own command.
+
+Steam loses track of the game at `cmd` and does not bring its overlay there, so the DLL loads the overlay by itself.

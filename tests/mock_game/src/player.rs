@@ -98,7 +98,8 @@ renderer! {
 
 // The window procedure has no other way to get to these. Everything runs on one thread.
 static RENDERER: OnceLock<Renderer> = OnceLock::new();
-/// The same code once more, but this copy is not in the folder of the game
+/// The same code once more, but this copy is not in the folder of the game. It comes from the step
+/// `overlay`, or somebody else has loaded it under the name of the overlay of Steam.
 static OVERLAY: OnceLock<Renderer> = OnceLock::new();
 static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// The window that the picture goes to
@@ -420,6 +421,9 @@ fn main() {
         "drew {frames} frames, the last result is {:#010x}",
         result.0
     );
+    if let Ok(module) = unsafe { GetModuleHandleA(s!("GameOverlayRenderer.dll")) } {
+        OVERLAY.get_or_init(|| unsafe { Renderer::find(module) });
+    }
     if let Some(overlay) = OVERLAY.get() {
         println!(
             "the overlay was in {} frames",
