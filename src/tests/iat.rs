@@ -1,16 +1,20 @@
-//! Import table patching, on a module put together by hand.
+//! Changes in the import and export tables, on a module put together by hand.
 
 use crate::iat::Hook;
 use crate::iat::foreign_modules;
 use crate::iat::is_inside;
 use crate::iat::module_path;
 use crate::iat::patch_module;
+use crate::iat::replace_export;
 use crate::iat::runs_in;
+use std::ffi::CStr;
 use std::path::Path;
 use std::ptr::null_mut;
+use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_EXPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+use windows_sys::Win32::System::SystemServices::IMAGE_EXPORT_DIRECTORY;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
 
 #[derive(Clone, Copy)]
@@ -90,12 +94,39 @@ impl Image {
         }
         descriptors.push(IMAGE_IMPORT_DESCRIPTOR::default());
         let table = self.put(&descriptors);
+        self.set_directory(IMAGE_DIRECTORY_ENTRY_IMPORT, table);
+        addresses
+    }
+
+    /// Fills the export table. Every function has a distance from the start of the module, and some
+    /// have a name. Returns the places of the distances.
+    fn export(&mut self, functions: &[u32], names: &[(&CStr, u16)]) -> Vec<u32> {
+        let numbers = names.iter().map(|name| name.1).collect::<Vec<_>>();
+        let names = names
+            .iter()
+            .map(|name| self.put(name.0.to_bytes_with_nul()))
+            .collect::<Vec<_>>();
+        let directory = IMAGE_EXPORT_DIRECTORY {
+            NumberOfFunctions: functions.len() as u32,
+            NumberOfNames: names.len() as u32,
+            AddressOfFunctions: self.put(functions),
+            AddressOfNames: self.put(&names),
+            AddressOfNameOrdinals: self.put(&numbers),
+            ..Default::default()
+        };
+        let table = self.put(&[directory]);
+        self.set_directory(IMAGE_DIRECTORY_ENTRY_EXPORT, table);
+        (0..functions.len() as u32)
+            .map(|i| directory.AddressOfFunctions + i * 4)
+            .collect()
+    }
+
+    fn set_directory(&mut self, index: u16, address: u32) {
         unsafe {
             let nt = self.base().add(0x40) as *mut IMAGE_NT_HEADERS32;
             let directories = &mut (*nt).OptionalHeader.DataDirectory;
-            directories[IMAGE_DIRECTORY_ENTRY_IMPORT as usize].VirtualAddress = table;
+            directories[index as usize].VirtualAddress = address;
         }
-        addresses
     }
 
     fn values(&self, addresses: &[u32]) -> Vec<u32> {
@@ -180,6 +211,25 @@ fn second_pass_changes_nothing() {
 #[test]
 fn module_without_imports_is_fine() {
     assert!(Image::new().patch().is_empty());
+}
+
+/// The functions are in another order than their names, and one of them has none
+#[test]
+fn export_gets_another_address() {
+    let mut image = Image::new();
+    let slots = image.export(&[0x10, 0x20, 0x30], &[(c"Create", 2), (c"Destroy", 0)]);
+    let base = image.base();
+    unsafe {
+        assert!(!replace_export(base, c"Creat", base as usize + 0x99));
+        assert_eq!(image.values(&slots), [0x10, 0x20, 0x30]);
+        assert!(replace_export(base, c"Create", base as usize + 0x99));
+        assert_eq!(image.values(&slots), [0x10, 0x20, 0x99]);
+        assert!(replace_export(base, c"Destroy", base as usize + 0x77));
+        assert_eq!(image.values(&slots), [0x77, 0x20, 0x99]);
+    }
+    let mut image = Image::new();
+    let base = image.base();
+    assert!(!unsafe { replace_export(base, c"Create", base as usize) });
 }
 
 #[test]

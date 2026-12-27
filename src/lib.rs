@@ -78,6 +78,11 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
                 );
                 device::EXPAND_WINDOWS.store(true, Relaxed);
             }
+            iat::replace_export(
+                module.cast(),
+                c"Direct3DCreate9",
+                create9 as *const () as usize,
+            );
             let mut hooks = screen::hooks();
             hooks.push(Hook {
                 dll: c"d3d9.dll",
@@ -114,10 +119,20 @@ thread_local! {
     static WRAPPED_LATER: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The function that programs find in this DLL
+/// The function that this DLL exports, until `create9` takes its place in `DllMain`.
+///
+/// Windows has a compatibility layer, which is there in the compatibility modes and whenever Windows
+/// starts a program for the first time. It knows this function by its address, and whoever looks for
+/// it gets a function of the layer. This is where an overlay would put itself, and the calls from
+/// `direct3d_create9` would go past both of them. With another address the layer keeps out of it.
 #[unsafe(no_mangle)]
-#[inline(never)]
 unsafe extern "system" fn Direct3DCreate9(sdk_version: u32) -> Object {
+    black_box(create9 as Direct3DCreate)(sdk_version)
+}
+
+/// The function that programs find under the name of the one above
+#[inline(never)]
+unsafe extern "system" fn create9(sdk_version: u32) -> Object {
     let create: Direct3DCreate = transmute(real(c"Direct3DCreate9"));
     let d3d = create(sdk_version);
     if d3d.is_null() || WRAPPED_LATER.get() {
@@ -135,7 +150,7 @@ unsafe extern "system" fn direct3d_create9(sdk_version: u32) -> Object {
     steam::load_overlay();
     WRAPPED_LATER.set(true);
     // The compiler must not skip the beginning of the function: this is where the overlay is
-    let d3d = black_box(Direct3DCreate9 as Direct3DCreate)(sdk_version);
+    let d3d = black_box(create9 as Direct3DCreate)(sdk_version);
     WRAPPED_LATER.set(false);
     if d3d.is_null() {
         return d3d;

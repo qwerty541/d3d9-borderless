@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A game no longer hangs at the start if somebody else in the process replaces the same method of Direct3D, as overlays do. The two could end up calling each other forever.
+- Overlays appear in the compatibility modes of Windows, too, and when Windows starts a game for the first time. The compatibility layer of Windows gave them another `Direct3DCreate9` than the one that the game used.
 - After the overlay of Steam has been closed, there are no longer two cursors, that of the game and the arrow of Windows. The overlay leaves the arrow in a window class that had no cursor before.
 - A game that records state blocks no longer gets rid of the DLL by accident. Direct3D of Windows brings its own methods back into the device whenever that happens. After a change of the resolution such a game was in regular fullscreen, with a changed display mode.
 
