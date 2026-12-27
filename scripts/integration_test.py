@@ -392,6 +392,8 @@ CASES = [
     ("mode change by a plug-in", (1024, 768),
      "window=1024x768 renderer plugin-mode=1024x768 device=windowed:1024x768"),
     ("another resolution later", (1280, 720), CHANGE_RESOLUTION),
+    ("first resolution again", (1024, 768), CHANGE_RESOLUTION
+     + " frames=5 mode=1024x768 resize=1024x768 reset=windowed:1024x768"),
     ("tiny device next to the main one", (1024, 768),
      "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5 tiny-device"),
     ("16-bit colors", (800, 600), "window=800x600 renderer high-color device=fullscreen:800x600"),
@@ -574,8 +576,12 @@ class Test:
         early = mode_was_changed_too_early(self.desktop, "1024x768")
         self.check_bars("Art of Murder 2 in 16:9", ART_OF_MURDER_IN_16_9,
                         modes=early, launcher="1024x768")
-        self.check_bars("Art of Murder 2 in a wide window", OPTION + ART_OF_MURDER_IN_A_WINDOW
-                        + "client=1280x720 reset=windowed:1280x720 tiny-device bars")
+        in_a_wide_window = "client=1280x720 reset=windowed:1280x720 tiny-device bars"
+        self.check_bars("Art of Murder 2 in a wide window",
+                        OPTION + ART_OF_MURDER_IN_A_WINDOW + in_a_wide_window)
+        # It does not do that, but others could
+        self.check_bars("Art of Murder 2 in a window that changes the mode",
+                        OPTION + ART_OF_MURDER_IN_A_WINDOW + "mode=1280x720 " + in_a_wide_window)
 
     def check_bars(self, case, steps, **kwargs):
         """The game draws a 4:3 picture in the middle of a wide screen, and black bars at its
