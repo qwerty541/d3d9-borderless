@@ -66,7 +66,7 @@ jobs:
             exit 1
           fi
           readme="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY#installation"
-          printf '\nWhere to put the file: [installation](%s).\n' "$readme" >> notes.md
+          printf '\nWhich file to take and where to put it: [installation](%s).\n' "$readme" >> notes.md
 
           # A draft is replaced, a published release is never touched.
           case "$(gh release view "$version" --json isDraft --jq .isDraft 2> /dev/null)" in
@@ -76,5 +76,9 @@ jobs:
               exit 1
               ;;
           esac
-          gh release create "$version" target/i686-pc-windows-msvc/release/d3d9.dll \
+          # The same file under its second name. Windows hides the extensions of files, so players
+          # who had to rename a copy could end up with winmm.dll.dll.
+          folder=target/i686-pc-windows-msvc/release
+          cp "$folder/d3d9.dll" "$folder/winmm.dll"
+          gh release create "$version" "$folder/d3d9.dll" "$folder/winmm.dll" \
             --draft --title "$version" --notes-file notes.md --target "$GITHUB_SHA"
