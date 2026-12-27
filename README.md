@@ -8,6 +8,7 @@ window that covers the whole monitor instead:
 - the display mode never changes;
 - the picture is as large as possible and keeps its aspect ratio, with black bars around;
 - clicks land where they should, and the cursor does not get lost in the black bars;
+- overlays such as that of Steam have the resolution of the monitor, and not that of the game;
 - Alt+Tab works as with any other window.
 
 Unlike wrappers that only replace Direct3D, it also handles games that switch the display mode by themselves.
@@ -43,15 +44,16 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | No log file | The DLL was not loaded: it is in the wrong folder, or the game does not use Direct3D 9 |
 | `1024x768 requested …, ignored` | The game tried to change the display mode |
 | `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored, but the icons on the desktop may have moved. A windowed mode of the game may help, with `-d3d9-borderless` |
-| `ok, the device is windowed` | Direct3D has accepted the borderless window |
+| `ok, the device is windowed` | Direct3D has accepted the borderless window. The size of the back buffer is on the same line: it is that of the monitor, whatever the resolution of the game is |
+| `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
 | `a regular window, left alone` | The game runs in a window. Add `-d3d9-borderless` to its launch options to let that window cover the monitor |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse |
 | `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
 | `CreateDevice goes to … first` | One of these modules is between the game and Direct3D, as an overlay has to be |
 
-If there is sound but no picture during videos, the game probably draws them without Direct3D. This is not supported
-yet, see the [limitations](docs/technical-overview.md#limitations).
+If videos are small and in the upper left corner, the game draws them without Direct3D. This is not supported yet, see
+the [limitations](docs/technical-overview.md#limitations).
 
 If something else is wrong, please [report a bug](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml)
 with the log file.
@@ -66,8 +68,10 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | [`src/screen.rs`](src/screen.rs) | Windows functions as the game sees them: display mode, window size, mouse |
 | [`src/factory.rs`](src/factory.rs) | The Direct3D object that the game gets instead of the real one |
 | [`src/device.rs`](src/device.rs) | Direct3D methods that turn fullscreen into a window |
+| [`src/back_buffer.rs`](src/back_buffer.rs) | What the game draws into, and how it gets to the monitor |
 | [`src/window.rs`](src/window.rs) | The borderless window and the mapping of coordinates |
 | [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
+| [`src/d3d9.rs`](src/d3d9.rs) | The structures and methods of Direct3D 9 |
 | [`src/steam.rs`](src/steam.rs) | The overlay of Steam, if it has got lost on the way |
 | [`src/log.rs`](src/log.rs) | The log file |
 

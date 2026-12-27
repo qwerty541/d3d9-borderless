@@ -5,13 +5,12 @@
 //! in there, it would take that for one more original, and the two would call each other forever.
 //! So the real object stays as Direct3D has made it, and only the game gets to see this one.
 
-use crate::com;
 use crate::com::Object;
+use crate::d3d9::PresentParams;
+use crate::d3d9::direct3d;
 use crate::device;
-use crate::device::PresentParams;
 use std::arch::naked_asm;
 use std::ffi::c_void;
-use std::mem::transmute;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::core::HRESULT;
 
@@ -40,7 +39,6 @@ macro_rules! forward_all {
     ($($method:literal)+) => { [$(forward::<$method> as *const ()),+] };
 }
 
-const QUERY_INTERFACE: usize = 0;
 /// The last five are those of `IDirect3D9Ex`, in case somebody asks for this interface
 const METHODS: usize = 22;
 
@@ -51,8 +49,8 @@ unsafe impl Sync for Vtable {}
 
 static VTABLE: Vtable = {
     let mut methods = forward_all!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21);
-    methods[QUERY_INTERFACE] = query_interface as *const ();
-    methods[device::CREATE_DEVICE] = create_device as *const ();
+    methods[direct3d::query_interface::INDEX] = query_interface as *const ();
+    methods[direct3d::create_device::INDEX] = create_device as *const ();
     Vtable(methods)
 };
 
@@ -74,10 +72,8 @@ unsafe extern "system" fn query_interface(
     id: *const c_void,
     out: *mut Object,
 ) -> HRESULT {
-    type Method = unsafe extern "system" fn(Object, *const c_void, *mut Object) -> HRESULT;
     let real = real(this);
-    let method: Method = transmute(com::original(real, QUERY_INTERFACE));
-    let hr = method(real, id, out);
+    let hr = direct3d::query_interface(real, id, out);
     if hr >= 0 && *out == real {
         *out = this;
     }

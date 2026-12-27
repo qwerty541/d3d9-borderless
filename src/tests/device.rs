@@ -1,16 +1,25 @@
 //! What Direct3D and the game get to see when a device is created, reset and used.
 
+use crate::com::Object;
+use crate::d3d9::LOCKABLE_BACK_BUFFER;
+use crate::d3d9::PresentParams;
+use crate::d3d9::device as methods;
 use crate::device::EXPAND_WINDOWS;
-use crate::device::PresentParams;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
+use crate::tests::fake_d3d::Call;
+use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
+use crate::tests::fake_d3d::Frame;
 use crate::tests::fake_d3d::INVALID_CALL;
+use crate::tests::fake_d3d::X8R8G8B8;
+use crate::tests::fake_d3d::describe;
 use crate::tests::fake_d3d::viewport;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::primary_monitor;
 use crate::window;
 use crate::window::Role;
 use crate::window::pack;
@@ -28,9 +37,32 @@ use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE;
 
-const X8R8G8B8: u32 = 22;
+const R5G6B5: u32 = 23;
+const D24S8: u32 = 75;
 const INTERVAL_ONE: u32 = 1;
 const INTERVAL_TWO: u32 = 2;
+
+/// A frame of a device that is left alone
+const AS_IT_IS: Frame = Frame {
+    window: null_mut(),
+    place: None,
+};
+
+/// A frame that gets into its place in the borderless window. A game in the resolution of the monitor
+/// does not need another back buffer, and tests do not know how large the monitor is.
+fn borderless() -> Frame {
+    let view = window::current().expect("no borderless window");
+    if view.stretched {
+        return Frame {
+            window: view.window(),
+            place: None,
+        };
+    }
+    Frame {
+        window: null_mut(),
+        place: Some(edges(view.picture_in_window())),
+    }
+}
 
 fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
     PresentParams {
@@ -44,7 +76,7 @@ fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
         window,
         windowed: 1,
         auto_depth_stencil: 1,
-        depth_stencil_format: 75,
+        depth_stencil_format: D24S8,
         flags: 0,
         refresh_rate: 0,
         interval: INTERVAL_ONE,
@@ -99,7 +131,7 @@ fn device_for_the_whole_screen_is_recognized() {
 fn fullscreen_device_becomes_a_windowed_one() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(1024, 768, game.0);
+    let mut params = fullscreen(800, 600, game.0);
     params.interval = INTERVAL_TWO;
     let device = d3d.create_device(game.0, &mut params).unwrap();
     let view = window::current().expect("no borderless window");
@@ -107,17 +139,263 @@ fn fullscreen_device_becomes_a_windowed_one() {
     let [got] = d3d.requests()[..] else {
         panic!("one device was needed")
     };
-    assert_eq!((got.width, got.height), (1024, 768));
-    assert_eq!((got.windowed, got.window), (1, view.canvas));
+    let (width, height) = view.monitor_size();
+    assert_eq!((got.width, got.height), (width as u32, height as u32));
+    assert_eq!((got.windowed, got.window), (1, game.0));
     // Neither of the two works in a window
     assert_eq!((got.refresh_rate, got.interval), (0, INTERVAL_ONE));
 
     // The game keeps the structure for the next Reset, so it must find its own values there, next
     // to those that Direct3D has filled in
+    assert_eq!((params.width, params.height), (800, 600));
     assert_eq!((params.windowed, params.window), (0, game.0));
     assert_eq!((params.refresh_rate, params.interval), (60, INTERVAL_TWO));
+    assert_eq!((params.format, params.auto_depth_stencil), (X8R8G8B8, 1));
     assert_eq!(params.back_buffers, 1);
-    assert_eq!(device.present(), view.canvas);
+    assert_eq!(device.present(), borderless());
+}
+
+/// There is nothing to stretch, and the game draws right into the real back buffer
+#[test]
+fn game_in_the_resolution_of_the_monitor_has_the_real_back_buffer() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let (_, monitor) = primary_monitor();
+    let (w, h) = (monitor.right as u32, monitor.bottom as u32);
+    let device = d3d.create_device(game.0, &mut fullscreen(w, h, game.0));
+    let device = device.unwrap();
+    let got = d3d.requests()[0];
+    assert_eq!((got.width, got.height, got.format), (w, h, X8R8G8B8));
+    assert_eq!(targets_created(&d3d), []);
+    let shown = Frame {
+        window: game.0,
+        place: None,
+    };
+    assert_eq!(device.present(), shown);
+
+    // The next mode may be another one
+    device.reset(&mut fullscreen(600, 600, game.0));
+    assert_eq!(targets_created(&d3d), [(0, 0)]);
+    assert_eq!(device.present(), borderless());
+    assert_eq!(device.release(), (0, 0));
+}
+
+fn devices_released(d3d: &Direct3D) -> usize {
+    let released = |call| matches!(call, Call::ReleaseDevice(0)).then_some(());
+    d3d.calls(|_, call| released(call)).len()
+}
+
+/// The render targets that the DLL has created, with the number of samples and whether they can be
+/// locked
+fn targets_created(d3d: &Direct3D) -> Vec<(u32, i32)> {
+    d3d.calls(|_, call| match call {
+        Call::CreateRenderTarget(samples, lockable) => Some((samples, lockable)),
+        _ => None,
+    })
+}
+
+/// What has been copied from one surface to another, as (from, to)
+fn copies(d3d: &Direct3D) -> Vec<(Object, Object)> {
+    d3d.calls(|_, call| match call {
+        Call::StretchRect(from, to, _) => Some((from, to)),
+        _ => None,
+    })
+}
+
+#[test]
+fn game_finds_the_back_buffer_that_it_has_asked_for() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    params.format = R5G6B5;
+    params.flags = LOCKABLE_BACK_BUFFER;
+    params.back_buffers = 2;
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+
+    let back_buffer = device.back_buffer(0).unwrap();
+    assert_eq!(describe(back_buffer), ((800, 600), R5G6B5, 0));
+    assert_eq!(targets_created(&d3d), [(0, 1)]);
+    assert_eq!(device.back_buffer(1), Ok(back_buffer));
+    assert_eq!(device.back_buffer(2), Err(INVALID_CALL));
+    let chain = |device: &Device| device.back_buffer_of_chain();
+    assert_eq!(chain(&device), (back_buffer, (800, 600)));
+
+    // As after a real CreateDevice, the game can begin to draw right away
+    let ([target, ..], depth, viewport, scissor) = device.state();
+    assert_eq!(target, back_buffer);
+    assert_eq!(describe(depth), ((800, 600), D24S8, 0));
+    assert_eq!((viewport, scissor), ([0, 0, 800, 600], (0, 0, 800, 600)));
+    assert!(device.has_depth_test());
+
+    // The real one does not need any of this
+    let got = d3d.requests()[0];
+    assert_eq!((got.format, got.auto_depth_stencil, got.flags), (0, 0, 0));
+
+    // Another one after a reset. A windowed device may leave the format to Direct3D.
+    request_mode(640, 480);
+    params = windowed(640, 480, game.0);
+    params.format = 0;
+    assert_eq!(device.reset(&mut params), 0);
+    let back_buffer = device.back_buffer(0).unwrap();
+    assert_eq!(describe(back_buffer), ((640, 480), X8R8G8B8, 0));
+    assert_eq!(targets_created(&d3d), [(0, 1), (0, 0)]);
+    assert_eq!(chain(&device), (back_buffer, (640, 480)));
+}
+
+/// Most games go on from where they were before `Present`
+#[test]
+fn frame_is_copied_and_the_game_does_not_notice() {
+    let _guard = exclusive();
+    for auto_depth_stencil in [1, 0] {
+        let (game, d3d) = (GameWindow::new(), Direct3D::new());
+        let mut params = PresentParams {
+            auto_depth_stencil,
+            ..fullscreen(600, 600, game.0)
+        };
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert_eq!(device.has_depth_test(), auto_depth_stencil == 1);
+        for _ in 0..2 {
+            device.set_viewport((10, 20, 30, 40));
+            device.set_scissor((5, 6, 70, 80));
+            let before = device.state();
+            assert_eq!((before.2, before.3), ([10, 20, 30, 40], (5, 6, 70, 80)));
+            assert_eq!(before.1.is_null(), auto_depth_stencil == 0);
+
+            let copied = copies(&d3d).len();
+            assert_eq!(device.present(), borderless());
+            assert_eq!(device.state(), before);
+            let [(from, _)] = copies(&d3d)[copied..] else {
+                panic!("one copy was expected")
+            };
+            assert_eq!(Ok(from), device.back_buffer(0));
+
+            assert_eq!(device.present_by_chain(), borderless());
+            assert_eq!(device.state(), before);
+            // Next time there is one more target. It is not for overlays, either.
+            device.add_render_target();
+        }
+    }
+}
+
+#[test]
+fn multisampled_frame_is_copied_in_two_steps() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    params.multisample = 4;
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let back_buffer = device.back_buffer(0).unwrap();
+    assert_eq!(describe(back_buffer), ((800, 600), X8R8G8B8, 4));
+    assert_eq!(describe(device.state().1), ((800, 600), D24S8, 4));
+    assert_eq!(targets_created(&d3d), [(4, 0), (0, 0)]);
+    assert_eq!(d3d.requests()[0].multisample, 0);
+
+    let copied = copies(&d3d).len();
+    assert_eq!(device.present(), borderless());
+    let [(first, between), (second, real)] = copies(&d3d)[copied..] else {
+        panic!("two copies were expected")
+    };
+    assert_eq!((first, second), (back_buffer, between));
+    assert_eq!(describe(between), ((800, 600), X8R8G8B8, 0));
+    assert_eq!(describe(real).2, 0);
+}
+
+/// Our own surfaces hold the device, too, but the game must not notice that either
+#[test]
+fn device_ends_when_the_game_gives_it_back() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    params.multisample = 4;
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    device.present();
+    assert_eq!(device.reset(&mut params), 0);
+    device.present();
+    assert_eq!(device.release(), (0, 0));
+
+    // The same after a change to a regular window
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    assert_eq!(device.reset(&mut windowed(300, 200, game.0)), 0);
+    assert_eq!(device.present(), AS_IT_IS);
+    assert_eq!(device.release(), (0, 0));
+}
+
+/// Overlays create objects, too, and give them back as soon as nobody else holds the device
+#[test]
+fn overlay_can_see_that_the_game_is_done() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let what_the_overlay_sees = || {
+        let left = d3d.calls(|_, call| match call {
+            Call::ReleaseDevice(left) => Some(left),
+            _ => None,
+        });
+        *left.last().unwrap()
+    };
+    d3d.will_meet_an_overlay();
+    // From a regular window to a borderless one and back, and the end can come at any time
+    let sizes: &[&[(u32, u32)]] = &[&[(800, 600)], &[(300, 200), (800, 600)], &[(800, 600); 2]];
+    for sizes in sizes {
+        let device = d3d.create_device(game.0, &mut windowed(300, 200, game.0));
+        let device = device.unwrap();
+        device.present();
+        for &(w, h) in *sizes {
+            assert_eq!(device.reset(&mut fullscreen(w, h, game.0)), 0);
+            device.present();
+            device.present();
+        }
+        assert_eq!(device.release(), (1, 1));
+        assert_eq!(what_the_overlay_sees(), 1);
+        d3d.will_meet_an_overlay();
+    }
+}
+
+/// Direct3D of Windows brings back its own methods whenever a state block is recorded
+#[test]
+fn state_blocks_do_not_undo_anything() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let back_buffer = device.back_buffer(0);
+    device.record_state_block();
+    assert_eq!(device.back_buffer(0), back_buffer);
+    assert_eq!(device.present(), borderless());
+    assert_eq!(device.reset(&mut params), 0);
+    assert_eq!(device.release(), (0, 0));
+}
+
+/// Not every device can do that. Then Direct3D itself stretches the frames, as large as they are.
+#[test]
+fn canvas_is_there_if_the_game_cannot_have_its_own_back_buffer() {
+    let _guard = exclusive();
+    for refused in [
+        methods::create_render_target::INDEX,
+        methods::stretch_rect::INDEX,
+    ] {
+        let (game, d3d) = (GameWindow::new(), Direct3D::new());
+        d3d.will_refuse(refused);
+        let mut params = fullscreen(600, 600, game.0);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        let canvas = window::current().unwrap().canvas;
+        assert!(!canvas.is_null());
+
+        let [_, got] = d3d.requests()[..] else {
+            panic!("the second attempt was expected to work")
+        };
+        assert_eq!(devices_released(&d3d), 1, "the first attempt");
+        assert_eq!((got.width, got.format), (600, X8R8G8B8));
+        assert_eq!((got.window, got.auto_depth_stencil), (canvas, 1));
+        assert_eq!(params.window, game.0);
+        let shown = Frame {
+            window: canvas,
+            place: None,
+        };
+        assert_eq!(device.present(), shown);
+        assert_eq!(device.reset(&mut params), 0);
+        assert_eq!(device.present(), shown);
+        assert_eq!(device.release(), (0, 0));
+    }
 }
 
 #[test]
@@ -131,7 +409,7 @@ fn regular_window_is_left_alone() {
     let got = d3d.requests()[0];
     assert_eq!((got.width, got.height, got.window), (800, 600, game.0));
     for _ in 0..40 {
-        assert!(device.present().is_null());
+        assert_eq!(device.present(), AS_IT_IS);
     }
     assert_eq!(device.set_cursor_position(10, 20), (10, 20));
 }
@@ -146,14 +424,14 @@ fn window_gets_the_whole_screen_if_the_player_wants_that() {
     let device = d3d.create_device(game.0, &mut params).unwrap();
     let view = window::current().expect("no borderless window");
     assert_eq!((view.game, view.role), ((1024, 768), Role::Window));
-    assert_eq!(d3d.requests()[0].window, view.canvas);
-    assert_eq!((params.window, device.present()), (game.0, view.canvas));
+    assert_eq!(d3d.requests()[0].window, view.window());
+    assert_eq!((params.window, device.present()), (game.0, borderless()));
 
     // Another size, and then the size of the window in the eyes of the game
     for size in [(1280, 720), (0, 0)] {
         device.reset(&mut windowed(size.0, size.1, game.0));
         assert_eq!(window::current().unwrap().game, (1280, 720));
-        assert_eq!(device.present(), view.canvas);
+        assert_eq!(device.present(), borderless());
     }
 
     // The game goes fullscreen and comes back
@@ -177,13 +455,13 @@ fn only_one_window_gets_the_whole_screen() {
     assert!(view.is_none());
 
     let (main, view) = create(&game, 0);
-    let canvas = view.expect("no borderless window").canvas;
+    assert_eq!(view.expect("no borderless window").root, game.0);
     let (_tiny, _) = create(&other, 8);
     let (second, view) = create(&other, 600);
-    assert_eq!(view.unwrap().canvas, canvas);
-    assert_eq!(main.present(), canvas);
+    assert_eq!(view.unwrap().root, game.0);
+    assert_eq!(main.present(), borderless());
     for _ in 0..40 {
-        assert!(second.present().is_null());
+        assert_eq!(second.present(), AS_IT_IS);
     }
 
     // The screen is free again
@@ -193,7 +471,7 @@ fn only_one_window_gets_the_whole_screen() {
     }
     let view = window::current().unwrap();
     assert_eq!((view.root, view.game), (other.0, (600, 600)));
-    assert_eq!(second.present(), view.canvas);
+    assert_eq!(second.present(), borderless());
 }
 
 /// What the player of Virtools does: it switches the display mode and creates a windowed device
@@ -205,17 +483,17 @@ fn windowed_device_of_the_requested_mode_covers_the_screen() {
     let mut params = windowed(1024, 768, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
     let view = window::current().expect("no borderless window");
-    assert_eq!(d3d.requests()[0].window, view.canvas);
-    assert_eq!(device.present(), view.canvas);
+    assert_eq!(d3d.requests()[0].window, view.window());
+    assert_eq!(device.present(), borderless());
 
     // The same size again, then another mode
     device.reset(&mut params);
-    assert_eq!(device.present(), view.canvas);
+    assert_eq!(device.present(), borderless());
     request_mode(1280, 720);
     let mut params = windowed(1280, 720, game.0);
     device.reset(&mut params);
     assert_eq!(window::current().unwrap().game, (1280, 720));
-    assert_eq!(device.present(), view.canvas);
+    assert_eq!(device.present(), borderless());
 }
 
 /// The window is already as large as the monitor by the time of Reset, but the game does not know
@@ -243,7 +521,7 @@ fn tiny_device_does_not_disturb_the_main_one() {
     request_mode(1024, 768);
     let mut params = windowed(1024, 768, game.0);
     let main = d3d.create_device(game.0, &mut params).unwrap();
-    let view = window::current().expect("no borderless window");
+    let expected = borderless();
 
     for (focus, window, size) in [
         (game.0, null_mut(), 8),
@@ -256,14 +534,14 @@ fn tiny_device_does_not_disturb_the_main_one() {
         assert_eq!((got.width, got.window), (size, window));
 
         let now = window::current().expect("the borderless window is gone");
-        assert_eq!((now.root, now.canvas), (game.0, view.canvas));
-        assert_eq!(main.present(), view.canvas);
+        assert_eq!((now.root, now.game), (game.0, (1024, 768)));
+        assert_eq!(main.present(), expected);
         // The tiny device goes on by itself
-        assert!(tiny.present().is_null());
+        assert_eq!(tiny.present(), AS_IT_IS);
         assert_eq!(tiny.set_cursor_position(5, 5), (5, 5));
         tiny.reset(&mut params);
         drop(tiny);
-        assert_eq!(main.present(), view.canvas);
+        assert_eq!(main.present(), expected);
     }
 }
 
@@ -278,23 +556,10 @@ fn main_device_can_go_back_to_a_regular_window() {
     device.reset(&mut windowed(800, 600, game.0));
     assert!(window::current().is_none());
     assert_eq!(d3d.requests()[1].window, game.0);
-    assert!(device.present().is_null());
+    assert_eq!(device.present(), AS_IT_IS);
 
     device.reset(&mut params);
     assert!(window::current().is_some());
-}
-
-#[test]
-fn state_blocks_do_not_undo_anything() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(1024, 768, game.0);
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    device.record_state_block();
-    let canvas = window::current().expect("no borderless window").canvas;
-    assert_eq!(device.present(), canvas);
-    device.reset(&mut params);
-    assert_eq!(d3d.requests()[1].windowed, 1);
 }
 
 /// Direct3D resizes the window of a fullscreen device, but not that of a windowed one
@@ -322,20 +587,19 @@ fn next_device_decides_what_becomes_of_the_window() {
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
     let mut params = fullscreen(1024, 768, game.0);
     let first = d3d.create_device(game.0, &mut params).unwrap();
-    let canvas = window::current().unwrap().canvas;
     drop(first);
     assert!(window::current().is_some(), "too early to give up");
 
     let mut params = fullscreen(1280, 720, game.0);
     let second = d3d.create_device(game.0, &mut params).unwrap();
-    assert_eq!(window::current().unwrap().canvas, canvas);
-    assert_eq!(second.present(), canvas);
+    assert_eq!(window::current().unwrap().game, (1280, 720));
+    assert_eq!(second.present(), borderless());
     drop(second);
 
     let mut params = windowed(800, 600, game.0);
     let third = d3d.create_device(game.0, &mut params).unwrap();
     assert!(window::current().is_none());
-    assert!(third.present().is_null());
+    assert_eq!(third.present(), AS_IT_IS);
 }
 
 /// Windowed mode does not take every format of the back buffer
@@ -343,13 +607,14 @@ fn next_device_decides_what_becomes_of_the_window() {
 fn refused_format_is_replaced_with_that_of_the_desktop() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    d3d.will_return(&[INVALID_CALL]);
-    let mut params = fullscreen(1024, 768, game.0);
+    d3d.will_return(&[INVALID_CALL; 2]);
+    let mut params = fullscreen(800, 600, game.0);
+    params.format = R5G6B5;
     let _device = d3d.create_device(game.0, &mut params).unwrap();
 
     let formats = d3d.requests().iter().map(|p| p.format).collect::<Vec<_>>();
-    assert_eq!(formats, [X8R8G8B8, 0]);
-    assert_eq!(params.format, X8R8G8B8);
+    assert_eq!(formats, [0, R5G6B5, 0]);
+    assert_eq!(params.format, R5G6B5);
     assert!(window::current().is_some());
 }
 
@@ -358,17 +623,17 @@ fn refused_format_is_replaced_with_that_of_the_desktop() {
 fn real_fullscreen_is_the_last_resort() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    d3d.will_return(&[INVALID_CALL, INVALID_CALL]);
-    let mut params = fullscreen(1024, 768, game.0);
+    d3d.will_return(&[INVALID_CALL; 3]);
+    let mut params = fullscreen(800, 600, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
-    let got = d3d.requests()[2];
+    let got = d3d.requests()[3];
     assert_eq!((got.windowed, got.window), (0, game.0));
     assert_eq!((got.refresh_rate, got.format), (60, X8R8G8B8));
     assert!(window::current().is_none());
-    assert!(device.present().is_null());
+    assert_eq!(device.present(), AS_IT_IS);
 
     // The answer to the last attempt is the answer to the game
-    d3d.will_return(&[INVALID_CALL; 3]);
+    d3d.will_return(&[INVALID_CALL; 4]);
     assert_eq!(device.reset(&mut params), INVALID_CALL);
 }
 
@@ -385,15 +650,21 @@ fn display_mode_can_be_requested_after_the_device() {
     for _ in 0..30 {
         device.present();
     }
+    // The back buffer remains what it is until the next Reset
     let view = window::current().expect("no borderless window");
-    assert_eq!(device.present(), view.canvas);
+    assert!(view.stretched);
+    assert_eq!(device.present(), borderless());
+    let back_buffer = device.back_buffer(0).unwrap();
+    assert_eq!(describe(back_buffer).0, (1024, 768));
 }
 
-/// A frame that was on its way to the window can land on the bars after they have been painted
+/// A frame that was on its way to the window can land on the bars after they have been painted. This
+/// matters only if the bars are not a part of the frames.
 #[test]
 fn bars_are_black_even_if_a_frame_comes_late() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    d3d.will_refuse(methods::create_render_target::INDEX);
     // A square picture leaves bars on every monitor
     let mut params = fullscreen(600, 600, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();

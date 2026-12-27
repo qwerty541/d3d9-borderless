@@ -3,6 +3,7 @@
 use crate::com::Object;
 use crate::device::EXPAND_WINDOWS;
 use crate::screen;
+use crate::steam::IS_USING_MOUSE;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
@@ -46,6 +47,7 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     // A failed test poisons the lock, which means nothing to the next one
     let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     EXPAND_WINDOWS.store(false, Relaxed);
+    IS_USING_MOUSE.store(0, Relaxed);
     unsafe {
         window::leave();
         screen::change_display_settings_a(null(), 0);
@@ -56,6 +58,18 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
 /// The method that a program gets when it calls the object
 pub unsafe fn method(object: Object, index: usize) -> usize {
     *(*(object as *const *const usize)).add(index)
+}
+
+/// Makes the DLL believe that the overlay of Steam is open, or that it is closed
+pub fn set_overlay_of_steam(open: bool) {
+    extern "C" fn yes() -> u8 {
+        1
+    }
+    extern "C" fn no() -> u8 {
+        0
+    }
+    let answer = if open { yes } else { no } as extern "C" fn() -> u8;
+    IS_USING_MOUSE.store(answer as usize, Relaxed);
 }
 
 /// (left, top, right, bottom), because `RECT` can neither be compared nor printed
@@ -78,6 +92,8 @@ pub fn view(monitor: RECT, game: (i32, i32)) -> View {
         root: null_mut(),
         target: null_mut(),
         canvas: null_mut(),
+        stretched: false,
+        arranged: false,
         role: Role::Screen,
         game,
         monitor,
@@ -210,10 +226,16 @@ impl GameWindow {
     }
 
     pub fn enter_as(&self, role: Role, game: (i32, i32)) -> View {
-        let canvas = unsafe { window::enter(self.0, primary_monitor().0, game, role) };
-        let view = window::current().expect("no borderless window");
-        assert_eq!(canvas, Some(view.canvas));
-        view
+        let monitor = primary_monitor().0;
+        let view = unsafe { window::enter(self.0, monitor, game, role, false) };
+        view.expect("no borderless window")
+    }
+
+    /// The same for a device whose frames Direct3D is going to stretch
+    pub fn enter_stretched(&self, game: (i32, i32)) -> View {
+        let monitor = primary_monitor().0;
+        let view = unsafe { window::enter(self.0, monitor, game, Role::Screen, true) };
+        view.expect("no borderless window")
     }
 }
 

@@ -7,8 +7,10 @@
 //! - `screen`: the Windows functions as the game sees them (display mode, window size, mouse);
 //! - `factory`: the Direct3D object that the game gets instead of the real one;
 //! - `device`: the Direct3D methods that turn fullscreen into a window;
+//! - `back_buffer`: what the game draws into, while the real back buffer is as large as the monitor;
 //! - `window`: the borderless window and the mapping of coordinates;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
+//! - `d3d9`: the structures and methods of Direct3D 9;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
 //! - `log`: the log file.
 //!
@@ -21,7 +23,9 @@
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("32-bit Windows only: build for i686-pc-windows-gnu or i686-pc-windows-msvc");
 
+mod back_buffer;
 mod com;
+mod d3d9;
 mod device;
 mod factory;
 mod iat;

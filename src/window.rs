@@ -1,19 +1,23 @@
 //! The borderless window that covers the monitor, and the mapping between it and the game screen.
 //!
 //! Windows while the game is running:
-//! - `root` is the top-level game window, stretched over the whole monitor, black around the
-//!   picture;
-//! - `target` is the window that the game meant to draw into (`root` itself or its child);
-//! - `canvas` is our own child window, exactly the size of the picture; Direct3D presents into it.
+//! - `root` is the top-level game window, stretched over the whole monitor;
+//! - `target` is the window that the game meant to draw into (`root` itself or its child). It is as
+//!   large as the monitor too, and Direct3D presents into it;
+//! - `canvas` is our own child window, exactly the size of the picture. It is there only if Direct3D
+//!   stretches the frames by itself: it always fills the whole window with them, and the bars would
+//!   be lost.
 //!
 //! Meanwhile the game believes that it runs on, say, a 1024x768 screen with the origin at (0, 0).
 
 use crate::screen;
+use crate::steam;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
@@ -51,7 +55,12 @@ pub enum Role {
 pub struct View {
     pub root: HWND,
     pub target: HWND,
+    /// Null if there is no need for one
     pub canvas: HWND,
+    /// Whether Direct3D stretches the frames by itself
+    pub stretched: bool,
+    /// Whether the windows have been in their places at least once
+    pub arranged: bool,
     pub role: Role,
     /// The resolution that the game asked for
     pub game: (i32, i32),
@@ -72,10 +81,18 @@ static VIEW: RwLock<Option<View>> = RwLock::new(None);
 /// How many more times `clean_bars` has something to do
 static BARS_TO_CLEAN: AtomicU32 = AtomicU32::new(0);
 
+/// Whether there has been a frame since the windows were arranged
+static PICTURE_SHOWN: AtomicBool = AtomicBool::new(false);
+
 /// The current state. Returns a copy so that no lock is held during Windows calls: they may
 /// synchronously re-enter our own window procedure.
 pub fn current() -> Option<View> {
     *VIEW.read().unwrap()
+}
+
+/// Remembers that the window shows a frame now
+pub fn picture_shown() {
+    PICTURE_SHOWN.store(true, Relaxed);
 }
 
 /// The whole game screen in its own coordinates
@@ -117,6 +134,35 @@ fn first_pixel(v: i32, from: i32, to: i32, size: i32) -> i32 {
 impl View {
     pub fn manages(&self, hwnd: HWND) -> bool {
         hwnd == self.root || hwnd == self.target
+    }
+
+    /// The window that the frames go to
+    pub fn window(&self) -> HWND {
+        if self.canvas.is_null() {
+            self.target
+        } else {
+            self.canvas
+        }
+    }
+
+    pub fn monitor_size(&self) -> (i32, i32) {
+        let m = self.monitor;
+        (m.right - m.left, m.bottom - m.top)
+    }
+
+    /// Where the picture is in `target`
+    pub fn picture_in_window(&self) -> RECT {
+        let (m, p) = (self.monitor, self.picture);
+        RECT {
+            left: p.left - m.left,
+            top: p.top - m.top,
+            right: p.right - m.left,
+            bottom: p.bottom - m.top,
+        }
+    }
+
+    pub fn has_bars(&self) -> bool {
+        edges(&self.picture) != edges(&self.monitor)
     }
 
     /// A point on the monitor -> a point on the game screen
@@ -184,8 +230,12 @@ impl View {
             }
             let (mut now, wanted) = (RECT::default(), self.cursor_rect());
             GetClipCursor(&mut now);
-            if edges(&now) != edges(&wanted) {
-                ClipCursor(&wanted);
+            let confined = edges(&now) == edges(&wanted);
+            // The overlay of Steam covers the bars, too
+            match steam::overlay_is_open() {
+                true if confined => _ = ClipCursor(null()),
+                false if !confined => _ = ClipCursor(&wanted),
+                _ => {}
             }
         }
     }
@@ -247,8 +297,15 @@ pub fn client_size(hwnd: HWND) -> (i32, i32) {
     (rect.right, rect.bottom)
 }
 
-/// Makes the game window borderless and returns the canvas that Direct3D should present into
-pub unsafe fn enter(target: HWND, monitor: HMONITOR, game: (i32, i32), role: Role) -> Option<HWND> {
+/// Makes the game window borderless. With `stretched`, Direct3D is going to stretch the frames by
+/// itself.
+pub unsafe fn enter(
+    target: HWND,
+    monitor: HMONITOR,
+    game: (i32, i32),
+    role: Role,
+    stretched: bool,
+) -> Option<View> {
     if IsWindow(target) == 0 {
         return None;
     }
@@ -262,31 +319,31 @@ pub unsafe fn enter(target: HWND, monitor: HMONITOR, game: (i32, i32), role: Rol
         return None;
     }
     let root = GetAncestor(target, GA_ROOT);
-    let old_canvas = current()
-        .map(|view| view.canvas)
-        .filter(|&canvas| IsWindow(canvas) != 0 && GetParent(canvas) == target);
-    let view = View {
+    let before = current().filter(|view| view.target == target);
+    let mut view = View {
         root,
         target,
-        canvas: old_canvas.unwrap_or_default(),
+        canvas: before.map_or(null_mut(), |view| view.canvas),
+        stretched,
+        arranged: before.is_some_and(|view| view.arranged),
         role,
         game,
         monitor: info.rcMonitor,
         picture: fit(info.rcMonitor, game),
         area: whole(game),
     };
+    // Such a game does not need another back buffer than its own, at least for now
+    view.stretched |= view.monitor_size() == game;
     *VIEW.write().unwrap() = Some(view);
 
     subclass(root);
     subclass(target);
-    ask_to_arrange(root, role == Role::Fullscreen);
-
-    let view = current()?;
-    if view.canvas.is_null() {
+    if !ask_to_arrange(root, role == Role::Fullscreen) {
         crate::log!("window {root:p} does not respond");
         leave();
         return None;
     }
+    let view = current()?;
     let p = view.picture;
     crate::log!(
         "windows: root={root:p} target={target:p}{}, picture {}x{} at ({}, {})",
@@ -300,16 +357,16 @@ pub unsafe fn enter(target: HWND, monitor: HMONITOR, game: (i32, i32), role: Rol
         p.left,
         p.top
     );
-    Some(view.canvas)
+    Some(view)
 }
 
 /// Windows should be rearranged by the thread that created them, so ask the window procedure to do
-/// it. A thread that is busy for too long leaves the view without a canvas. With `tell`, the game
-/// gets to know its new size, too.
-unsafe fn ask_to_arrange(root: HWND, tell: bool) {
+/// it. A thread that is busy for too long does not do it. With `tell`, the game gets to know its new
+/// size, too.
+unsafe fn ask_to_arrange(root: HWND, tell: bool) -> bool {
     let message = arrange_message();
     let (flags, timeout) = (SMTO_NORMAL, 3000);
-    SendMessageTimeoutW(root, message, tell as usize, 0, flags, timeout, null_mut());
+    SendMessageTimeoutW(root, message, tell as usize, 0, flags, timeout, null_mut()) != 0
 }
 
 /// Gives the picture another size
@@ -354,9 +411,8 @@ const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU;
 const FRAME_EX: u32 = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE;
 
 /// Runs on the thread that owns the windows, see `ask_to_arrange`
-unsafe fn arrange(mut view: View, tell: bool) {
-    let (m, p) = (view.monitor, view.picture);
-    let (w, h) = (m.right - m.left, m.bottom - m.top);
+unsafe fn arrange(view: View, tell: bool) {
+    let (m, (w, h)) = (view.monitor, view.monitor_size());
     // A window that is in place already does not have to be moved, and must not look as if the game
     // were moving it
     let flags = |hwnd| {
@@ -396,10 +452,37 @@ unsafe fn arrange(mut view: View, tell: bool) {
         child = GetAncestor(child, GA_PARENT);
     }
 
-    let (x, y) = (p.left - m.left, p.top - m.top);
-    let (w, h) = (p.right - p.left, p.bottom - p.top);
-    if view.canvas.is_null() {
-        let class = w!("D3D9BorderlessCanvas");
+    let canvas = arrange_canvas(&view);
+    if let Some(view) = VIEW.write().unwrap().as_mut() {
+        view.canvas = canvas;
+        view.arranged = true;
+    }
+    PICTURE_SHOWN.store(false, Relaxed);
+    if !view.arranged {
+        SetForegroundWindow(view.root);
+    }
+    InvalidateRect(view.root, null(), 1);
+    // By the second time every frame from before is through
+    BARS_TO_CLEAN.store(if canvas.is_null() { 0 } else { 2 }, Relaxed);
+    view.confine_cursor();
+    if tell {
+        tell_size(view.root, view.game);
+        tell_size(view.target, view.game);
+    }
+}
+
+/// Puts the canvas where the picture should be. Returns null if there is no need for one.
+unsafe fn arrange_canvas(view: &View) -> HWND {
+    let class = w!("D3D9BorderlessCanvas");
+    let old = FindWindowExW(view.target, null_mut(), class, null());
+    if !view.stretched || !view.has_bars() {
+        ShowWindow(old, SW_HIDE);
+        return null_mut();
+    }
+    let place = view.picture_in_window();
+    let (x, y) = (place.left, place.top);
+    let (w, h) = (place.right - x, place.bottom - y);
+    if old.is_null() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(DefWindowProcW),
             lpszClassName: class,
@@ -407,7 +490,7 @@ unsafe fn arrange(mut view: View, tell: bool) {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        view.canvas = CreateWindowExW(
+        CreateWindowExW(
             WS_EX_NOPARENTNOTIFY,
             class,
             null(),
@@ -421,19 +504,10 @@ unsafe fn arrange(mut view: View, tell: bool) {
             null_mut(),
             null_mut(),
             null(),
-        );
-        *VIEW.write().unwrap() = Some(view);
-        SetForegroundWindow(view.root);
+        )
     } else {
-        SetWindowPos(view.canvas, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
-    }
-    InvalidateRect(view.root, null(), 1);
-    // By the second time every frame from before is through
-    BARS_TO_CLEAN.store(2, Relaxed);
-    view.confine_cursor();
-    if tell {
-        tell_size(view.root, view.game);
-        tell_size(view.target, view.game);
+        SetWindowPos(old, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
+        old
     }
 }
 
@@ -610,8 +684,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
     }
 
     match msg {
-        // Mouse coordinates in messages
-        WM_MOUSEFIRST..=WM_MOUSELAST => {
+        // Mouse coordinates in messages. If the overlay of Steam is behind this procedure, it needs
+        // the real ones.
+        WM_MOUSEFIRST..=WM_MOUSELAST if !steam::overlay_is_open() => {
             let mut p = POINT {
                 x: lp as i16 as i32,
                 y: (lp >> 16) as i16 as i32,
@@ -679,7 +754,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             }
         }
         WM_ERASEBKGND => {
-            paint_black(hwnd, wp as HDC);
+            // The picture may be right in this window, and would be gone until the next frame
+            let has_picture = hwnd == view.window() && PICTURE_SHOWN.load(Relaxed);
+            if !has_picture {
+                paint_black(hwnd, wp as HDC);
+            }
             return 1;
         }
         WM_ACTIVATEAPP if wp == 0 => {

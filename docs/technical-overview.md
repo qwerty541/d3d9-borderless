@@ -6,6 +6,7 @@ This document explains how the DLL works and why it works that way. The [README]
 - [Getting into the process](#getting-into-the-process)
 - [Replacing Windows functions](#replacing-windows-functions)
 - [Replacing Direct3D methods](#replacing-direct3d-methods)
+- [The back buffer](#the-back-buffer)
 - [Windows on the monitor](#windows-on-the-monitor)
 - [Coordinates and the cursor](#coordinates-and-the-cursor)
 - [What the game believes](#what-the-game-believes)
@@ -60,12 +61,14 @@ sequenceDiagram
     P->>S: Direct3DCreate9
     P-->>G: a wrapper with another CreateDevice
     G->>P: CreateDevice(1024x768)
-    P->>W: rearranges the windows, creates the canvas
-    P->>S: CreateDevice(1024x768, windowed, canvas)
+    P->>W: rearranges the windows
+    P->>S: CreateDevice(1920x1080, windowed)
+    P->>S: CreateRenderTarget(1024x768)
     P-->>G: a device, "fullscreen" as requested
     loop every frame
         G->>P: Present
-        P->>S: Present to the canvas, stretched by Direct3D
+        P->>S: StretchRect to the real back buffer
+        P->>S: Present
     end
 ```
 
@@ -127,10 +130,12 @@ The methods are found by their indices from `d3d9.h`:
 | `IDirect3D9::CreateDevice` | 16 | To turn fullscreen into a window |
 | `IDirect3DDevice9::GetDirect3D` | 6 | To return the wrapper, the object that the game knows |
 | `IDirect3DDevice9::Reset` | 16 | The same as for `CreateDevice`, when the resolution changes |
-| `IDirect3DDevice9::Present` | 17 | To send the frame to the canvas |
+| `IDirect3DDevice9::Present` | 17 | To put the frame into its place, see [The back buffer](#the-back-buffer) |
+| `IDirect3DDevice9::GetBackBuffer` | 18 | To return the back buffer that the game knows |
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
 | `IDirect3DDevice9::Release` | 2 | To know when a device is gone |
+| `IDirect3DSwapChain9::Present`, `GetBackBuffer`, `GetPresentParameters` | 3, 5, 9 | The same for games that use the swap chain of the device |
 
 ### Overlays
 
@@ -162,6 +167,8 @@ So the calls go through everybody once, and the overlay works as in any windowed
 game → this DLL → overlay → Direct3D
 ```
 
+It also finds [a back buffer as large as the monitor](#the-back-buffer) and has all of it to itself.
+
 The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
 GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
 
@@ -176,6 +183,10 @@ If the environment says that Steam has started the game (`SteamOverlayGameId` or
 `GameOverlayRenderer.dll` is not in the process, this DLL loads it from the folder of Steam. The library that games use
 to talk to Steam does the same. The overlay waits for Direct3D to appear, so it has to be there first: it is loaded when
 the game loads its next module or calls `Direct3DCreate9`, whichever comes first.
+
+The library has a function that tells whether the player has opened the overlay, `SteamOverlayIsUsingMouse`. As long as
+it says so, the cursor may leave the picture, because the overlay covers the bars as well, and mouse messages carry
+their real coordinates.
 
 ### Which device is meant for the whole screen
 
@@ -211,19 +222,26 @@ that it wants, so the DLL subtracts the same frame, changes the size of the pict
 
 ### What changes in the parameters
 
-| `D3DPRESENT_PARAMETERS` | Direct3D gets | The game finds after the call |
-| --- | --- | --- |
-| `Windowed` | `TRUE` | Its own value |
-| `hDeviceWindow` | The canvas | Its own value |
-| `FullScreen_RefreshRateInHz` | 0, as a window requires | Its own value |
-| `PresentationInterval` | `ONE`, unless it is one that works in a window | Its own value |
-| `BackBufferWidth`, `BackBufferHeight` | The resolution of the game | The same |
-| Everything else | Unchanged | What Direct3D has written back |
+| `D3DPRESENT_PARAMETERS` | Direct3D gets |
+| --- | --- |
+| `Windowed` | `TRUE` |
+| `hDeviceWindow` | The window of the game, even if the game has only told the focus window |
+| `FullScreen_RefreshRateInHz` | 0, as a window requires |
+| `PresentationInterval` | `ONE`, unless it is one that works in a window |
+| `BackBufferWidth`, `BackBufferHeight` | The size of the monitor |
+| `BackBufferFormat` | `UNKNOWN`, that is, the format of the desktop |
+| `MultiSampleType`, `EnableAutoDepthStencil`, `SwapEffect`, two of the `Flags` | None of them: the game gets all this with [its own back buffer](#the-back-buffer) |
 
-The values in the last column matter because games keep the structure and hand it to the next `Reset`.
+After the call the game finds its own values in the structure, except for what Direct3D fills in. That matters because
+games keep the structure and hand it to the next `Reset`.
 
-If Direct3D refuses, the format of the back buffer is replaced with that of the desktop. If it refuses again, the game
-gets real fullscreen after all: an ugly mode change is better than a game that does not start.
+Direct3D may refuse. Then there are more attempts, each worse than the one before:
+
+1. The game gets the real back buffer, as large as it wants, and Direct3D itself stretches the frames over a window of
+   the size of the picture, the [canvas](#windows-on-the-monitor). Overlays draw into the same back buffer, so they get
+   stretched too.
+2. The same in the format of the desktop.
+3. Real fullscreen: an ugly mode change is better than a game that does not start.
 
 ### More than one device
 
@@ -236,28 +254,72 @@ one device, the *owner*, draws into the borderless window. The rules are:
 - after the owner is released, the next `CreateDevice` decides what becomes of the window. It is not restored right
   away, because games often change the resolution by creating the device anew.
 
+## The back buffer
+
+*`back_buffer.rs`*
+
+The simplest way to stretch the picture is to leave it to Direct3D: `Present` fills any window with the back buffer,
+however small that is. The first versions of this DLL did so. But an overlay draws into the back buffer right before
+that. In a 1024x768 game the overlay of Steam was a 1024x768 one, stretched and blurred together with the picture.
+
+So there are two of them now:
+
+```text
+what the game draws into                    the real back buffer
+┌──────────────────────┐                    ┌────────┬────────────────────┬────────┐
+│                      │                    │        │                    │ 60 FPS │  the overlay
+│       1024x768       │  ── StretchRect →  │ black  │      1440x1080     │ black  │  draws here,
+│                      │                    │        │                    │        │  in 1920x1080
+└──────────────────────┘                    └────────┴────────────────────┴────────┘
+```
+
+The left one is a render target with everything that the game has asked for: size, format, multisampling, a depth buffer
+if it should come along, and access to the memory. It takes the place of the real one as soon as the device is there.
+The game gets it from `GetBackBuffer`, and its size from the swap chain. Direct3D cannot resolve multisampling and
+stretch at the same time, so a multisampled frame makes a stop in a third surface.
+
+`Present` copies the frame, paints the bars black and puts the real back buffer into the place of the render target.
+Then comes the real `Present`, and with it the overlays: whether they ask for the back buffer or take what they find,
+they get the right one. After that everything is as it was: the render targets, the depth buffer, the viewport and the
+scissor rectangle. Most games do not set them again for the next frame.
+
+A game in the resolution of the monitor has nothing to stretch and keeps the real back buffer.
+
+**References.** Everything that belongs to a device holds a reference to it, and the device ends with the last one. The
+game does not know about our surfaces and expects the last `Release` to return zero. So the DLL keeps an account of the
+references that have come without the game: during `CreateDevice` and `Reset`, and during `Present`, where overlays
+create their objects. When nothing else is left, the game is done with the device, and the surfaces go. An overlay waits
+for that moment too, and it has to be the last one: it sees the same count as in any other game.
+
+A `Reset` works only if every such surface is gone, so they are released before and created again after it.
+
 ## Windows on the monitor
 
 *`window.rs`*
 
 ```text
-┌─ root ───────────────────────────────────────────┐  the top-level window of the game: covers
-│        ┌─ canvas ───────────────────────┐        │  the monitor, has no frame, black
+┌─ root ───────────────────────────────────────────┐  root: the top-level window of the game,
+│        ╷                                ╷        │  covers the monitor, has no frame
 │        │                                │        │
-│ black  │   the picture, stretched by    │ black  │  target: the window that the game draws
-│        │   Direct3D from 1024x768       │        │  into, root itself or its child
-│        │   to 1440x1080                 │        │
-│        └────────────────────────────────┘        │  canvas: our child window of target,
-└──────────────────────────────────────────────────┘  exactly the size of the picture
+│ black  │   the picture, stretched       │ black  │  target: the window that the game draws
+│        │   from 1024x768 to 1440x1080   │        │  into, root itself or its child, as large
+│        │                                │        │  as root
+│        ╵                                ╵        │
+└──────────────────────────────────────────────────┘
 ```
 
-Direct3D stretches the back buffer over the whole client area of the window that it presents to. The bars therefore
-need a window that is larger than the picture, and the picture needs a window of its own, the canvas. It is disabled
-(`WS_DISABLED`), so mouse messages pass through it to the game window behind. The game window has `WS_CLIPCHILDREN`, so
-its black background never covers the canvas.
+Direct3D fills the whole client area of `target` with the real back buffer. The background of the window is black, and
+is not painted any more once there is a picture: it would be gone until the next frame.
+
+Sometimes the back buffer cannot be as large as the monitor: Direct3D has refused, or the device has been there before
+the game has changed the display mode, and nobody but the game can reset it. Then Direct3D has to stretch the frames
+after all. The bars need a window that is larger than the picture, and the picture needs a window of its own, the
+*canvas*. It is a child of `target`, exactly the size of the picture, and it is disabled (`WS_DISABLED`), so mouse
+messages pass through it to the game window behind. The game window has `WS_CLIPCHILDREN`, so its black background never
+covers the canvas.
 
 Direct3D draws with a delay, so a frame from before the change can land on the window after it has been painted black.
-`Present` therefore cleans the bars twice more, half a second apart.
+If there is a canvas, `Present` therefore cleans the bars twice more, half a second apart.
 
 A window should only be rearranged by the thread that created it, and `CreateDevice` may be called by another one. The
 window procedure of the game is replaced (*subclassed*), and a private message makes it do the work on the right thread.
@@ -298,17 +360,17 @@ moved since. An error of one pixel would make the view drift all the time.
 For the same reason `SetCursorPos` does nothing if the cursor is already on the requested game pixel. A game pixel
 covers more than one pixel of the monitor, and a slow movement would never get out of it otherwise.
 
-The cursor is confined to the picture while the game window is in the foreground. Windows lifts this limit whenever the
-foreground window changes, so `Present` renews it every 30 frames.
+The cursor is confined to the picture while the game window is in the foreground and the overlay of Steam is closed.
+Windows lifts this limit whenever the foreground window changes, so `Present` renews it every 30 frames.
 
 Some games ask for a wide mode and draw a 4:3 picture in the middle of it, with black bars of their own. To the game
 these bars are a part of the screen, but it may have no idea what to do with the cursor there: in *Art of Murder: Hunt
 for the Puppeteer* the cursor vanishes or flies into a corner. So the cursor is confined to the part between the bars,
 and the positions that the game gets are limited in the same way.
 
-`SetViewport` tells where that part is. A viewport as high as the screen, in the middle of it and at least 5:4 wide means
-a picture between two bars. The game also uses the whole screen in the same frame, to clear the bars and to draw sprites,
-so one such viewport within 30 frames is enough.
+`SetViewport` tells where that part is. A viewport as high as the screen, in the middle of it and at least 5:4 wide
+means a picture between two bars. The game also uses the whole screen in the same frame, to clear the bars and to draw
+sprites, so one such viewport within 30 frames is enough.
 
 ## What the game believes
 
@@ -316,15 +378,16 @@ so one such viewport within 30 frames is enough.
 | --- | --- | --- | --- |
 | Display mode | 1920x1080 | 1024x768 | 1920x1080 |
 | Main window | (0, 0) – (1920, 1080), no frame | (0, 0) – (1024, 768) | (−8, −31) – (1032, 776), with a frame |
-| Client area | 1920x1080, canvas (240, 0) – (1680, 1080) | 1024x768 | 1024x768 |
+| Client area | 1920x1080 | 1024x768 | 1024x768 |
 | Upper left corner of the picture | (240, 0) | (0, 0) | (0, 0) |
+| Back buffer | 1920x1080 | 1024x768 | 1024x768 |
 | Device | Windowed | As requested | As requested |
 
 When the game changes its mode later, it gets the same messages in the same order as on a real screen:
 
 1. `WM_DISPLAYCHANGE` with the new mode, before `ChangeDisplaySettings` returns;
-2. `WM_SIZE` with the new size, when it resizes its window; or during `Reset`, if the device is a fullscreen one, because
-   Direct3D would resize the window by itself.
+2. `WM_SIZE` with the new size, when it resizes its window; or during `Reset`, if the device is a fullscreen one,
+   because Direct3D would resize the window by itself.
 
 The real window does not change its size at that moment, so Windows would send neither of the two.
 
@@ -402,12 +465,14 @@ The game puts back a mode that has never changed, and ends.
 
 ## Tests
 
-- **Unit tests** (`src/tests/`) call the functions one by one. They create real windows, and `fake_d3d.rs` plays the part
-  of Direct3D: it writes down how it is called.
-- **The integration test** (`scripts/integration_test.py`) starts a mock game (`tests/mock_game/`) that goes fullscreen in
-  every way described above, with real devices. Another program looks at the desktop from outside: display mode, colors
-  of pixels, results of clicks. The same game is also run without the DLL, to prove that the test can see a mode change,
-  and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described above.
+- **Unit tests** (`src/tests/`) call the functions one by one. They create real windows, and `fake_d3d.rs` plays the
+  part of Direct3D: it writes down how it is called, and insists on the rules that are easy to break.
+- **The integration test** (`scripts/integration_test.py`) starts a mock game (`tests/mock_game/`) that goes fullscreen
+  in every way described above, with real devices. Another program looks at the desktop from outside: display mode,
+  colors of pixels, results of clicks. The game itself checks on every frame that the back buffer is what it has asked
+  for and that `Present` has not changed anything. The same game is also run without the DLL, to prove that the test can
+  see a mode change, and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described
+  above.
 
 Both run on Windows, and under Wine on Linux. The README has the commands.
 
@@ -421,14 +486,18 @@ launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x7
 
 ## Limitations
 
-- **Anything drawn past Direct3D is hidden by the canvas.** Some games play videos with GDI or DirectDraw right into their
-  window. The sound is there, but the screen shows the last frame or stays black.
+- **Anything drawn past Direct3D is not stretched.** Some games play videos with GDI or DirectDraw right into their
+  window. Such a video keeps its size and is in the upper left corner of the monitor.
 - `EnumDisplaySettings`, `GetDeviceCaps` and `IDirect3DDevice9::GetDisplayMode` still tell the truth about the monitor.
 - A function pointer that a game got before the DLL was loaded leads to the real function.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
-- Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below the
-  picture there may be a text to click on. The bars are not noticed if the game sets its viewports with state blocks.
+- Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below
+  the picture there may be a text to click on. The bars are not noticed if the game sets its viewports with state
+  blocks.
 - A regular window with a menu keeps it, and the picture is too low by the height of the menu.
-- The filter that stretches the picture is chosen by the video driver.
+- If a game changes the display mode after it has created a windowed device, overlays get stretched together with the
+  picture until the next `Reset`.
+- A screenshot of the back buffer, as overlays make it, shows the whole monitor and not only the picture.
+- The picture is stretched with a linear filter, and there is no choice.
 - Windows 10 or later: the Rust standard library does not support older versions.
