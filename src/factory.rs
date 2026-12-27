@@ -1,6 +1,6 @@
 //! The Direct3D object of the game, a wrapper around the real one.
 //!
-//! Programs like Steam put an overlay into a game and replace `CreateDevice`, too. An overlay finds
+//! This DLL may not be alone in the process: overlays replace `CreateDevice`, too. An overlay finds
 //! the method in the vtable of `IDirect3D9`, which all such objects share. If our replacement were
 //! in there, it would take that for one more original, and the two would call each other forever.
 //! So the real object stays as Direct3D has made it, and only the game gets to see this one.

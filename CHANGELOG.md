@@ -18,11 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A game no longer hangs at the start if an overlay is in it, such as that of Steam. The overlay and this DLL replaced the same method of Direct3D and could end up calling each other forever.
+- A game no longer hangs at the start if somebody else in the process replaces the same method of Direct3D, as overlays do. The two could end up calling each other forever.
 
 ### Documentation
 
-- The issue forms ask for the launch options of the game.
+- The tested games have moved from the README to `docs/tested-games.md`, with the platform, the launch options and a comment for each of them.
+- The issue forms ask for the platform and the launch options of the game.
 - Added a security policy and a code of conduct.
 
 ## v0.1.1 (26.12.2026)

@@ -17,6 +17,7 @@ Unlike wrappers that only replace Direct3D, it also handles games that switch th
 1. Download `d3d9.dll` from the [latest release](https://github.com/qwerty541/d3d9-borderless/releases/latest).
 2. Put it into the folder of the program that draws the game. It is not always the one that you start: a launcher may
    start another `.exe` from a subfolder.
+3. Look into the [list of tested games](docs/tested-games.md): some of them need launch options.
 
 To uninstall, delete the file.
 
@@ -29,24 +30,9 @@ that use the same name, such as dgVoodoo2, DXVK or ReShade.
 
 ## Tested games
 
-| Game | Engine | Folder for `d3d9.dll` | Result |
-| --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer (Steam) | Virtools | `player` | Works on Windows 10, with "Save the aspect ratio" on and off. The cursor jumps for a moment when that option is changed, which also happens without the DLL. Needs [launch options](#art-of-murder-hunt-for-the-puppeteer) to keep the desktop icons in place |
-
-If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
+The [list of tested games](docs/tested-games.md) has the folder, the launch options and everything else worth knowing
+about each of them. If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
 whether it works or not.
-
-### Art of Murder: Hunt for the Puppeteer
-
-The game switches the monitor to 1024x768 as soon as it starts, before the DLL is loaded. The DLL puts the desktop mode
-back, but by then Windows may have rearranged the icons on the desktop. In a window the game does not touch the monitor,
-so let it start in one. In Steam, open Properties → General → Launch options and enter:
-
-```bat
-cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless & rem %command%
-```
-
-This starts the game the same way as its `Game.exe` does, but with other options.
 
 ## Troubleshooting
 

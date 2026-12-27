@@ -132,17 +132,18 @@ The methods are found by their indices from `d3d9.h`:
 
 ### Overlays
 
-Steam and other programs load a DLL into the game to draw over its picture. Such an overlay needs the same functions as
-this DLL. It puts a jump to its own code at the beginning of `Direct3DCreate9`, looks into the vtable of the object that
-comes out, and does the same with the `CreateDevice` that it finds there, then with `Reset` and `Present` of the device.
-For each of them it remembers one original.
+This DLL is not always alone. Steam and other programs put an overlay into the game to draw over its picture, and Windows
+itself may step in for the sake of compatibility. They need the same functions as this DLL. An overlay puts a jump to its
+own code at the beginning of `Direct3DCreate9`, looks into the vtable of the object that comes out, and does the same
+with the `CreateDevice` that it finds there, then with `Reset` and `Present` of the device. For each of them it remembers
+one original.
 
-The first versions of this DLL put their own `CreateDevice` into the vtable that all the objects share. The overlay
-found the real method there for the first object and ours for the next one. It took both for originals and remembered
-the last one, so from then on a call never got anywhere:
+The first versions of this DLL put their own `CreateDevice` into the vtable that all the objects share. Somebody like
+that found the real method there for the first object and ours for the next one, took both for originals and remembered
+the last one. From then on a call never got anywhere:
 
 ```text
-game → this DLL → Direct3D, which begins with a jump to the overlay → its original, this DLL → Direct3D → …
+game → this DLL → Direct3D, which begins with a jump to the other → its original, this DLL → Direct3D → …
 ```
 
 The game hung, and the log was full of `CreateDevice`, each time for the canvas from the time before.

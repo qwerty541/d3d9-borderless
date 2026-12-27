@@ -3,7 +3,7 @@
 This document is a checklist for the release process of the `d3d9-borderless` project.
 
 - Ensure that the [CHANGELOG.md](./CHANGELOG.md) contains all unreleased changes and adheres to the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
-- Ensure that the [README.md](./README.md) contains all the necessary information about the new version, including the table of tested games.
+- Ensure that the [README.md](./README.md) contains all the necessary information about the new version, and that the list of [tested games](./docs/tested-games.md) is up to date.
 - Define a new version according to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and update it in the following files:
   - Update the `version` property in [Cargo.toml](./Cargo.toml) to the new version.
   - Rename the `Unreleased` section in [CHANGELOG.md](./CHANGELOG.md) to the new version and current date.
