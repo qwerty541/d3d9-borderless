@@ -2,7 +2,7 @@
 name = "d3d9-borderless"
 version = "0.1.1"
 edition = "2024"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/qwerty541/d3d9-borderless"
 description = "A d3d9.dll proxy that runs old exclusive-fullscreen Direct3D 9 games in a borderless window"
 
