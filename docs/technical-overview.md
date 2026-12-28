@@ -139,13 +139,14 @@ name gets the replacements too.
 | Function | What the game gets |
 | --- | --- |
 | `ChangeDisplaySettings`, `…Ex` (A and W) | Success. The size is remembered as the mode of the game. `CDS_TEST` is not remembered, and `NULL` clears it |
-| `GetSystemMetrics` | The mode of the game for `SM_CXSCREEN` and `SM_CYSCREEN`, the truth for everything else |
-| `GetCursorPos` | The position on the game screen |
+| `EnumDisplaySettings`, `…Ex` (A and W), `GetMonitorInfo` (A and W), `GetDeviceCaps` | The [mode of the game](#what-the-game-believes) in the place of the current one, the truth for everything else |
+| `GetSystemMetrics` | The mode of the game for `SM_CXSCREEN`, `SM_CYSCREEN` and all other values that end at the edge of the screen, the truth for everything else |
+| `GetCursorPos`, `GetCursorInfo`, `GetMessagePos` | The position on the game screen |
 | `SetCursorPos` | Moves the cursor to the matching point of the monitor |
 | `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
 | `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam). With `-d3d9-hide-cursor`, `SetCursor` does [nothing](#coordinates-and-the-cursor) |
 | `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
-| `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window, the truth for other windows. A regular window has its frame around that |
+| `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window and for that of the desktop, the truth for other windows. A regular window has its frame around that |
 | `GetWindowLong` (A and W) | The styles that the game has given to its regular window, the truth for everything else |
 | `LoadLibrary`, `…Ex` (A and W) | The module, with its imports already patched |
 | `GetProcAddress` | A replacement, if there is one |
@@ -171,14 +172,16 @@ The methods are found by their indices from `d3d9.h`:
 | Method | Index | Why |
 | --- | --- | --- |
 | `IDirect3D9::CreateDevice` | 16 | To turn fullscreen into a window |
+| `IDirect3D9::GetAdapterDisplayMode`, `IDirect3DDevice9::GetDisplayMode` | 8, 8 | To return the [display mode](#what-the-game-believes) that the game knows |
 | `IDirect3DDevice9::GetDirect3D` | 6 | To return the wrapper, the object that the game knows |
 | `IDirect3DDevice9::Reset` | 16 | The same as for `CreateDevice`, when the resolution changes |
 | `IDirect3DDevice9::Present` | 17 | To put the frame into its place, see [The back buffer](#the-back-buffer) |
 | `IDirect3DDevice9::GetBackBuffer` | 18 | To return the back buffer that the game knows |
+| `IDirect3DDevice9::GetFrontBufferData` | 33 | To take the picture of the screen that the game expects |
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
 | `IDirect3DDevice9::Release` | 2 | To know when a device is gone |
-| `IDirect3DSwapChain9::Present`, `GetBackBuffer`, `GetPresentParameters` | 3, 5, 9 | The same for games that use the swap chain of the device |
+| `IDirect3DSwapChain9::Present`, `GetFrontBufferData`, `GetBackBuffer`, `GetDisplayMode`, `GetPresentParameters` | 3, 4, 5, 7, 9 | The same for games that use the swap chain of the device |
 
 ### Overlays
 
@@ -290,8 +293,9 @@ that it wants, so the DLL subtracts the same frame, changes the size of the pict
 | `BackBufferFormat` | `UNKNOWN`, that is, the format of the desktop |
 | `MultiSampleType`, `EnableAutoDepthStencil`, `SwapEffect`, two of the `Flags` | None of them: the game gets all this with [its own back buffer](#the-back-buffer) |
 
-After the call the game finds its own values in the structure, except for what Direct3D fills in. That matters because
-games keep the structure and hand it to the next `Reset`.
+After the call the game finds its own values in the structure, except for what Direct3D fills in: the number of back
+buffers, and the format if the game has left it open. That matters because games keep the structure and hand it to the
+next `Reset`.
 
 Direct3D may refuse. Then there are more attempts, each worse than the one before:
 
@@ -342,6 +346,9 @@ they get the right one. After that everything is as it was: the render targets, 
 scissor rectangle. Most games do not set them again for the next frame.
 
 A game in the resolution of the monitor has nothing to stretch and keeps the real back buffer.
+
+Some games take a picture of the screen, for a saved game for example. `GetFrontBufferData` wants a surface as large as
+the display mode, and in a window that would be the whole monitor. So the game gets a copy of its own last frame.
 
 **References.** Everything that belongs to a device holds a reference to it, and the device ends with the last one. The
 game does not know about our surfaces and expects the last `Release` to return zero. So the DLL keeps an account of the
@@ -418,6 +425,15 @@ A window should only be rearranged by the thread that created it, and `CreateDev
 window procedure of the game is replaced (*subclassed*), and a private message makes it do the work on the right thread.
 If that thread is too busy to answer within three seconds, the device is created the way the game wants it.
 
+The game does not hear of any of that. Direct3D also rearranges the window of a fullscreen device without a message, and
+for a good reason: many games answer `WM_SIZE` with `Reset`, and would call it once more in the middle of the first one.
+A windowed device does nothing to its window, so a hidden one stays hidden until the game shows it. A fullscreen device
+shows it at once.
+
+When the game leaves fullscreen by a `Reset` to a regular window, Direct3D gives the window its frame back and leaves it
+as large as the last display mode. This DLL does the same, unless the game has moved or resized the window in the
+meantime: then it gets what the game wanted.
+
 From then on the window procedure also looks after the messages:
 
 | Message | What happens |
@@ -425,6 +441,7 @@ From then on the window procedure also looks after the messages:
 | Mouse messages | Their coordinates are converted to the game screen |
 | `WM_SETCURSOR` | If the overlay of Steam has just been closed, the cursor becomes what the game has made of it. With `-d3d9-hide-cursor` there is none |
 | `WM_SIZE`, `WM_MOVE` | Carry the resolution of the game and (0, 0) |
+| `WM_DISPLAYCHANGE` | Gets lost if it is about the monitor and not about the mode that the game believes in |
 | `WM_WINDOWPOSCHANGING` | The window stays where it is, whatever the game or Windows wants. If the game was resizing it, the game gets the `WM_SIZE` that it expects. In a regular window the picture gets the new size |
 | `WM_WINDOWPOSCHANGED` | The window does not stay topmost |
 | `WM_STYLECHANGING` | The frame does not come back. What the game wanted is remembered |
@@ -474,6 +491,10 @@ overlay of Steam is closed. If the game calls `SetCursor`, it gets the usual ans
 
 ## What the game believes
 
+The game has to get the same answer to every question, or it will put something in the wrong place: the mouse, the menu,
+or a window. The step `look` of the mock game asks them all, and the [integration test](#tests) compares the answers
+with those that the same game gets without the DLL.
+
 | | On the monitor | In the eyes of the game | …if it runs in a regular window |
 | --- | --- | --- | --- |
 | Display mode | 1920x1080 | 1024x768 | 1920x1080 |
@@ -483,13 +504,12 @@ overlay of Steam is closed. If the game calls `SetCursor`, it gets the usual ans
 | Back buffer | 1920x1080 | 1024x768 | 1024x768 |
 | Device | Windowed | As requested | As requested |
 
-When the game changes its mode later, it gets the same messages in the same order as on a real screen:
+The display mode is the one that a fullscreen device has brought along, for as long as this device is there, or else the
+one that the game has set with `ChangeDisplaySettings`.
 
-1. `WM_DISPLAYCHANGE` with the new mode, before `ChangeDisplaySettings` returns;
-2. `WM_SIZE` with the new size, when it resizes its window; or during `Reset`, if the device is a fullscreen one,
-   because Direct3D would resize the window by itself.
-
-The real window does not change its size at that moment, so Windows would send neither of the two.
+The messages come as on a real screen, too, although nothing has changed there: `WM_DISPLAYCHANGE` before
+`ChangeDisplaySettings`, `CreateDevice` or `Reset` returns, and before the last `Release` does, because the mode ends
+together with the device. `WM_SIZE` comes only if the game resizes its window by itself.
 
 A mode that a launcher has set before counts as if the game had asked for it. The game may never mention it again, but
 its next `Reset` still relies on it.
@@ -595,7 +615,7 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
 
 - **Anything drawn past Direct3D is not stretched.** Some games play videos with GDI or DirectDraw right into their
   window. Such a video keeps its size and is in the upper left corner of the monitor.
-- `EnumDisplaySettings`, `GetDeviceCaps` and `IDirect3DDevice9::GetDisplayMode` still tell the truth about the monitor.
+- The brightness that a game sets with `SetGammaRamp` has no effect, as in any other window.
 - A function pointer that a game got before the DLL was loaded leads to the real function.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
