@@ -76,6 +76,9 @@ use windows::Win32::Media::timeGetTime;
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::System::LibraryLoader::GetProcAddress;
 use windows::Win32::System::LibraryLoader::LoadLibraryA;
+use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_ABSOLUTE;
+use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::mouse_event;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HRESULT;
 use windows::core::PCSTR;
@@ -484,6 +487,10 @@ fn look() {
         let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
         let _ = GetMonitorInfoA(monitor, &mut info);
         println!("sees monitor {:?} {:?}", info.rcMonitor, info.rcWork);
+        let mut work = RECT::default();
+        let data = Some((&raw mut work).cast());
+        let _ = SystemParametersInfoA(SPI_GETWORKAREA, 0, data, Default::default());
+        println!("sees work area {work:?}");
         println!(
             "sees desktop {} window {} client {}",
             rect_of(GetWindowRect, GetDesktopWindow()),
@@ -491,22 +498,40 @@ fn look() {
             rect_of(GetClientRect, window)
         );
 
-        // Windows reports success at once, but the cursor may get there a little later
-        let (mut there, mut info) = (POINT::default(), CURSORINFO::default());
-        info.cbSize = size_of::<CURSORINFO>() as u32;
-        let expected = POINT { x: 100, y: 200 };
-        let _ = SetCursorPos(expected.x, expected.y);
-        for _ in 0..50 {
-            let _ = GetCursorPos(&mut there);
-            let _ = GetCursorInfo(&mut info);
-            if [there, info.ptScreenPos] == [expected; 2] {
-                break;
-            }
-            sleep(Duration::from_millis(10));
-        }
-        let places = [there, info.ptScreenPos].map(|p| format!("{},{}", p.x, p.y));
-        println!("sees the cursor at {}", places.join(" and "));
+        let place = POINT { x: 100, y: 200 };
+        let _ = SetCursorPos(place.x, place.y);
+        look_at_cursor(place);
+        let is_ours = WindowFromPoint(place) == window;
+        println!("sees itself under the cursor: {is_ours}");
+        // Art of Murder does it like this. The whole screen is 65535 units wide, whatever its size is
+        let place = POINT { x: 300, y: 400 };
+        let on_scale = |v, size| ((f64::from(v) + 0.5) / f64::from(size) * 65535.0) as i32;
+        let (x, y) = (
+            on_scale(place.x, mode.dmPelsWidth),
+            on_scale(place.y, mode.dmPelsHeight),
+        );
+        mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0, 0);
+        look_at_cursor(place);
     }
+}
+
+/// Windows reports success at once, but the cursor may get to its place a little later
+fn look_at_cursor(expected: POINT) {
+    let mut there = POINT::default();
+    let mut info = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    for _ in 0..50 {
+        let _ = unsafe { GetCursorPos(&mut there) };
+        let _ = unsafe { GetCursorInfo(&mut info) };
+        if [there, info.ptScreenPos] == [expected; 2] {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let places = [there, info.ptScreenPos].map(|p| format!("{},{}", p.x, p.y));
+    println!("sees the cursor at {}", places.join(" and "));
 }
 
 /// How large the screen and the window are in the eyes of the game

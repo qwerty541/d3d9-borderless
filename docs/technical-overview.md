@@ -141,10 +141,12 @@ name gets the replacements too.
 | Function | What the game gets |
 | --- | --- |
 | `ChangeDisplaySettings`, `…Ex` (A and W) | Success. The size is remembered as the mode of the game. `CDS_TEST` is not remembered, and `NULL` clears it |
-| `EnumDisplaySettings`, `…Ex` (A and W), `GetMonitorInfo` (A and W), `GetDeviceCaps` | The [mode of the game](#what-the-game-believes) in the place of the current one, the truth for everything else |
+| `EnumDisplaySettings`, `…Ex` (A and W), `GetMonitorInfo` (A and W), `SystemParametersInfo` (A and W), `GetDeviceCaps` | The [mode of the game](#what-the-game-believes) in the place of the current one, the truth for everything else |
 | `GetSystemMetrics` | The mode of the game for `SM_CXSCREEN`, `SM_CYSCREEN` and all other values that end at the edge of the screen, the truth for everything else |
 | `GetCursorPos`, `GetCursorInfo`, `GetMessagePos` | The position on the game screen |
 | `SetCursorPos` | Moves the cursor to the matching point of the monitor |
+| `mouse_event`, `SendInput` | The same if the input has absolute coordinates, the real thing for everything else |
+| `WindowFromPoint` | The window at the matching point of the monitor |
 | `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
 | `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam). With `-d3d9-hide-cursor`, `SetCursor` does [nothing](#coordinates-and-the-cursor) |
 | `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
@@ -482,13 +484,18 @@ moved since. An error of one pixel would make the view drift all the time.
 For the same reason `SetCursorPos` does nothing if the cursor is already on the requested game pixel. A game pixel
 covers more than one pixel of the monitor, and a slow movement would never get out of it otherwise.
 
+A game can also move the mouse with input that it makes up, by `mouse_event` or `SendInput`. The absolute coordinates of
+such an input go from 0 to 65535 across the screen, however large it is. The game calculates them with the size that it
+knows, and Windows takes them for the real one. So the DLL finds out which pixel the game means, and sends the input to
+the matching point of the monitor.
+
 The cursor is confined to the picture while the game window is in the foreground and the overlay of Steam is closed.
 Windows lifts this limit whenever the foreground window changes, so `Present` renews it every 30 frames.
 
 Some games ask for a wide mode and draw a 4:3 picture in the middle of it, with black bars of their own. To the game
-these bars are a part of the screen, but it may have no idea what to do with the cursor there: in *Art of Murder: Hunt
-for the Puppeteer* the cursor vanishes or flies into a corner. So the cursor is confined to the part between the bars,
-and the positions that the game gets are limited in the same way.
+these bars are a part of the screen, but the cursor has nothing to do there: in *Art of Murder: Hunt for the Puppeteer*
+it vanishes, and the game pushes it back with `mouse_event` on every frame. So the cursor is confined to the part
+between the bars, and the positions that the game gets are limited in the same way.
 
 `SetViewport` tells where that part is. A viewport as high as the screen, in the middle of it and at least 5:4 wide
 means a picture between two bars. The game also uses the whole screen in the same frame, to clear the bars and to draw

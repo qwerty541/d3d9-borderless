@@ -8,6 +8,7 @@ use crate::window;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::null;
+use std::slice;
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HMODULE;
@@ -24,6 +25,12 @@ use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::System::LibraryLoader;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_MOUSE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_ABSOLUTE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_VIRTUALDESK;
 use windows_sys::Win32::UI::WindowsAndMessaging as user32;
 use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
@@ -36,6 +43,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYFULLSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYVIRTUALSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_XVIRTUALSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_YVIRTUALSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
 use windows_sys::core::BOOL;
@@ -59,10 +69,15 @@ pub fn hooks() -> Vec<Hook> {
             c"GetSystemMetrics" => get_system_metrics,
             c"GetMonitorInfoA" => get_monitor_info_a,
             c"GetMonitorInfoW" => get_monitor_info_w,
+            c"SystemParametersInfoA" => system_parameters_info_a,
+            c"SystemParametersInfoW" => system_parameters_info_w,
             c"GetCursorPos" => get_cursor_pos,
             c"GetCursorInfo" => get_cursor_info,
             c"GetMessagePos" => get_message_pos,
             c"SetCursorPos" => set_cursor_pos,
+            c"mouse_event" => mouse_event,
+            c"SendInput" => send_input,
+            c"WindowFromPoint" => window_from_point,
             c"ClipCursor" => clip_cursor,
             c"ShowCursor" => cursor::show_cursor,
             c"SetCursor" => cursor::set_cursor,
@@ -332,6 +347,38 @@ unsafe fn show_monitor(ok: BOOL, info: *mut MONITORINFO) -> BOOL {
     ok
 }
 
+pub unsafe extern "system" fn system_parameters_info_a(
+    action: u32,
+    number: u32,
+    data: *mut c_void,
+    update: u32,
+) -> BOOL {
+    let ok = user32::SystemParametersInfoA(action, number, data, update);
+    show_work_area(ok, action, data)
+}
+
+pub unsafe extern "system" fn system_parameters_info_w(
+    action: u32,
+    number: u32,
+    data: *mut c_void,
+    update: u32,
+) -> BOOL {
+    let ok = user32::SystemParametersInfoW(action, number, data, update);
+    show_work_area(ok, action, data)
+}
+
+/// The first monitor without the task bar. Everything else that one can ask for is not about the size
+/// of the screen.
+unsafe fn show_work_area(ok: BOOL, action: u32, data: *mut c_void) -> BOOL {
+    if ok != 0 && action == SPI_GETWORKAREA {
+        let work = &mut *(data as *mut RECT);
+        let shrunk_by = |index| user32::GetSystemMetrics(index) - get_system_metrics(index);
+        work.right -= shrunk_by(SM_CXSCREEN);
+        work.bottom -= shrunk_by(SM_CYSCREEN);
+    }
+    ok
+}
+
 pub unsafe extern "system" fn get_device_caps(dc: HDC, index: i32) -> i32 {
     let real = Gdi::GetDeviceCaps(dc, index);
     let size = match index as u32 {
@@ -378,6 +425,74 @@ pub unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> BOOL {
     let p = POINT { x, y };
     let p = window::current().map_or(p, |view| view.cursor_target(p));
     user32::SetCursorPos(p.x, p.y)
+}
+
+/// Mouse input that the game makes up by itself
+pub unsafe extern "system" fn mouse_event(flags: u32, x: i32, y: i32, data: i32, extra: usize) {
+    let (flags, x, y) = on_the_monitor(flags, x, y);
+    KeyboardAndMouse::mouse_event(flags, x, y, data, extra);
+}
+
+pub unsafe extern "system" fn send_input(count: u32, inputs: *const INPUT, size: i32) -> u32 {
+    if inputs.is_null() || size as usize != size_of::<INPUT>() {
+        return KeyboardAndMouse::SendInput(count, inputs, size);
+    }
+    let mut inputs = slice::from_raw_parts(inputs, count as usize).to_vec();
+    for input in inputs.iter_mut().filter(|i| i.r#type == INPUT_MOUSE) {
+        let mouse = &mut input.Anonymous.mi;
+        (mouse.dwFlags, mouse.dx, mouse.dy) = on_the_monitor(mouse.dwFlags, mouse.dx, mouse.dy);
+    }
+    KeyboardAndMouse::SendInput(count, inputs.as_ptr(), size)
+}
+
+/// Where a screen begins and how large it is, along one axis
+type Span = (i32, i32);
+
+/// The coordinates of made-up input go from 0 to 65535, whatever the size of the screen is. This is
+/// the pixel that such a coordinate stands for, as Windows calculates it.
+pub fn pixel_at(place: i32, (from, size): Span) -> i32 {
+    from + window::scale(place, size, 65536)
+}
+
+/// The way back, to the middle of the pixel
+pub fn place_of(pixel: i32, (from, size): Span) -> i32 {
+    window::scale(pixel - from, 65536, size) + 32768 / size.max(1)
+}
+
+/// The game has calculated with the size that it knows, and Windows does so with the real one
+unsafe fn on_the_monitor(flags: u32, x: i32, y: i32) -> (u32, i32, i32) {
+    let has = |wanted| flags & wanted == wanted;
+    // Other movements are relative ones, as those of a real mouse
+    let is_place = has(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE);
+    let Some(view) = window::current().filter(|_| is_place) else {
+        return (flags, x, y);
+    };
+    type Metric = unsafe extern "system" fn(SYSTEM_METRICS_INDEX) -> i32;
+    let all_monitors = |metric: Metric| -> [Span; 2] {
+        [
+            (metric(SM_XVIRTUALSCREEN), metric(SM_CXVIRTUALSCREEN)),
+            (metric(SM_YVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN)),
+        ]
+    };
+    let [across, down] = if has(MOUSEEVENTF_VIRTUALDESK) {
+        all_monitors(get_system_metrics)
+    } else {
+        [SM_CXSCREEN, SM_CYSCREEN].map(|size| (0, get_system_metrics(size)))
+    };
+    let p = view.cursor_target(POINT {
+        x: pixel_at(x, across),
+        y: pixel_at(y, down),
+    });
+    // The window may be on any of the monitors
+    let [across, down] = all_monitors(user32::GetSystemMetrics);
+    let flags = flags | MOUSEEVENTF_VIRTUALDESK;
+    (flags, place_of(p.x, across), place_of(p.y, down))
+}
+
+/// An engine may want to know whether the mouse is over its window at all
+pub unsafe extern "system" fn window_from_point(point: POINT) -> HWND {
+    let point = window::current().map_or(point, |view| view.to_screen(point));
+    user32::WindowFromPoint(point)
 }
 
 /// While the window is borderless, the cursor is confined by `View::confine_cursor`

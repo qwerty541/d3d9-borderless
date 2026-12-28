@@ -7,6 +7,7 @@ use crate::screen::*;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::for_any;
 use crate::tests::helpers::primary_monitor;
 use crate::window;
 use crate::window::Role;
@@ -45,6 +46,11 @@ use windows_sys::Win32::Graphics::Gdi::VERTRES;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_MOUSE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_ABSOLUTE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_VIRTUALDESK;
 use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
@@ -54,6 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessagePos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
+use windows_sys::Win32::UI::WindowsAndMessaging::HWND_TOPMOST;
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 use windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE;
 use windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW;
@@ -61,13 +68,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXFULLSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXVIRTUALSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYFULLSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYVIRTUALSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_MOUSEPRESENT;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_XVIRTUALSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_YVIRTUALSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETKEYBOARDSPEED;
+use windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
+use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_ACCEPTFILES;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 use windows_sys::core::BOOL;
 use windows_sys::core::s;
@@ -245,6 +265,35 @@ fn edges_of_the_screen_move_together() {
     assert_eq!(ask(get_monitor_info_a, get_system_metrics), real);
 }
 
+#[test]
+fn work_area_is_that_of_the_first_monitor() {
+    let _guard = exclusive();
+    for mode in [None, Some((1024, 768))] {
+        if let Some((width, height)) = mode {
+            unsafe { change_display_settings_a(&mode_a(width, height), CDS_FULLSCREEN) };
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { get_monitor_info_a(primary_monitor().0, &mut info) };
+        for ask in [system_parameters_info_a, system_parameters_info_w] {
+            let mut work = RECT::default();
+            let data = (&raw mut work).cast();
+            assert_ne!(unsafe { ask(SPI_GETWORKAREA, 0, data, 0) }, 0);
+            assert_eq!(edges(work), edges(info.rcWork));
+
+            // The speed of the keyboard is only one number, and not about the screen
+            let [mut ours, mut real] = [[1234; 4]; 2];
+            unsafe {
+                ask(SPI_GETKEYBOARDSPEED, 0, ours.as_mut_ptr().cast(), 0);
+                SystemParametersInfoW(SPI_GETKEYBOARDSPEED, 0, real.as_mut_ptr().cast(), 0);
+            }
+            assert_eq!(ours, real);
+        }
+    }
+}
+
 /// A game tries the modes one by one before it picks one
 #[test]
 fn testing_a_mode_does_not_count() {
@@ -300,17 +349,22 @@ fn game_window_fills_the_game_screen() {
 fn regular_window_keeps_its_frame_in_the_eyes_of_the_game() {
     let _guard = exclusive();
     let game = GameWindow::new();
-    let styles = || unsafe {
-        [
-            get_window_long_a(game.0, GWL_STYLE),
-            get_window_long_w(game.0, GWL_STYLE),
-            get_window_long_w(game.0, GWL_EXSTYLE),
-        ]
+    type StyleOf = unsafe extern "system" fn(HWND, WINDOW_LONG_PTR_INDEX) -> i32;
+    let styles_by = |style_of: StyleOf| {
+        [GWL_STYLE, GWL_EXSTYLE].map(|index| unsafe { style_of(game.0, index) })
+    };
+    let expect_styles = |expected| {
+        for style_of in [get_window_long_a as StyleOf, get_window_long_w] {
+            assert_eq!(styles_by(style_of), expected);
+        }
     };
     game.show();
-    let before = styles();
+    unsafe { SetWindowLongW(game.0, GWL_EXSTYLE, WS_EX_ACCEPTFILES as i32) };
+    let real = styles_by(GetWindowLongW);
+    expect_styles(real);
     game.enter_as(Role::Window, (1024, 768));
-    assert_eq!(styles(), before);
+    assert_ne!(styles_by(GetWindowLongW), real);
+    expect_styles(real);
 
     let (mut client, mut outer, mut expected) = Default::default();
     unsafe {
@@ -328,8 +382,7 @@ fn regular_window_keeps_its_frame_in_the_eyes_of_the_game() {
 
     // A window that covers the screen has nothing to hide
     game.enter((1024, 768));
-    let real = unsafe { GetWindowLongW(game.0, GWL_STYLE) };
-    assert_eq!(styles()[0], real);
+    expect_styles(styles_by(GetWindowLongW));
 }
 
 /// A window that the DLL does not manage, such as a dialog, has honest coordinates of its own
@@ -358,30 +411,33 @@ fn other_windows_convert_through_the_picture() {
     assert_eq!(edges(r), (30, 40, 670, 520));
 }
 
+type Position = unsafe extern "system" fn(*mut POINT) -> BOOL;
+
+/// Windows reports success at once, but now and then the cursor gets there up to 40 ms later
+#[track_caller]
+fn expect_position(position: Position, expected: (i32, i32)) {
+    let start = Instant::now();
+    loop {
+        let mut p = POINT::default();
+        assert_ne!(unsafe { position(&mut p) }, 0);
+        if (p.x, p.y) == expected || start.elapsed() > Duration::from_secs(1) {
+            return assert_eq!((p.x, p.y), expected);
+        }
+        sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn cursor_moves_in_game_coordinates() {
     let _guard = exclusive();
     let game = GameWindow::new();
     let view = game.enter((1024, 768));
-    // Windows reports success at once, but now and then the cursor gets there up to 40 ms later
-    type Position = unsafe extern "system" fn(*mut POINT) -> BOOL;
-    let expect = |position: Position, expected: (i32, i32)| {
-        let start = Instant::now();
-        loop {
-            let mut p = POINT::default();
-            assert_ne!(unsafe { position(&mut p) }, 0);
-            if (p.x, p.y) == expected || start.elapsed() > Duration::from_secs(1) {
-                return assert_eq!((p.x, p.y), expected);
-            }
-            sleep(Duration::from_millis(1));
-        }
-    };
     let (left, middle) = (
         view.picture.left,
         (view.monitor.top + view.monitor.bottom) / 2,
     );
     unsafe { SetCursorPos(left, middle) };
-    expect(get_cursor_pos, (0, 384));
+    expect_position(get_cursor_pos, (0, 384));
     unsafe extern "system" fn by_info(point: *mut POINT) -> BOOL {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
@@ -391,11 +447,108 @@ fn cursor_moves_in_game_coordinates() {
         *point = info.ptScreenPos;
         ok
     }
-    expect(by_info, (0, 384));
+    expect_position(by_info, (0, 384));
 
     unsafe { set_cursor_pos(100, 200) };
     let there = view.to_screen(POINT { x: 100, y: 200 });
-    expect(GetCursorPos, (there.x, there.y));
+    expect_position(GetCursorPos, (there.x, there.y));
+}
+
+/// Art of Murder calls `mouse_event` whenever the cursor has left its picture. The place that it
+/// wants to have is a part of the screen, and it divides by the size of the current display mode.
+#[test]
+fn cursor_goes_where_made_up_input_wants_it() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let place = |pixel: i32, size: i32| (pixel * 2 + 1) * 32768 / size;
+    let input = |flags, (x, y): (i32, i32)| {
+        let mut input = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
+        (input.Anonymous.mi.dx, input.Anonymous.mi.dy) = (x, y);
+        input.Anonymous.mi.dwFlags = flags;
+        input
+    };
+    let send = |inputs: &[INPUT]| unsafe {
+        let (count, size) = (inputs.len() as u32, size_of::<INPUT>() as i32);
+        assert_eq!(send_input(count, inputs.as_ptr(), size), count);
+    };
+    let to_place = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+    // Bars at the sides, then a regular window of a game that knows the size of the desktop
+    for (role, (width, height)) in [(Role::Screen, (1024, 768)), (Role::Window, desktop())] {
+        if role == Role::Screen {
+            unsafe { change_display_settings_a(&mode_a(1024, 768), CDS_FULLSCREEN) };
+        }
+        let view = game.enter_as(role, (1024, 768));
+        let expect = |x, y| {
+            let there = view.to_screen(POINT { x, y });
+            expect_position(GetCursorPos, (there.x, there.y));
+            expect_position(get_cursor_pos, (x, y));
+        };
+        unsafe { mouse_event(to_place, place(300, width), place(400, height), 0, 0) };
+        expect(300, 400);
+        send(&[
+            input(to_place, (place(1000, width), place(700, height))),
+            input(to_place, (place(20, width), place(30, height))),
+        ]);
+        expect(20, 30);
+        // Not to a place, but by a distance
+        send(&[input(MOUSEEVENTF_MOVE, (0, 0))]);
+        sleep(Duration::from_millis(50));
+        expect(20, 30);
+
+        // On all monitors together, and it does not hurt if there is only one
+        let [left, top, all_width, all_height] = [
+            SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+            SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN,
+        ]
+        .map(|index| unsafe { get_system_metrics(index) });
+        let (x, y) = (place(500 - left, all_width), place(600 - top, all_height));
+        send(&[input(to_place | MOUSEEVENTF_VIRTUALDESK, (x, y))]);
+        expect(500, 600);
+        unsafe { window::leave() };
+        unsafe { change_display_settings_a(null(), 0) };
+    }
+
+    // Without a borderless window it is up to Windows
+    let (width, height) = desktop();
+    unsafe { mouse_event(to_place, place(50, width), place(60, height), 0, 0) };
+    expect_position(GetCursorPos, (50, 60));
+    let (good, size) = (input(to_place, (0, 0)), size_of::<INPUT>() as i32);
+    for (inputs, size) in [(&raw const good, 1), (null(), size)] {
+        assert_eq!(unsafe { send_input(1, inputs, size) }, 0);
+    }
+}
+
+/// Windows has less than 65536 pixels along one axis
+#[test]
+fn every_pixel_has_a_place_on_the_scale() {
+    for_any((-9000..9000, 1..30_000, 0..30_000), |(from, size, i)| {
+        let pixel = from + i % size;
+        let place = place_of(pixel, (from, size));
+        assert!((0..65536).contains(&place), "{place}");
+        assert_eq!(pixel_at(place, (from, size)), pixel);
+    });
+}
+
+#[test]
+fn window_under_a_point_of_the_game_screen_is_found() {
+    let _guard = exclusive();
+    let (game, other) = (GameWindow::new(), GameWindow::new());
+    // A square picture is not at the left edge of the monitor
+    let view = game.enter((600, 600));
+    let middle = POINT { x: 300, y: 300 };
+    let there = view.to_screen(middle);
+    unsafe {
+        let (x, y, flags) = (there.x - 70, there.y - 50, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        SetWindowPos(other.0, HWND_TOPMOST, x, y, 140, 100, flags);
+        assert_eq!(window_from_point(middle), other.0);
+        window::leave();
+        assert_eq!(window_from_point(there), other.0);
+    }
 }
 
 /// Where the cursor was when the last message came
