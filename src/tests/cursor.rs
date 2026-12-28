@@ -190,6 +190,8 @@ fn count_stays_if_it_does_not_show_a_hidden_cursor() {
     };
     begin_with_count_zero();
     assert_eq!(count_after_the_overlay(&[], &[]), 0, "nobody hides it");
+    let shown_again = count_after_the_overlay(&[0, 1], &[]);
+    assert_eq!(shown_again, 0, "it was hidden only for a while");
     assert_eq!(count_after_the_overlay(&[1], &[1]), 2, "nor now");
     let by_others = count_after_the_overlay(&[], &[0, 0, 0]);
     assert_eq!(by_others, -1, "it is not the game that hides it");

@@ -24,4 +24,5 @@ mod helpers;
 mod iat;
 mod log;
 mod screen;
+mod steam;
 mod window;

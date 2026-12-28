@@ -1,6 +1,7 @@
 //! The Windows functions as the game sees them.
 
 use crate::iat;
+use crate::iat::Hook;
 use crate::screen;
 use crate::screen::*;
 use crate::tests::helpers::GameWindow;
@@ -35,11 +36,15 @@ use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows_sys::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
 use windows_sys::Win32::Graphics::Gdi::GetDC;
+use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::HORZRES;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::VERTRES;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
@@ -49,6 +54,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessagePos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
+use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
+use windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE;
+use windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW;
+use windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXFULLSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
@@ -56,9 +65,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYFULLSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_MOUSEPRESENT;
+use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 use windows_sys::core::BOOL;
+use windows_sys::core::s;
+use windows_sys::core::w;
 
 fn mode_a(width: u32, height: u32) -> DEVMODEA {
     DEVMODEA {
@@ -210,26 +223,26 @@ fn everything_else_stays_as_it_is() {
 #[test]
 fn edges_of_the_screen_move_together() {
     let _guard = exclusive();
-    let ask = || unsafe {
+    type InfoOf = unsafe extern "system" fn(HMONITOR, *mut MONITORINFO) -> BOOL;
+    type Metric = unsafe extern "system" fn(SYSTEM_METRICS_INDEX) -> i32;
+    let ask = |info_of: InfoOf, metric: Metric| unsafe {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        get_monitor_info_a(primary_monitor().0, &mut info);
+        info_of(primary_monitor().0, &mut info);
         let (whole, work) = (info.rcMonitor, info.rcWork);
-        let (cx, cy) = (
-            get_system_metrics(SM_CXSCREEN),
-            get_system_metrics(SM_CYSCREEN),
-        );
+        let (cx, cy) = (metric(SM_CXSCREEN), metric(SM_CYSCREEN));
         (
             (whole.right - work.right, whole.bottom - work.bottom),
-            [SM_CXFULLSCREEN, SM_CXMAXIMIZED].map(|index| cx - get_system_metrics(index)),
-            [SM_CYFULLSCREEN, SM_CYMAXIMIZED].map(|index| cy - get_system_metrics(index)),
+            [SM_CXFULLSCREEN, SM_CXMAXIMIZED].map(|index| cx - metric(index)),
+            [SM_CYFULLSCREEN, SM_CYMAXIMIZED].map(|index| cy - metric(index)),
         )
     };
-    let before = ask();
+    let real = ask(GetMonitorInfoA, GetSystemMetrics);
+    assert_eq!(ask(get_monitor_info_a, get_system_metrics), real);
     unsafe { change_display_settings_a(&mode_a(1024, 768), CDS_FULLSCREEN) };
-    assert_eq!(ask(), before);
+    assert_eq!(ask(get_monitor_info_a, get_system_metrics), real);
 }
 
 /// A game tries the modes one by one before it picks one
@@ -393,9 +406,18 @@ fn messages_come_from_a_point_on_the_game_screen() {
         let p = window::unpack(packed as LPARAM);
         (p.x, p.y)
     };
+    unsafe {
+        // Somewhere else than in the corner, where everybody would be right
+        SetCursorPos(300, 400);
+        sleep(Duration::from_millis(50));
+        let mut message = MSG::default();
+        PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0);
+        PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE);
+    }
     let real = place(unsafe { GetMessagePos() });
     assert_eq!(place(unsafe { get_message_pos() }), real);
-    let view = GameWindow::new().enter((1024, 768));
+    let game = GameWindow::new();
+    let view = game.enter((1024, 768));
     let expected = view.to_game(POINT {
         x: real.0,
         y: real.1,
@@ -433,16 +455,48 @@ fn every_hook_is_for_an_existing_function() {
     assert!(replacements.len() > 30, "only {}", replacements.len());
 }
 
+/// The DLL as in a game that has nothing to patch. One function has a replacement.
+fn start() {
+    let hook = Hook {
+        dll: c"kernel32.dll",
+        name: c"Beep",
+        replacement: 0xBEEB,
+    };
+    iat::init(Path::new(r"C:\nowhere"), vec![hook]);
+}
+
 /// `LoadLibrary` is replaced to patch the new module. If there is none, the game may ask why.
 #[test]
 fn game_gets_to_know_why_a_library_does_not_load() {
     let _guard = exclusive();
-    iat::init(Path::new(r"C:\nowhere"), Vec::new());
-    unsafe {
-        let module = load_library_a(c"no such library.dll".as_ptr().cast());
-        let error = GetLastError();
-        assert!(module.is_null());
-        assert_eq!(error, ERROR_MOD_NOT_FOUND);
-        assert!(!load_library_a(c"kernel32.dll".as_ptr().cast()).is_null());
-    }
+    start();
+    let load = |ansi, unicode| unsafe {
+        let (file, flags) = (null_mut(), 0);
+        let with_error = |module| (module, GetLastError());
+        [
+            with_error(load_library_a(ansi)),
+            with_error(load_library_w(unicode)),
+            with_error(load_library_ex_a(ansi, file, flags)),
+            with_error(load_library_ex_w(unicode, file, flags)),
+        ]
+    };
+    let missing = load(s!("no such library.dll"), w!("no such library.dll"));
+    assert_eq!(missing, [(null_mut(), ERROR_MOD_NOT_FOUND); 4]);
+    let there = load(s!("kernel32.dll"), w!("kernel32.dll"));
+    let expected = unsafe { GetModuleHandleW(w!("kernel32.dll")) };
+    assert_eq!(there.map(|(module, _)| module), [expected; 4]);
+}
+
+/// Virtools, for one, looks up most of its functions like this
+#[test]
+fn replacements_are_found_by_name_too() {
+    let _guard = exclusive();
+    start();
+    let kernel32 = unsafe { GetModuleHandleW(w!("kernel32.dll")) };
+    let ours = |name| unsafe { get_proc_address(kernel32, name) }.map(|f| f as usize);
+    let real = |name| unsafe { GetProcAddress(kernel32, name) }.map(|f| f as usize);
+    assert_eq!(ours(s!("Beep")), Some(0xBEEB));
+    assert!(real(s!("Sleep")).is_some());
+    assert_eq!(ours(s!("Sleep")), real(s!("Sleep")));
+    assert_eq!(ours(s!("NoSuchFunction")), None);
 }

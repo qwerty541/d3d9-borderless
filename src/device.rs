@@ -851,7 +851,8 @@ unsafe fn prepare_frame(device: Object) -> Option<View> {
         view.clean_bars();
     }
     let overlay_is_open = steam::overlay_is_open();
-    if time_to_check || OVERLAY_WAS_OPEN.swap(overlay_is_open, Relaxed) != overlay_is_open {
+    let has_changed = OVERLAY_WAS_OPEN.swap(overlay_is_open, Relaxed) != overlay_is_open;
+    if time_to_check || has_changed {
         // Windows drops the cursor clip when the active window changes, so put it back
         window::current().unwrap_or(view).confine_cursor();
     }

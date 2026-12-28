@@ -465,11 +465,11 @@ pub unsafe extern "system" fn load_library_a(name: *const u8) -> HMODULE {
     loaded(LibraryLoader::LoadLibraryA(name))
 }
 
-unsafe extern "system" fn load_library_w(name: *const u16) -> HMODULE {
+pub unsafe extern "system" fn load_library_w(name: *const u16) -> HMODULE {
     loaded(LibraryLoader::LoadLibraryW(name))
 }
 
-unsafe extern "system" fn load_library_ex_a(
+pub unsafe extern "system" fn load_library_ex_a(
     name: *const u8,
     file: *mut c_void,
     flags: u32,
@@ -477,7 +477,7 @@ unsafe extern "system" fn load_library_ex_a(
     loaded(LibraryLoader::LoadLibraryExA(name, file, flags))
 }
 
-unsafe extern "system" fn load_library_ex_w(
+pub unsafe extern "system" fn load_library_ex_w(
     name: *const u16,
     file: *mut c_void,
     flags: u32,

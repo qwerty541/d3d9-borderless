@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A game no longer hangs at the start if somebody else in the process replaces the same method of Direct3D, as overlays do. The two could end up calling each other forever.
 - Overlays appear in the compatibility modes of Windows, too, and when Windows starts a game for the first time. The compatibility layer of Windows gave them another `Direct3DCreate9` than the one that the game used.
 - A game that goes from fullscreen to a window gets its window back, with the frame. Before, the window stayed without one and covered the monitor.
+- A game can no longer bring back a thin edge around its borderless window by setting the extended style.
 - Games can take a picture of their screen again, for a saved game for example.
 - A game no longer hears that its window has another size when it changes the resolution in fullscreen, because Direct3D does not tell it either. Some games would have started all over again in the middle of the change.
 - A game that loads its textures on another thread no longer loses its picture. The DLL took them for something of an overlay, and believed too early that the game was done with Direct3D.

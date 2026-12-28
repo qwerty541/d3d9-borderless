@@ -99,6 +99,8 @@ enum Step {
 /// What else there is, besides the game
 #[derive(Clone, Debug)]
 struct World {
+    /// Or Wine
+    windows: bool,
     /// Whether the player wants regular windows to cover the monitor
     option: bool,
     overlay: bool,
@@ -113,7 +115,9 @@ fn any_world() -> impl Strategy<Value = World> {
         Some(stretch_rect::INDEX),
     ];
     let refused = prop_oneof![4 => Just(None), 1 => select(cannot.to_vec())];
-    (any::<bool>(), any::<bool>(), refused).prop_map(|(option, overlay, refused)| World {
+    let flags = [any::<bool>(), any::<bool>(), any::<bool>()];
+    (flags, refused).prop_map(|([windows, option, overlay], refused)| World {
+        windows,
         option,
         overlay,
         refused,
@@ -211,6 +215,9 @@ impl Game {
     fn new(world: World) -> Self {
         EXPAND_WINDOWS.store(world.option, Relaxed);
         let d3d = Direct3D::new();
+        if world.windows {
+            d3d.is_that_of_windows();
+        }
         if let Some(method) = world.refused {
             d3d.will_refuse(method);
         }

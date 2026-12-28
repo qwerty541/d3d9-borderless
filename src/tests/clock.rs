@@ -2,10 +2,13 @@
 
 use crate::clock::Clock;
 use crate::clock::KNOWN;
+use crate::clock::PACE;
 use crate::clock::Pace;
 use crate::clock::Tick;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
+use crate::tests::helpers::set_clock;
+use std::hint::spin_loop;
 use std::ptr::null;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
@@ -14,6 +17,7 @@ use std::time::Duration;
 use std::time::Instant;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
 use windows_sys::Win32::Foundation::NTSTATUS;
+use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::core::w;
@@ -165,6 +169,59 @@ fn clock_is_given_up_only_if_it_loses_too_many_pictures() {
             pace.count(if i < lost { PICTURE * 2 } else { other }, PICTURE);
         }
         assert_eq!(pace.by_time, expected, "{lost} of 100");
+    }
+}
+
+/// Only a game that wants to have every picture, and has its frames ready in time, can tell whether the
+/// monitor loses some of them
+#[test]
+fn slow_game_does_not_blame_the_monitor() {
+    unsafe extern "system" fn every_millisecond(_: Output) -> NTSTATUS {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1) {
+            spin_loop();
+        }
+        0
+    }
+    let _guard = exclusive();
+    let clock = Clock {
+        period: Duration::from_millis(1),
+        ..clock(every_millisecond)
+    };
+    for (busy, pictures) in [(0, 2), (2, 1)] {
+        for _ in 0..110 {
+            (0..busy).for_each(|_| _ = unsafe { every_millisecond(null()) });
+            unsafe { clock.wait(pictures) };
+        }
+        assert_eq!(PACE.lock().unwrap().by_time, None, "{busy} {pictures}");
+    }
+}
+
+/// The next device may find another one
+#[test]
+fn clock_that_does_not_work_any_more_is_forgotten() {
+    let _guard = exclusive();
+    for (tick, stays) in [
+        (every_picture as Tick, true),
+        (at_once, true),
+        (never, false),
+    ] {
+        set_clock(Some(clock(tick)));
+        unsafe { clock(tick).wait(1) };
+        assert_eq!(KNOWN.lock().unwrap().is_some(), stays);
+    }
+}
+
+#[test]
+fn every_monitor_has_a_clock_of_its_own() {
+    let _guard = exclusive();
+    let monitor = primary_monitor().0 as usize;
+    let clock = clock(every_picture);
+    for (of, expected) in [(monitor, true), (monitor + 4, false)] {
+        *KNOWN.lock().unwrap() = Some((of, Some(clock)));
+        let found = unsafe { Clock::of(monitor as HMONITOR) };
+        let is_this_one = found.is_some_and(|found| found.adapter == clock.adapter);
+        assert_eq!(is_this_one, expected);
     }
 }
 
