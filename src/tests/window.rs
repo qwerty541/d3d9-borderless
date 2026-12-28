@@ -13,6 +13,7 @@ use crate::tests::helpers::view;
 use crate::tests::helpers::window_rect;
 use crate::window;
 use crate::window::Role;
+use crate::window::View;
 use crate::window::fit;
 use crate::window::pack;
 use proptest::prelude::any;
@@ -228,6 +229,70 @@ fn window_covers_the_monitor_without_a_frame() {
     unsafe { GetClientRect(game.0, &mut client) };
     let (w, h) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
     assert_eq!((client.right, client.bottom), (w, h));
+}
+
+#[test]
+fn every_kind_of_frame_goes_and_comes_back() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let ex_style = || unsafe { GetWindowLongW(game.0, GWL_EXSTYLE) } as u32;
+    let frame = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+    unsafe { SetWindowLongW(game.0, GWL_EXSTYLE, (ex_style() | frame) as i32) };
+    let before = ex_style();
+    assert_eq!(before & frame, frame);
+
+    game.enter((1024, 768));
+    assert_eq!(ex_style() & (frame | WS_EX_WINDOWEDGE), 0);
+    unsafe { window::leave() };
+    assert_eq!(ex_style(), before);
+}
+
+/// It covers the bars as well
+#[test]
+fn cursor_can_leave_the_picture_while_the_overlay_of_steam_is_open() {
+    let _guard = exclusive();
+    let clip = || {
+        let mut r = RECT::default();
+        unsafe { GetClipCursor(&mut r) };
+        edges(r)
+    };
+    let monitor = primary_monitor().1;
+    let is_free = |r: (i32, i32, i32, i32)| r.0 <= monitor.left && r.2 >= monitor.right;
+    // Windows does not let every test have the foreground, so the game is whatever is there now
+    let root = unsafe { GetForegroundWindow() };
+    let view = View {
+        root,
+        ..view(monitor, SQUARE)
+    };
+    let picture = edges(view.cursor_rect());
+    assert!(!is_free(picture));
+    for _ in 0..2 {
+        set_overlay_of_steam(false);
+        for _ in 0..2 {
+            view.confine_cursor();
+            assert_eq!(clip(), picture);
+        }
+        set_overlay_of_steam(true);
+        for _ in 0..2 {
+            view.confine_cursor();
+            assert!(is_free(clip()), "{:?}", clip());
+        }
+    }
+
+    // Where the overlay wants the cursor is its own business, and so it is with another program
+    let other = rect(1, 2, 30, 40);
+    unsafe { ClipCursor(&other) };
+    view.confine_cursor();
+    assert_eq!(clip(), edges(other));
+    set_overlay_of_steam(false);
+    let game = GameWindow::new();
+    let in_the_background = View {
+        root: game.0,
+        ..view
+    };
+    in_the_background.confine_cursor();
+    assert_eq!(clip(), edges(other));
+    unsafe { ClipCursor(null()) };
 }
 
 /// Leaves bars at the sides of every monitor that is wider than high
