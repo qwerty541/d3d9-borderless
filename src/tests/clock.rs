@@ -189,7 +189,10 @@ fn slow_game_does_not_blame_the_monitor() {
         ..clock(every_millisecond)
     };
     for (busy, pictures) in [(0, 2), (2, 1)] {
-        for _ in 0..110 {
+        *PACE.lock().unwrap() = Pace::NEW;
+        // Without any good picture there would be nothing to go by
+        (0..50).for_each(|_| unsafe { clock.wait(1) });
+        for _ in 0..60 {
             (0..busy).for_each(|_| _ = unsafe { every_millisecond(null()) });
             unsafe { clock.wait(pictures) };
         }

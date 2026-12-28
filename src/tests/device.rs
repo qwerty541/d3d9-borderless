@@ -840,9 +840,11 @@ fn device_without_a_size_follows_the_requested_mode() {
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
     let (w, h) = window::client_size(game.0);
     request_mode(w as u32, h as u32);
-    let device = d3d.create_device(game.0, &mut windowed(0, 0, game.0));
-    let device = device.unwrap();
+    let mut params = windowed(0, 0, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
     assert_eq!(window::current().unwrap().game, (w, h));
+    // Direct3D tells the game what has become of it
+    assert_eq!((params.width, params.height), (w as u32, h as u32));
 
     request_mode(1280, 720);
     device.reset(&mut windowed(0, 0, game.0));

@@ -82,9 +82,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
+use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_ACCEPTFILES;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 use windows_sys::core::BOOL;
 use windows_sys::core::s;
@@ -346,17 +349,22 @@ fn game_window_fills_the_game_screen() {
 fn regular_window_keeps_its_frame_in_the_eyes_of_the_game() {
     let _guard = exclusive();
     let game = GameWindow::new();
-    let styles = || unsafe {
-        [
-            get_window_long_a(game.0, GWL_STYLE),
-            get_window_long_w(game.0, GWL_STYLE),
-            get_window_long_w(game.0, GWL_EXSTYLE),
-        ]
+    type StyleOf = unsafe extern "system" fn(HWND, WINDOW_LONG_PTR_INDEX) -> i32;
+    let styles_by = |style_of: StyleOf| {
+        [GWL_STYLE, GWL_EXSTYLE].map(|index| unsafe { style_of(game.0, index) })
+    };
+    let expect_styles = |expected| {
+        for style_of in [get_window_long_a as StyleOf, get_window_long_w] {
+            assert_eq!(styles_by(style_of), expected);
+        }
     };
     game.show();
-    let before = styles();
+    unsafe { SetWindowLongW(game.0, GWL_EXSTYLE, WS_EX_ACCEPTFILES as i32) };
+    let real = styles_by(GetWindowLongW);
+    expect_styles(real);
     game.enter_as(Role::Window, (1024, 768));
-    assert_eq!(styles(), before);
+    assert_ne!(styles_by(GetWindowLongW), real);
+    expect_styles(real);
 
     let (mut client, mut outer, mut expected) = Default::default();
     unsafe {
@@ -374,8 +382,7 @@ fn regular_window_keeps_its_frame_in_the_eyes_of_the_game() {
 
     // A window that covers the screen has nothing to hide
     game.enter((1024, 768));
-    let real = unsafe { GetWindowLongW(game.0, GWL_STYLE) };
-    assert_eq!(styles()[0], real);
+    expect_styles(styles_by(GetWindowLongW));
 }
 
 /// A window that the DLL does not manage, such as a dialog, has honest coordinates of its own
