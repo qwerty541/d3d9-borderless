@@ -9,6 +9,10 @@ runner = "wine"
 # Lets the linker match undecorated export names to stdcall symbols such as _Direct3DCreate9@4
 rustflags = ["-C", "link-arg=-Wl,--enable-stdcall-fixup"]
 
+# Wine starts its debugger when a program has crashed, and a test would wait for it forever
+[env]
+WINEDLLOVERRIDES = "winedbg.exe=d"
+
 [target.i686-pc-windows-msvc]
 # Without this the DLL would need the Visual C++ runtime, which not every player has
 rustflags = ["-C", "target-feature=+crt-static"]

@@ -12,8 +12,9 @@ on:
     paths:
       - ".cargo/mutants.toml"
       - ".github/workflows/mutants.yml"
+      - "scripts/install_cargo_mutants.sh"
       - "src/**"
-  # All of the code, which takes hours. Eight runners share the work.
+  # All of the code, which takes hours.
   workflow_dispatch: {}
 
 concurrency:
@@ -43,22 +44,18 @@ permissions:
 
 jobs:
   mutants:
-    name: Mutants (${{ matrix.shard }})
-    # A crash ends the tests at once here. Wine would wait for a debugger.
-    runs-on: windows-latest
+    name: Mutants
+    runs-on: ubuntu-latest
     timeout-minutes: 90
 
     strategy:
       matrix:
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '["0/1"]' || '["0/8", "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8"]') }}
+        # Several runners share the work.
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '["0/3", "1/3", "2/3"]' || '["0/8", "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8"]') }}
       # A failing job must not cancel the rest of the matrix.
       fail-fast: false
 
     steps:
-      # The lines in the files have to be the same as in the diff.
-      - name: Keep the line endings
-        run: git config --global core.autocrlf false
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,19 +65,26 @@ jobs:
       - name: Install rust (stable)
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          targets: i686-pc-windows-msvc
+          targets: i686-pc-windows-gnu
           toolchain: stable
 
-      - name: Install cargo-mutants
-        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+      - name: Install the cross-compiler and Wine
+        uses: ./.github/actions/wine
+
+      - name: Cache cargo-mutants
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          tool: cargo-mutants@27.1.0
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ hashFiles('scripts/install_cargo_mutants.sh') }}
+
+      - name: Install cargo-mutants
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/install_cargo_mutants.sh
 
       - name: Run the unit tests with every mutant
-        shell: bash
         env:
           BASE: ${{ github.base_ref }}
-          CARGO_BUILD_TARGET: i686-pc-windows-msvc
           # Some tests try random inputs. A few of them are enough for a mutant.
           PROPTEST_CASES: 50
           SHARD: ${{ matrix.shard }}
@@ -91,14 +95,14 @@ jobs:
             arguments+=(--in-diff "$RUNNER_TEMP/changes.diff")
           fi
           result=0
-          cargo mutants "${arguments[@]}" || result=$?
+          xvfb-run cargo mutants "${arguments[@]}" || result=$?
           if [ ! -d "$RUNNER_TEMP/mutants.out" ]; then
             echo "There is nothing to change in these lines." >> "$GITHUB_STEP_SUMMARY"
             exit "$result"
           fi
           for list in missed timeout caught unviable; do
             {
-              echo "<details><summary>$list: $(cat "$RUNNER_TEMP/mutants.out/$list.txt" | wc -l)</summary>"
+              echo "<details><summary>$list: $(wc -l < "$RUNNER_TEMP/mutants.out/$list.txt")</summary>"
               printf '\n```text\n%s\n```\n\n</details>\n' "$(cat "$RUNNER_TEMP/mutants.out/$list.txt")"
             } >> "$GITHUB_STEP_SUMMARY"
           done
