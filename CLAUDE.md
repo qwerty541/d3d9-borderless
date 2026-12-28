@@ -237,6 +237,8 @@ runs it and publishes the draft.** Do not start it, and do not create tags or re
   allowed there. The mock game has `unsafe` blocks.
 - **Versions** in `Cargo.toml` are complete: `major.minor.patch`.
 - **Dependencies:** think twice before you add one. The DLL runs inside the programs of other people.
+- **YAML and JSON** are formatted with Prettier: `npx prettier --check "**/*.yml" "**/*.json"`. Not so Markdown, because
+  Prettier would make every table as wide as its widest cell.
 - **Markdown** is wrapped at 120 characters, except for tables, the changelog, and the guides for contributors and
   releases.
 - **Personal data** stays out: no names of players, and no logs or paths with the name of a Windows user.

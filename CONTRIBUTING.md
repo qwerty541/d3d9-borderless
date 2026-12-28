@@ -12,6 +12,7 @@
   - [Trying it in a game](#trying-it-in-a-game)
   - [Testing](#testing)
   - [Linting \& Formatting](#linting--formatting)
+  - [Editor](#editor)
 - [Project Structure](#project-structure)
 - [Feature Guidelines](#feature-guidelines)
 - [Documentation](#documentation)
@@ -116,6 +117,12 @@ What the mock game does is written in its arguments, and these read like the log
 - Formatting: `cargo +nightly fmt --all`. `rustfmt.toml` asks for one `use` per line, and only a nightly rustfmt does that. Stable prints a warning and passes
 - Linting: `cargo clippy --workspace --all-targets --all-features -- -D warnings` (on Windows also `--target i686-pc-windows-msvc`)
 
+### Editor
+
+The repository has settings for [VS Code](https://code.visualstudio.com/) and suggests a few extensions. Files are formatted when you save them: Rust with a nightly rustfmt, YAML and JSON with [Prettier](https://prettier.io/) (see `.prettierrc`). Markdown is left alone, because the extensions would make every table as wide as its widest cell.
+
+The editor checks the code for the target in `.cargo/config.toml`. So on Windows it needs one more: `rustup target add i686-pc-windows-gnu`.
+
 ## Project Structure
 
 - `src/` — the DLL. The [README](./README.md#how-it-works) says what each file is for
@@ -125,6 +132,7 @@ What the mock game does is written in its arguments, and these read like the log
 - `docs/technical-overview.md` — how everything works and why
 - `docs/tested-games.md` — games that somebody has tried
 - `.github/` — CI, the release workflow, Dependabot, and the issue forms
+- `.vscode/` and `.prettierrc` — settings for the [editor](#editor)
 - `CLAUDE.md` — guidance for AI agents. The rules in there hold for people, too
 - `CHANGELOG.md` — release notes
 - `RELEASE.md` — the release checklist
