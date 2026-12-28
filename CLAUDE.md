@@ -184,8 +184,9 @@ longer.
 
 **Mutants.** [cargo-mutants](https://mutants.rs) changes the code in small ways and runs the unit tests each time. A
 mutant that survives shows a line that no test looks at. Add a test, unless the mutant makes no difference or only a
-line of the log is concerned: do not write tests for the sake of the number. `.cargo/mutants.toml` has those that are
-never of any use.
+line of the log is concerned: do not write tests for the sake of the number. [mutants.toml](.cargo/mutants.toml) has
+those that are never of any use. Install it with [this script](scripts/install_cargo_mutants.sh), because the original
+leaves `unsafe` functions alone, and this DLL consists of them.
 
 **The integration test** runs the compiled DLL in the mock game, with real devices. The arguments of `player.exe` are
 steps, such as `window=1024x768 renderer device=fullscreen:1024x768`. They are described at the top of

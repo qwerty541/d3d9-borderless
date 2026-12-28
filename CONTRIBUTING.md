@@ -111,12 +111,15 @@ python3 scripts/integration_test.py --show                # on Linux: let me see
 
 Both run automatically in CI for every pull request, on two versions of Windows and on Ubuntu with Wine.
 
-Are the tests good enough? [cargo-mutants](https://mutants.rs) changes the code in small ways and runs the unit tests each time. A mutant that survives is a line that no test looks at, or one that makes no difference. CI does this with the lines that a pull request changes and lists the survivors in the summary of the check `mutants`. On your own machine (`cargo install cargo-mutants`, and on Windows set `CARGO_BUILD_TARGET=i686-pc-windows-msvc`):
+Are the tests good enough? [cargo-mutants](https://mutants.rs) changes the code in small ways and runs the unit tests each time. A mutant that survives is a line that no test looks at, or one that makes no difference. CI does this with the lines that a pull request changes and lists the survivors in the summary of the check `mutants`. On your own machine:
 
 ```bash
+scripts/install_cargo_mutants.sh    # the original leaves unsafe functions alone, and here they are the most interesting ones
 git diff origin/master > changes.diff
 xvfb-run cargo mutants --in-diff changes.diff
 ```
+
+On Windows this works in Git Bash, without `xvfb-run` and with `export CARGO_BUILD_TARGET=i686-pc-windows-msvc`.
 
 What the mock game does is written in its arguments, and these read like the log of a real game. So the log is easily turned into a test case, see [Tests](./docs/technical-overview.md#tests) in the technical overview.
 
@@ -131,6 +134,7 @@ What the mock game does is written in its arguments, and these read like the log
 - `src/tests/` — unit tests. Those of a module are in the file of the same name, `any_game.rs` is a game that does whatever comes to its mind, and `fake_d3d.rs` stands in for Direct3D
 - `tests/mock_game/` — the game of the integration test, with a launcher, a plug-in, an overlay, and an observer that looks at the desktop from outside
 - `scripts/integration_test.py` — the integration test
+- `scripts/install_cargo_mutants.sh` — installs cargo-mutants for [this kind of code](#testing)
 - `docs/technical-overview.md` — how everything works and why
 - `docs/tested-games.md` — games that somebody has tried
 - `.github/` — CI, the release workflow, Dependabot, and the issue forms
