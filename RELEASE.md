@@ -9,6 +9,6 @@ This document is a checklist for the release process of the `d3d9-borderless` pr
   - Rename the `Unreleased` section in [CHANGELOG.md](./CHANGELOG.md) to the new version and current date.
 - Rebuild [Cargo.lock](./Cargo.lock) by running `cargo build`.
 - Commit changes with message `v<version>` and merge them into `master` after GitHub Actions checks have passed.
-- Run the [release](https://github.com/qwerty541/d3d9-borderless/actions/workflows/release.yml) workflow. It builds `d3d9.dll`, runs the integration test on that very file and attaches it to a draft release with the notes from the changelog. If something is wrong with the draft, the workflow can be run again: it replaces the draft.
-- Download `d3d9.dll` from the draft in the repository's "Releases" section on GitHub and try it in a real game.
+- Run the [release](https://github.com/qwerty541/d3d9-borderless/actions/workflows/release.yml) workflow. It builds `d3d9.dll`, runs the integration test on that very file and attaches it to a draft release with the notes from the changelog, together with a copy named `winmm.dll`. If something is wrong with the draft, the workflow can be run again: it replaces the draft.
+- Download both files from the draft in the repository's "Releases" section on GitHub and try them in a real game.
 - Publish the draft.

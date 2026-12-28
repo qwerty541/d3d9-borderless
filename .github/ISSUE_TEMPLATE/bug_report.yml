@@ -22,9 +22,21 @@ body:
   - type: input
     id: folder
     attributes:
-      label: Folder with d3d9.dll
+      label: Folder with the DLL
       description: The path inside the folder of the game.
       placeholder: player
+    validations:
+      required: true
+
+  - type: dropdown
+    id: files
+    attributes:
+      label: Files in this folder
+      description: The DLL has two names, see [Installation](https://github.com/qwerty541/d3d9-borderless#installation).
+      options:
+        - d3d9.dll
+        - d3d9.dll and winmm.dll
+        - winmm.dll
     validations:
       required: true
 
@@ -47,7 +59,7 @@ body:
     id: without-the-dll
     attributes:
       label: Is it the same without the DLL?
-      description: Rename `d3d9.dll` and start the game again to find out.
+      description: Move the files to another folder and start the game again to find out.
       options:
         - "No, it happens only with the DLL"
         - "Yes, it is the same"
@@ -60,7 +72,7 @@ body:
     attributes:
       label: Log file
       description: |
-        `d3d9_borderless.log` from the folder with `d3d9.dll`. Every launch overwrites it, so take it right after the problem. It contains the path to the game, which may include your Windows user name.
+        `d3d9_borderless.log` from the folder with the DLL. Every launch overwrites it, so take it right after the problem. It contains the path to the game, which may include your Windows user name.
 
         No such file? Then the DLL was not loaded, see [Troubleshooting](https://github.com/qwerty541/d3d9-borderless#troubleshooting). If that does not help, attach a screenshot of the folder.
     validations:

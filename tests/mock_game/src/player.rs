@@ -17,8 +17,8 @@
 //! - `tiny-device` creates one more device, as some games do for their own needs;
 //! - `exports` looks for every function that `d3d9.dll` should have;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
-//! - `state-blocks`, `lock`, `high-color`, `pure-device` and `swap-chain`, before the device, make the
-//!   renderer do something as other games do it (see `Habits` in renderer.rs);
+//! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain` and `direct3d-by-name`, before
+//!   the device, make the renderer do something as other games do it (see `Habits` in renderer.rs);
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
 //!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;
@@ -56,6 +56,7 @@ use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::DISP_CHANGE;
 use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
+use windows::Win32::Media::timeGetTime;
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::System::LibraryLoader::GetProcAddress;
 use windows::Win32::System::LibraryLoader::LoadLibraryA;
@@ -64,8 +65,8 @@ use windows::core::HRESULT;
 use windows::core::PCSTR;
 use windows::core::s;
 
-/// A test that hangs should not leave the game behind
-const TIME_LIMIT: Duration = Duration::from_secs(60);
+/// A test that hangs should not leave the game behind. In milliseconds.
+const TIME_LIMIT: u32 = 60_000;
 
 /// The functions of `renderer.dll`, looked up by name
 macro_rules! renderer {
@@ -444,7 +445,8 @@ fn describe_screen() -> String {
 }
 
 fn main() {
-    let start = Instant::now();
+    // Old games look at the clock like this, and that is why they need `winmm.dll`
+    let start = unsafe { timeGetTime() };
     // If there is no mouse, the cursor is hidden from the beginning
     while unsafe { ShowCursor(true) } < 1 {}
     unsafe { ShowCursor(false) };
@@ -457,7 +459,7 @@ fn main() {
 
     let (mut frames, mut result) = (0, HRESULT(0));
     let begin = Instant::now();
-    while !CLOSED.load(Relaxed) && start.elapsed() < TIME_LIMIT {
+    while !CLOSED.load(Relaxed) && unsafe { timeGetTime() } - start < TIME_LIMIT {
         result = draw_frame();
         frames += 1;
     }

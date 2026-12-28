@@ -3,8 +3,9 @@
 //! Only modules from the game folder are patched. Direct3D, the video driver and overlays keep
 //! calling the real functions: `Present`, for one, must see the real size of the window.
 //!
-//! There is also one change in the export table of this DLL, see `replace_export`.
+//! There is also one change in the export table of `d3d9.dll`, see `replace_export`.
 
+use crate::winmm;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_void;
@@ -51,7 +52,6 @@ impl Hook {
 }
 
 struct Setup {
-    own_module: usize,
     game_dir: PathBuf,
     /// Replacements paired with the addresses of the real functions
     hooks: Vec<(Hook, usize)>,
@@ -59,7 +59,7 @@ struct Setup {
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 
-pub fn init(own_module: HMODULE, game_dir: &Path, hooks: Vec<Hook>) {
+pub fn init(game_dir: &Path, hooks: Vec<Hook>) {
     let hooks = hooks
         .into_iter()
         .map(|hook| {
@@ -68,36 +68,61 @@ pub fn init(own_module: HMODULE, game_dir: &Path, hooks: Vec<Hook>) {
         })
         .collect();
     let _ = SETUP.set(Setup {
-        own_module: own_module as usize,
         game_dir: game_dir.to_path_buf(),
         hooks,
     });
     patch_game_modules();
 }
 
+/// The names of the functions that a module exports, and their places in its table. The table
+/// contains distances from the start of the module.
+pub unsafe fn exports(base: *mut u8) -> impl Iterator<Item = (&'static CStr, *mut usize)> {
+    let at = move |address: u32| base.add(address as usize);
+    let address = directory(base, IMAGE_DIRECTORY_ENTRY_EXPORT).VirtualAddress;
+    let table = (address != 0).then(|| *(at(address) as *const IMAGE_EXPORT_DIRECTORY));
+    let table = table.unwrap_or_default();
+    (0..table.NumberOfNames as usize).map(move |i| {
+        let name = *(at(table.AddressOfNames) as *const u32).add(i);
+        let number = *(at(table.AddressOfNameOrdinals) as *const u16).add(i);
+        let functions = at(table.AddressOfFunctions) as *mut usize;
+        let name = CStr::from_ptr(at(name) as *const c_char);
+        (name, functions.add(number as usize))
+    })
+}
+
+/// Address of a function that a module exports, or zero.
+///
+/// `GetProcAddress` would find the same, but the compatibility layer of Windows may change its
+/// answer to a function of the layer.
+pub unsafe fn exported(base: *mut u8, name: &CStr) -> usize {
+    let Some((_, place)) = exports(base).find(|export| export.0 == name) else {
+        return 0;
+    };
+    let table = directory(base, IMAGE_DIRECTORY_ENTRY_EXPORT);
+    let table = table.VirtualAddress as usize..(table.VirtualAddress + table.Size) as usize;
+    if table.contains(&*place) {
+        // The text there says which function of which other library to take
+        return GetProcAddress(base.cast(), name.as_ptr().cast()).map_or(0, |f| f as usize);
+    }
+    // An overlay may have put its own function there, on either side of the module
+    (base as usize).wrapping_add(*place)
+}
+
 /// Gives another address to a function that a module exports, for those who look for it from now on.
 /// Returns whether there is such a function.
 pub unsafe fn replace_export(base: *mut u8, name: &CStr, function: usize) -> bool {
-    let at = |address: u32| base.add(address as usize);
-    let directory = directory(base, IMAGE_DIRECTORY_ENTRY_EXPORT);
-    if directory.VirtualAddress == 0 {
-        return false;
+    let place = exports(base).find(|export| export.0 == name);
+    if let Some((_, place)) = place {
+        write_pointer(place, function.wrapping_sub(base as usize));
     }
-    let exports = &*(at(directory.VirtualAddress) as *const IMAGE_EXPORT_DIRECTORY);
-    let names = at(exports.AddressOfNames) as *const u32;
-    let same = |i: &usize| CStr::from_ptr(at(*names.add(*i)) as *const c_char) == name;
-    let Some(found) = (0..exports.NumberOfNames as usize).find(same) else {
-        return false;
-    };
-    let number = *(at(exports.AddressOfNameOrdinals) as *const u16).add(found);
-    let functions = at(exports.AddressOfFunctions) as *mut usize;
-    // The table contains distances from the start of the module
-    write_pointer(functions.add(number as usize), function - base as usize);
-    true
+    place.is_some()
 }
 
 /// Where a table of a loaded module is
 unsafe fn directory(base: *mut u8, index: u16) -> IMAGE_DATA_DIRECTORY {
+    if base.is_null() {
+        return Default::default();
+    }
     let dos = &*(base as *const IMAGE_DOS_HEADER);
     let nt = &*(base.offset(dos.e_lfanew as isize) as *const IMAGE_NT_HEADERS32);
     nt.OptionalHeader.DataDirectory[index as usize]
@@ -112,7 +137,7 @@ pub fn replacement_for(address: usize) -> Option<usize> {
 }
 
 /// Everything that is loaded into the process
-fn modules() -> impl Iterator<Item = HMODULE> {
+pub fn modules() -> impl Iterator<Item = HMODULE> {
     let mut modules: [HMODULE; 512] = [null_mut(); 512];
     let mut bytes = 0;
     unsafe {
@@ -128,23 +153,41 @@ fn modules() -> impl Iterator<Item = HMODULE> {
         .take(bytes as usize / size_of::<HMODULE>())
 }
 
+/// Libraries that are not a part of the game even if they are in its folder. They stand for those of
+/// Windows: a wrapper, or a second copy of this DLL. It must not get its own functions instead of the
+/// real ones.
+const NOT_OF_THE_GAME: [&str; 2] = ["d3d9.dll", winmm::NAME];
+
 /// Walks through all loaded game modules. Safe to call repeatedly: patched entries are skipped.
 pub fn patch_game_modules() {
     let Some(setup) = SETUP.get() else { return };
     for module in modules() {
-        if module as usize == setup.own_module {
-            continue;
-        }
-        let path = module_path(module);
-        if !is_inside(&path, &setup.game_dir) {
+        let name = module_name(module).to_lowercase();
+        if NOT_OF_THE_GAME.contains(&&*name) || !is_inside(&module_path(module), &setup.game_dir) {
             continue;
         }
         let patched = unsafe { patch_module(module as *mut u8, &setup.hooks) };
         if !patched.is_empty() {
-            let file = path.file_name().unwrap_or_default().to_string_lossy();
-            crate::log!("patched {file}: {}", patched.join(", "));
+            crate::log!("patched {}: {}", module_name(module), patched.join(", "));
         }
     }
+}
+
+/// The parts of the compatibility layer of Windows that are in the process, if this game has any
+/// fixes
+pub fn compatibility_fixes() -> Vec<String> {
+    const LIBRARIES: [&str; 6] = [
+        "acgenral.dll",
+        "aclayers.dll",
+        "acredir.dll",
+        "acspecfc.dll",
+        "acwinrt.dll",
+        "acxtrnal.dll",
+    ];
+    modules()
+        .map(module_name)
+        .filter(|name| LIBRARIES.contains(&&*name.to_lowercase()))
+        .collect()
 }
 
 /// The names of the modules that belong neither to the game nor to Windows, such as overlays
@@ -191,17 +234,19 @@ pub unsafe fn runs_in(function: usize) -> String {
     if GetModuleHandleExW(flags, at as *const u16, &mut module) == 0 {
         return "unknown code".to_string();
     }
-    let path = module_path(module);
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
+    module_name(module)
 }
 
 pub fn module_path(module: HMODULE) -> PathBuf {
     let mut buf = [0u16; 1024];
     let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+}
+
+pub fn module_name(module: HMODULE) -> String {
+    let path = module_path(module);
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 pub fn is_inside(path: &Path, dir: &Path) -> bool {

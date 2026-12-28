@@ -1,17 +1,43 @@
 # Tested games
 
-Where to put `d3d9.dll`, what to add to the launch options and what to expect. How to install the DLL and what to do if
+Where to put the files, what to add to the launch options and what to expect. How to install the DLL and what to do if
 something goes wrong is in the [README](../README.md).
 
-| Game | Platform | Engine | Folder for `d3d9.dll` | Launch options | Result | Comment |
-| --- | --- | --- | --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless -d3d9-hide-cursor & rem %command%` | Works on Windows 10, with the overlay of Steam | Without the launch options the game changes the display mode before the DLL is loaded, and the icons on the desktop may move. "Save the aspect ratio" switches to another mode then, and the cursor jumps for a moment, with and without the DLL. With the launch options this setting does nothing, and the game leaves the arrow of Windows over its own cursor, which is why there is `-d3d9-hide-cursor`. The picture keeps its proportions in any case |
+| Game | Platform | Engine | Folder | Files | Launch options | Result | Comment |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `d3d9.dll`, `winmm.dll` | None | Works on Windows 10 | The overlay of Steam has to be on, see [below](#art-of-murder-hunt-for-the-puppeteer) |
 
 The folder is given relative to that of the game. The same game from another platform may be a different version, so it
 gets a row of its own.
 
 If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
 whether it works or not.
+
+## Art of Murder: Hunt for the Puppeteer
+
+The game changes the display mode before it loads Direct3D, so `d3d9.dll` alone comes too late: the monitor goes black
+for a moment, and the icons on the desktop may move. `winmm.dll` is there in time, because the overlay of Steam needs it
+from the very beginning.
+
+With both files nothing switches, and the game has its own cursor and no other. For about a second at the start there is
+a black window of 1024x768 in the corner. The setting "Save the aspect ratio" works, and the picture is black for a
+moment when it changes.
+
+If the monitor still switches, `d3d9_borderless.log` tells why. There are two reasons that we know:
+
+- The overlay is off. Turn it on, or start the game in a window with these launch options:
+
+  ```bat
+  cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless -d3d9-hide-cursor & rem %command%
+  ```
+
+  The setting "Save the aspect ratio" does nothing then. The picture keeps its proportions in any case.
+- Windows has a compatibility fix for the game. Versions 0.1.0 and 0.1.1 of this DLL crashed at every exit of this game,
+  and Windows may have noticed that. This line in PowerShell removes the fix, with your own path to the game:
+
+  ```powershell
+  Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' 'C:\Program Files (x86)\Steam\steamapps\common\Art of Murder - Hunt for the Puppeteer\player\Player.exe'
+  ```
 
 ## Launch options
 

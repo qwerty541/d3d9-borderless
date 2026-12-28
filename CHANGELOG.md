@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The DLL also works under the name `winmm.dll`, and a release has the file under both names. If the monitor still switches when a game starts, put the second file next to the first one: with this name the DLL gets into many games earlier, before they can change the display mode. Art of Murder: Hunt for the Puppeteer needs it and no launch options any more, as long as the overlay of Steam is on.
 - The option `-d3d9-borderless` in the command line of a game lets its regular window cover the monitor too. In Art of Murder: Hunt for the Puppeteer it keeps the desktop icons in place, because in a window the game does not touch the display mode.
 - The option `-d3d9-hide-cursor` hides the cursor of Windows over the picture. It is for games that draw a cursor of their own and leave the other one there too, as Art of Murder: Hunt for the Puppeteer does in a window.
 - The overlay of Steam works even if the launch options start the game by way of `cmd`. Steam does not bring it there, so the DLL loads it.
-- The log names the modules in the process that belong neither to the game nor to Windows, such as overlays, and tells which of them are between the game and Direct3D.
+- The log names the modules in the process that belong neither to the game nor to Windows, such as overlays, and tells which of them are between the game and Direct3D. It also names the compatibility fixes that Windows has for the game.
 
 ### Changed
 

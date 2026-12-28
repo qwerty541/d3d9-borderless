@@ -32,9 +32,21 @@ body:
   - type: input
     id: folder
     attributes:
-      label: Folder with d3d9.dll
+      label: Folder with the DLL
       description: The path inside the folder of the game.
       placeholder: player
+    validations:
+      required: true
+
+  - type: dropdown
+    id: files
+    attributes:
+      label: Files in this folder
+      description: The files that the game needs. The DLL has two names, see [Installation](https://github.com/qwerty541/d3d9-borderless#installation).
+      options:
+        - d3d9.dll
+        - d3d9.dll and winmm.dll
+        - winmm.dll
     validations:
       required: true
 
@@ -67,7 +79,7 @@ body:
     attributes:
       label: Log file
       description: |
-        `d3d9_borderless.log` from the folder with `d3d9.dll`. It contains the path to the game, which may include your Windows user name.
+        `d3d9_borderless.log` from the folder with the DLL. It contains the path to the game, which may include your Windows user name.
     validations:
       required: true
       accept: ".log,.txt,.zip"

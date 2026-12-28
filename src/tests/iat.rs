@@ -1,6 +1,7 @@
 //! Changes in the import and export tables, on a module put together by hand.
 
 use crate::iat::Hook;
+use crate::iat::exported;
 use crate::iat::foreign_modules;
 use crate::iat::is_inside;
 use crate::iat::module_path;
@@ -13,9 +14,13 @@ use std::ptr::null_mut;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_EXPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
 use windows_sys::Win32::System::SystemServices::IMAGE_EXPORT_DIRECTORY;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
+use windows_sys::s;
+use windows_sys::w;
 
 #[derive(Clone, Copy)]
 enum Import {
@@ -230,6 +235,33 @@ fn export_gets_another_address() {
     let mut image = Image::new();
     let base = image.base();
     assert!(!unsafe { replace_export(base, c"Create", base as usize) });
+}
+
+#[test]
+fn exported_functions_are_found() {
+    let mut image = Image::new();
+    image.export(&[0x10, 0x20, 0x30], &[(c"Create", 2), (c"Destroy", 0)]);
+    let base = image.base();
+    unsafe {
+        assert_eq!(exported(base, c"Create"), base as usize + 0x30);
+        assert_eq!(exported(base, c"Destroy"), base as usize + 0x10);
+        assert_eq!(exported(base, c"Creat"), 0);
+        assert_eq!(exported(null_mut(), c"Create"), 0);
+        // An overlay has put its function there, and its module is below this one
+        replace_export(base, c"Create", base as usize - 0x100);
+        assert_eq!(exported(base, c"Create"), base as usize - 0x100);
+    }
+}
+
+/// Some functions only have a name in the table, that of a function in another library
+#[test]
+fn exported_functions_of_other_libraries_are_found() {
+    unsafe {
+        let kernel32 = GetModuleHandleW(w!("kernel32.dll"));
+        let ntdll = GetModuleHandleW(w!("ntdll.dll"));
+        let expected = GetProcAddress(ntdll, s!("RtlAllocateHeap")).unwrap() as usize;
+        assert_eq!(exported(kernel32.cast(), c"HeapAlloc"), expected);
+    }
 }
 
 #[test]

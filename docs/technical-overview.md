@@ -24,7 +24,7 @@ An old game runs at 1024x768 because it switches the monitor to that mode. There
 | --- | --- | --- |
 | 1 | The game calls `ChangeDisplaySettings`. It often creates a *windowed* Direct3D device of the same size after that | The call is swallowed: it reports success and does nothing |
 | 2 | Direct3D does it, because the game asks for an exclusive fullscreen device (`Windowed = FALSE`) | The game gets a windowed device instead |
-| 3 | A launcher, or the game itself, before this DLL is loaded | Too late to prevent, so the desktop mode is restored. A [regular window](#regular-windows) avoids the change |
+| 3 | A launcher, or the game itself, before Direct3D is loaded | If this DLL is there already, thanks to its [second name](#the-second-name), the same as 1. Otherwise it is too late, and the desktop mode is restored. A [regular window](#regular-windows) avoids the change as well |
 
 A wrapper that only replaces Direct3D sees nothing but the second way. That is why such wrappers do not help with some
 games: the monitor is switched by a function that has nothing to do with Direct3D.
@@ -79,6 +79,40 @@ sequenceDiagram
     end
 ```
 
+### The second name
+
+*`winmm.rs`*
+
+An engine may load its renderer as a plug-in, and this DLL together with it. *Art of Murder: Hunt for the Puppeteer*
+switches the monitor before that. The desktop mode can be restored, but by then Windows has rearranged the icons on the
+desktop, and the monitor has gone black twice. It does not help to be quick: on a real monitor a single change takes a
+third of a second.
+
+So the same file also works under the name of `winmm.dll`, which is not on the list of known DLLs either. Windows loads
+this library before the first instruction of the game in two cases:
+
+- the `.exe` needs it by itself, as many old games do;
+- the overlay of Steam needs it. Steam puts the overlay into a new program before this one runs, and Windows looks for
+  the libraries of the overlay in the folder of the program first.
+
+Otherwise it comes later, for example together with the sound, and has no advantage over the first name.
+
+Three things are different under this name:
+
+- **Everybody in the process gets this `winmm.dll`**, so it has all the functions of the real one. Each of them is a
+  single jump to the real function. A jump leaves the arguments on the stack as they are, so the DLL does not have to
+  know them.
+- **The `d3d9.dll` of the game is another file**, usually that of Windows. This DLL loads it right away and gives its
+  `Direct3DCreate9` another address, that of our own function. From there on everything is as under the first name,
+  [overlays](#overlays) included.
+- **There may be two copies of this DLL.** The player should put both files into the folder, because the second name may
+  come too late. If Windows has a compatibility fix for the game, a part of it (`AcGenral.DLL`) needs `winmm.dll` even
+  earlier, and always gets that of Windows. The copy that is loaded first does the work, and the other one passes all
+  calls on. They find each other by a variable that the DLL exports, `D3D9_BORDERLESS_IS_ACTIVE`.
+
+The log tells what has happened: its first line ends with `as winmm.dll`, or one of the next lines tells why not, and
+which fixes are there.
+
 ## Replacing Windows functions
 
 *`iat.rs`, the replacements are in `screen.rs`*
@@ -89,7 +123,8 @@ table redirects the calls of this one module and of nobody else.
 
 That precision is the reason to do it this way. **Only modules from the folder of the `.exe` and its subfolders are
 patched.** The game has to live in a world with a 1024x768 screen, but Direct3D, the video driver and overlays have to
-see the real one. If `GetClientRect` lied to Direct3D too, `Present` would stretch the picture to the wrong size.
+see the real one. If `GetClientRect` lied to Direct3D too, `Present` would stretch the picture to the wrong size. For
+the same reason a `d3d9.dll` or `winmm.dll` in this folder is left alone: it stands for that of Windows.
 
 Modules come and go, so the tables are patched
 
@@ -180,8 +215,9 @@ It also finds [a back buffer as large as the monitor](#the-back-buffer) and has 
 The compatibility layer of Windows (`apphelp.dll`) is there if the player has chosen a compatibility mode for the game,
 and whenever Windows starts a program for the first time. It has a function of its own for `Direct3DCreate9`, and
 `GetProcAddress` returns that one. So an overlay would put its jump there, and the calls of the game, which do not need
-the layer, would go past both of them. The layer recognizes the function of this DLL by its address. As soon as the DLL
-is loaded, it writes another address into its own export table, and the layer keeps out of it.
+the layer, would go past both of them. The layer recognizes the function by its address. As soon as this DLL is loaded,
+it writes another address into the export table of the `d3d9.dll` that the game gets, and the layer keeps out of it. For
+the same reason the DLL does not use `GetProcAddress` to find the real functions. It reads the export table by itself.
 
 The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
 GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
@@ -227,11 +263,10 @@ With `-d3d9-borderless` in the command line of the game, a regular window gets t
 it on its own, because it cannot know what a window is for: launchers, editors and video players draw into windows with
 Direct3D as well, and some players want a real window.
 
-The option also helps against the third way to change the display mode. *Art of Murder: Hunt for the Puppeteer* switches
-the monitor before it loads the renderer, and by the time the desktop mode is restored, Windows has rearranged the
-icons on the desktop. It does so whether or not the change is marked as temporary (`CDS_FULLSCREEN`). With the option
-`-window` the game leaves the monitor alone, and this DLL makes up for the small window. It also leaves the arrow of
-Windows alone, although it draws a cursor of its own, so it needs [another option](#coordinates-and-the-cursor).
+The option also helps against the third way to change the display mode, if the [second name](#the-second-name) does not:
+with the option `-window`, *Art of Murder: Hunt for the Puppeteer* leaves the monitor alone, and this DLL makes up for
+the small window. But a game may treat a window differently. This one hides the arrow of Windows only in fullscreen,
+although it always draws a cursor of its own, so it needs [another option](#coordinates-and-the-cursor), too.
 
 There are two conditions, which keep the devices away that games and libraries create for their own needs:
 
@@ -471,62 +506,69 @@ The release build aborts on a panic, because unwinding through the stack frames 
 
 ## A real session, line by line
 
-This is `d3d9_borderless.log` of *Art of Murder: Hunt for the Puppeteer*, shortened. The numbers in brackets are seconds
-since the start.
+This is `d3d9_borderless.log` of *Art of Murder: Hunt for the Puppeteer*, shortened. Steam has started the game, and the
+DLL is in its folder under both names. The numbers in brackets are seconds since the DLL was loaded.
 
 ```text
-[   0.000] d3d9-borderless 0.1.0 loaded into …\player\player.exe
-[   0.001] patched player.exe: GetSystemMetrics, ChangeDisplaySettingsA
-[   0.236] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect
-[   0.244] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos
-[   0.263] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA
+[   0.000] d3d9-borderless 0.2.0 loaded into …\player\player.exe as winmm.dll
+[   0.003] Direct3D is in …\player\d3d9.dll
+[   0.004] patched player.exe: ShowCursor, GetSystemMetrics, ChangeDisplaySettingsA
+[   0.022] ChangeDisplaySettingsA: 1024x768 requested (flags 0x4), ignored
+```
+
+The overlay of Steam needs `winmm.dll` and has got this one, so the DLL is there before the first instruction of the
+game. It loads its second copy at once, in the place of Direct3D. Then `player.exe` begins, and switches the monitor
+before it does anything else.
+
+```text
+[   0.269] patched DDSReader9.dll: Direct3DCreate9
+[   0.398] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect, GetWindowLongA
+[   0.475] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos
+[   0.659] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA
 ```
 
 The player is a Virtools program. The renderer, the input manager and the game logic are plug-ins, and each is patched
-as soon as it is loaded.
+as soon as it is loaded. The first of them is the one that needs `d3d9.dll`. Without the second name, the DLL would only
+be loaded now.
 
 ```text
-[   0.857] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
-[   0.858] the monitor is already in 1024x768, restoring the desktop mode
-[   1.211] windows: root=0x470cd0 target=0x470cd0 (same window), picture 1440x1080 at (240, 0)
-[   1.293] CreateDevice: ok, the device is windowed
+[   1.606] also in the process: gameoverlayrenderer.dll
+[   1.606] CreateDevice goes to gameoverlayrenderer.dll first
+[   1.606] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0x28e0ab6, focus 0x28e0ab6
+[   1.609] windows: root=0x28e0ab6 target=0x28e0ab6 (same window), picture 1440x1080 at (240, 0)
+[   1.663] the monitor shows 60 pictures per second, the game waits for them
+[   1.698] CreateDevice: ok, the device is windowed, with a back buffer of 1920x1080
 ```
 
-The game asks for a *windowed* device of 1024x768, and the monitor is already in that mode. The third way from the table
-above: `player.exe` has set it before it loaded the renderer, and this DLL together with the renderer.
+The game asks for a *windowed* device of 1024x768. This is the display mode as far as the game knows, so the device is
+meant for the whole screen. The window has been as large as this mode until now, and gets the whole monitor.
 
 ```text
-[   1.293] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
-[   1.363] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0x470cd0, focus 0x470cd0
+[   1.698] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x28e0ab6, focus 0x28e0ab6
+[   1.814] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0x28e0ab6, focus 0x28e0ab6
 ```
 
-One more reset, then a new device with multisampling. By now the monitor is back in 1920x1080, so only the remembered
-mode tells that these devices are meant for the whole screen.
+One more reset, then a new device with multisampling.
 
 ```text
-[   2.302] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
-[   2.304] window 0x470cd0 is 1280x720 now, as far as the game knows
-[   2.304] Reset: 1280x720, windowed, format 22, multisampling 4, window 0x470cd0, focus 0x470cd0
-[   2.305] windows: root=0x470cd0 target=0x470cd0 (same window), picture 1920x1080 at (0, 0)
+[   2.258] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
+[   2.259] window 0x28e0ab6 is 1280x720 now, as far as the game knows
+[   2.259] Reset: 1280x720, windowed, format 22, multisampling 4, window 0x28e0ab6, focus 0x28e0ab6
+[   2.260] windows: root=0x28e0ab6 target=0x28e0ab6 (same window), picture 1920x1080 at (0, 0)
+[   3.047] the cursor stays in 960x720 at (160, 0) of the game screen
 ```
 
 The option "Save the aspect ratio" is on, so the game switches to 1280x720. It changes the mode, resizes its window and
-resets the device.
+resets the device. Then it draws black bars at the sides of its 4:3 picture, and the cursor has to keep out of them.
 
 ```text
-[  11.780] click: monitor (499, 354) -> game (332, 236)
-[  11.822] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
-[  11.822] not the main device, left alone
+[  29.431] click: monitor (591, 276) -> game (394, 184), the cursor of Windows is hidden
+[  29.964] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
+[  29.964] not the main device, left alone
 ```
 
 "New game" is clicked. The game creates a device of 8x8 pixels with the desktop as the focus window, while the main one
 goes on drawing.
-
-```text
-[  55.753] ChangeDisplaySettingsA: original mode requested, nothing to restore
-```
-
-The game puts back a mode that has never changed, and ends.
 
 ## Tests
 
@@ -545,8 +587,8 @@ A log of a real game is easy to turn into a test case, because the arguments of 
 the session above:
 
 ```text
-launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768
-    device=windowed:1024x768:4 mode=1280x720 resize=1280x720 reset=windowed:1280x720 tiny-device
+player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768
+    device=windowed:1024x768:4 mode=1280x720 resize=1280x720 reset=windowed:1280x720 bars tiny-device
 ```
 
 ## Limitations
