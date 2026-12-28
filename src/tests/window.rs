@@ -37,6 +37,7 @@ use windows_sys::Win32::Graphics::Gdi::GetPixel;
 use windows_sys::Win32::Graphics::Gdi::GetStockObject;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 fn point(p: POINT) -> (i32, i32) {
@@ -258,6 +259,42 @@ fn every_kind_of_frame_goes_and_comes_back() {
     assert_eq!(after, WS_EX_CLIENTEDGE | WS_EX_NOPARENTNOTIFY);
 }
 
+/// The player may be somewhere else when the game does something with its device
+#[test]
+fn window_comes_to_the_front_only_once() {
+    let _guard = exclusive();
+    let (game, other) = (GameWindow::new(), GameWindow::new());
+    let active = || {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        assert_ne!(
+            unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) },
+            0
+        );
+        info.hwndActive
+    };
+    let activate = |hwnd| unsafe {
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    };
+    game.show();
+    other.show();
+    assert_eq!(active(), other.0);
+    // Windows does not let every test have the foreground
+    let has_foreground = unsafe { GetForegroundWindow() } == other.0;
+    game.enter((1024, 768));
+    if has_foreground {
+        assert_eq!(active(), game.0);
+    }
+
+    activate(other.0);
+    game.enter((800, 600));
+    assert_eq!(active(), other.0);
+    unsafe { window::leave() };
+    assert_eq!(active(), other.0);
+}
+
 /// It covers the bars as well
 #[test]
 fn cursor_can_leave_the_picture_while_the_overlay_of_steam_is_open() {
@@ -306,21 +343,42 @@ fn cursor_can_leave_the_picture_while_the_overlay_of_steam_is_open() {
     unsafe { ClipCursor(null()) };
 }
 
+/// Windows tells the game when the player goes to another program and when he comes back
+#[test]
+fn another_program_gets_the_whole_monitor_for_the_cursor() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter((1024, 768));
+    let limits = rect(1, 2, 30, 40);
+    let clip_after = |is_active: usize| unsafe {
+        ClipCursor(&limits);
+        SendMessageA(game.0, WM_ACTIVATEAPP, is_active, 0);
+        let mut r = RECT::default();
+        GetClipCursor(&mut r);
+        edges(r)
+    };
+    assert_eq!(clip_after(1), edges(limits));
+    assert_ne!(clip_after(0), edges(limits));
+    assert_eq!(game.received(WM_ACTIVATEAPP), [(0, 0), (1, 0)]);
+}
+
 /// Leaves bars at the sides of every monitor that is wider than high
 const SQUARE: (i32, i32) = (600, 600);
 
 #[test]
 fn canvas_is_as_large_as_the_picture_and_lets_the_mouse_through() {
     let _guard = exclusive();
-    let game = GameWindow::new();
-    let view = game.enter_stretched(SQUARE);
-
-    assert_eq!(view.window(), view.canvas);
-    assert_eq!(window_rect(view.canvas), edges(view.picture));
-    assert_eq!(unsafe { GetParent(view.canvas) }, game.0);
-    let style = unsafe { GetWindowLongW(view.canvas, GWL_STYLE) } as u32;
-    assert_ne!(style & WS_DISABLED, 0);
-    assert_ne!(style & WS_VISIBLE, 0);
+    // Bars at the sides, then above and below
+    for size in [SQUARE, (1200, 200)] {
+        let game = GameWindow::new();
+        let view = game.enter_stretched(size);
+        assert_eq!(view.window(), view.canvas);
+        assert_eq!(window_rect(view.canvas), edges(view.picture));
+        assert_eq!(unsafe { GetParent(view.canvas) }, game.0);
+        let style = unsafe { GetWindowLongW(view.canvas, GWL_STYLE) } as u32;
+        assert_ne!(style & WS_DISABLED, 0);
+        assert_ne!(style & WS_VISIBLE, 0);
+    }
 }
 
 #[test]
@@ -368,6 +426,8 @@ fn background_does_not_cover_the_picture() {
     assert_eq!(color_after_erasing(), 0, "no frame yet");
     window::picture_shown();
     assert_eq!(color_after_erasing(), 0xffffff, "a frame is there");
+    let color = window::unnoticed(color_after_erasing);
+    assert_eq!(color, 0, "the window is just being rearranged");
     game.enter_stretched(SQUARE);
     window::picture_shown();
     assert_eq!(color_after_erasing(), 0, "the frame is in the canvas");
@@ -769,6 +829,20 @@ fn game_can_resize_its_regular_window() {
             (SIZE_RESTORED as usize, pack(w, h))
         );
         assert_eq!(window_rect(game.0), edges(monitor));
+    }
+
+    // Without a place for a picture, or without a new size
+    let (dx, dy) = by_its_own_style();
+    for (w, h, flags) in [
+        (0, 300, 0),
+        (300, 0, 0),
+        (-1, 300, 0),
+        (300, -1, 0),
+        (300, 300, SWP_NOSIZE),
+    ] {
+        let flags = flags | SWP_NOZORDER;
+        unsafe { SetWindowPos(game.0, null_mut(), 9, 9, w + dx, h + dy, flags) };
+        assert_eq!(window::current().unwrap().game, (1280, 960), "{w}x{h}");
     }
 }
 

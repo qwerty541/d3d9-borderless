@@ -186,7 +186,8 @@ fn imports_are_replaced_by_name() {
                 "USER32.dll",
                 &[(Name("GetCursorPos"), 0x11), (Name("GetDC"), 0x77)],
             ),
-            ("KERNEL32.dll", &[(Name("LoadLibraryA"), 0x13)]),
+            // Somebody else has replaced this one already
+            ("KERNEL32.dll", &[(Name("LoadLibraryA"), 0x99)]),
         ],
         true,
     );

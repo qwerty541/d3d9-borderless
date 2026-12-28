@@ -75,6 +75,8 @@ pub enum Call {
     SetViewport(u32, u32),
     /// With the number of samples and whether it can be locked
     CreateRenderTarget(u32, BOOL),
+    /// With the render target
+    Clear(Object),
     /// From one surface to another, into this part of it
     StretchRect(Object, Object, Option<Edges>),
     /// From this render target into the memory
@@ -115,6 +117,9 @@ struct Wishes {
     loaded: Option<Vec<usize>>,
     /// The handle of the monitor, if it is not the real one
     monitor: Option<usize>,
+    /// Whether the device is that of Windows, which does not ask its swap chain for the back buffer by
+    /// way of the vtable. That of Wine does.
+    windows: bool,
 }
 
 static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
@@ -123,6 +128,7 @@ static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
     overlay: None,
     loaded: None,
     monitor: None,
+    windows: false,
 });
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -591,13 +597,11 @@ unsafe extern "system" fn get_back_buffer(
     kind: i32,
     out: *mut Object,
 ) -> HRESULT {
-    // Direct3D of Wine does it by way of the vtable, too
-    call!(swap_chain::get_back_buffer(
-        state(this).chain,
-        index,
-        kind,
-        out
-    ))
+    let chain = state(this).chain;
+    if lock(&WISHES).windows {
+        return chain_get_back_buffer(chain, index, kind, out);
+    }
+    call!(swap_chain::get_back_buffer(chain, index, kind, out))
 }
 
 unsafe extern "system" fn create_render_target(
@@ -685,8 +689,11 @@ unsafe extern "system" fn get_render_target_data(
 }
 
 unsafe extern "system" fn get_front_buffer_data(this: Object, _: u32, to: Object) -> HRESULT {
-    // Direct3D of Wine does it by way of the vtable, too
-    call!(swap_chain::get_front_buffer_data(state(this).chain, to))
+    let chain = state(this).chain;
+    if lock(&WISHES).windows {
+        return chain_get_front_buffer_data(chain, to);
+    }
+    call!(swap_chain::get_front_buffer_data(chain, to))
 }
 
 unsafe extern "system" fn color_fill(
@@ -739,7 +746,7 @@ unsafe extern "system" fn get_depth_stencil(this: Object, out: *mut Object) -> H
 }
 
 unsafe extern "system" fn clear(
-    _: Object,
+    this: Object,
     _: u32,
     _: *const RECT,
     _: u32,
@@ -747,6 +754,7 @@ unsafe extern "system" fn clear(
     _: f32,
     _: u32,
 ) -> HRESULT {
+    write_down(this, Call::Clear(state(this).targets[0]));
     0
 }
 
@@ -862,7 +870,7 @@ impl Direct3D {
         let mut wishes = lock(&WISHES);
         wishes.results.clear();
         (wishes.refused, wishes.overlay, wishes.loaded) = (None, None, None);
-        wishes.monitor = None;
+        (wishes.monitor, wishes.windows) = (None, false);
         let real = new_object(null_mut(), false, Kind::Direct3D);
         let object = unsafe { factory::wrap(real) };
         Self { object, real }
@@ -959,6 +967,11 @@ impl Direct3D {
     /// Direct3D knows the monitor by a handle that Windows does not know any more
     pub fn will_lose_the_monitor(&self) {
         lock(&WISHES).monitor = Some(0x1234);
+    }
+
+    /// Without this it is more like that of Wine
+    pub fn is_that_of_windows(&self) {
+        lock(&WISHES).windows = true;
     }
 
     /// The game is going to load something on another thread during every frame

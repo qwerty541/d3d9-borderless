@@ -35,6 +35,7 @@ use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::set_clock;
+use crate::tests::helpers::set_overlay_of_steam;
 use crate::tests::helpers::window_rect;
 use crate::tests::screen::sizes_of_the_screen;
 use crate::window;
@@ -56,6 +57,8 @@ use windows_sys::Win32::Graphics::Gdi::GetStockObject;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClipCursor;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
@@ -316,44 +319,55 @@ fn copies(d3d: &Direct3D) -> Vec<(Object, Object)> {
 
 #[test]
 fn game_finds_the_back_buffer_that_it_has_asked_for() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(800, 600, game.0);
-    params.format = R5G6B5;
-    params.flags = LOCKABLE_BACK_BUFFER;
-    params.back_buffers = 2;
-    (params.multisample_quality, params.swap_effect) = (1, SWAP_EFFECT_COPY);
-    let device = d3d.create_device(game.0, &mut params).unwrap();
+    for windows in [false, true] {
+        let _guard = exclusive();
+        let (game, d3d) = (GameWindow::new(), Direct3D::new());
+        if windows {
+            d3d.is_that_of_windows();
+        }
+        let mut params = fullscreen(800, 600, game.0);
+        params.format = R5G6B5;
+        params.flags = LOCKABLE_BACK_BUFFER;
+        params.back_buffers = 2;
+        (params.multisample_quality, params.swap_effect) = (1, SWAP_EFFECT_COPY);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
 
-    let back_buffer = device.back_buffer(0).unwrap();
-    assert_eq!(describe(back_buffer), ((800, 600), R5G6B5, 0));
-    assert_eq!(targets_created(&d3d), [(0, 1)]);
-    assert_eq!(device.back_buffer(1), Ok(back_buffer));
-    assert_eq!(device.back_buffer(2), Err(INVALID_CALL));
-    assert_eq!(device.back_buffer_of_chain(), back_buffer);
+        let back_buffer = device.back_buffer(0).unwrap();
+        assert_eq!(describe(back_buffer), ((800, 600), R5G6B5, 0));
+        assert_eq!(targets_created(&d3d), [(0, 1)]);
+        assert_eq!(device.back_buffer(1), Ok(back_buffer));
+        assert_eq!(device.back_buffer(2), Err(INVALID_CALL));
+        assert_eq!(device.back_buffer_of_chain(), back_buffer);
 
-    // As after a real CreateDevice, the game can begin to draw right away
-    let ([target, ..], depth, viewport, scissor) = device.state();
-    assert_eq!(target, back_buffer);
-    assert_eq!(describe(depth), ((800, 600), D24S8, 0));
-    assert_eq!((viewport, scissor), ([0, 0, 800, 600], (0, 0, 800, 600)));
-    assert!(device.has_depth_test());
+        // As after a real CreateDevice, the game can begin to draw right away
+        let ([target, ..], depth, viewport, scissor) = device.state();
+        assert_eq!(target, back_buffer);
+        assert_eq!(describe(depth), ((800, 600), D24S8, 0));
+        assert_eq!((viewport, scissor), ([0, 0, 800, 600], (0, 0, 800, 600)));
+        assert!(device.has_depth_test());
+        // There may be anything in the memory of a new surface
+        let cleared = d3d.calls(|_, call| match call {
+            Call::Clear(target) => Some(target),
+            _ => None,
+        });
+        assert_eq!(cleared, [back_buffer]);
 
-    // The real one does not need any of this
-    let got = d3d.requests()[0];
-    assert_eq!((got.format, got.auto_depth_stencil, got.flags), (0, 0, 0));
-    let expected = (0, SWAP_EFFECT_DISCARD);
-    assert_eq!((got.multisample_quality, got.swap_effect), expected);
+        // The real one does not need any of this
+        let got = d3d.requests()[0];
+        assert_eq!((got.format, got.auto_depth_stencil, got.flags), (0, 0, 0));
+        let expected = (0, SWAP_EFFECT_DISCARD);
+        assert_eq!((got.multisample_quality, got.swap_effect), expected);
 
-    // Another one after a reset. A windowed device may leave the format to Direct3D.
-    request_mode(640, 480);
-    params = windowed(640, 480, game.0);
-    params.format = 0;
-    assert_eq!(device.reset(&mut params), 0);
-    let back_buffer = device.back_buffer(0).unwrap();
-    assert_eq!(describe(back_buffer), ((640, 480), X8R8G8B8, 0));
-    assert_eq!(targets_created(&d3d), [(0, 1), (0, 0)]);
-    assert_eq!(device.back_buffer_of_chain(), back_buffer);
+        // Another one after a reset. A windowed device may leave the format to Direct3D.
+        request_mode(640, 480);
+        params = windowed(640, 480, game.0);
+        params.format = 0;
+        assert_eq!(device.reset(&mut params), 0);
+        let back_buffer = device.back_buffer(0).unwrap();
+        assert_eq!(describe(back_buffer), ((640, 480), X8R8G8B8, 0));
+        assert_eq!(targets_created(&d3d), [(0, 1), (0, 0)]);
+        assert_eq!(device.back_buffer_of_chain(), back_buffer);
+    }
 }
 
 /// The swap chain knows even more than the structure that the game has passed: the window, for one
@@ -388,7 +402,7 @@ fn swap_chain_tells_what_the_game_has_asked_for() {
     let got = device.parameters_of_chain();
     assert_eq!((got.width, got.height), (640, 480));
     assert_eq!((got.windowed, got.window), (1, game.0));
-    assert_eq!(got.format, X8R8G8B8);
+    assert_eq!((got.format, got.back_buffers), (X8R8G8B8, 1));
 }
 
 /// Direct3D changes the display mode for a fullscreen device. Many games ask for the mode afterwards,
@@ -481,8 +495,16 @@ fn game_can_take_a_picture_of_its_screen() {
     let _guard = exclusive();
     let game = GameWindow::new();
     let (w, h) = desktop();
-    for (samples, format) in [(0, X8R8G8B8), (4, X8R8G8B8), (0, R5G6B5)] {
+    for (windows, samples, format) in [
+        (true, 0, X8R8G8B8),
+        (false, 0, X8R8G8B8),
+        (false, 4, X8R8G8B8),
+        (false, 0, R5G6B5),
+    ] {
         let d3d = Direct3D::new();
+        if windows {
+            d3d.is_that_of_windows();
+        }
         let mut params = fullscreen(800, 600, game.0);
         (params.multisample, params.format) = (samples, format);
         let device = d3d.create_device(game.0, &mut params).unwrap();
@@ -968,8 +990,11 @@ fn real_fullscreen_is_the_last_resort() {
     let got = d3d.requests()[3];
     assert_eq!((got.windowed, got.window), (0, game.0));
     assert_eq!((got.refresh_rate, got.format), (60, X8R8G8B8));
+    // Now and then a device gets another chance, but only if it is a windowed one
+    for _ in 0..31 {
+        assert_eq!(device.present(), AS_IT_IS);
+    }
     assert!(window::current().is_none());
-    assert_eq!(device.present(), AS_IT_IS);
 
     // The answer to the last attempt is the answer to the game
     d3d.will_return(&[INVALID_CALL; 4]);
@@ -1151,6 +1176,28 @@ fn cursor_area_follows_what_the_game_draws() {
     params = fullscreen(1024, 768, game.0);
     assert_eq!(device.reset(&mut params), 0);
     assert_eq!(area_after(&[]), (0, 0, 1024, 768));
+}
+
+/// Half a second would be too long for a player who wants to click
+#[test]
+fn cursor_is_free_with_the_next_frame_after_the_overlay_has_opened() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    game.show();
+    let device = d3d.create_device(game.0, &mut fullscreen(600, 600, game.0));
+    let device = device.unwrap();
+    if unsafe { GetForegroundWindow() } != game.0 {
+        // Windows does not let every test have the foreground
+        return;
+    }
+    let limits = edges(window::current().unwrap().cursor_rect());
+    for is_open in [false, true, false, true, false] {
+        set_overlay_of_steam(is_open);
+        device.present();
+        let mut clip = RECT::default();
+        unsafe { GetClipCursor(&mut clip) };
+        assert_eq!(edges(clip) != limits, is_open);
+    }
 }
 
 #[test]

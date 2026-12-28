@@ -21,10 +21,10 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+use windows_sys::Win32::System::Registry::HKEY;
 use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
 use windows_sys::Win32::System::Registry::RegGetValueW;
-use windows_sys::core::w;
 
 const OVERLAY: &str = "GameOverlayRenderer.dll";
 
@@ -100,19 +100,22 @@ pub fn overlay_has_been_closed() -> bool {
 
 /// Where Steam is installed
 fn folder() -> Option<PathBuf> {
-    let folder = env::var("SteamPath").ok().or_else(folder_from_registry)?;
+    let name = "SteamPath";
+    let in_the_registry = || registry_text(HKEY_CURRENT_USER, "Software\\Valve\\Steam", name);
+    let folder = env::var(name).ok().or_else(in_the_registry)?;
     // Steam writes it with slashes, which `LoadLibrary` does not like
     Some(PathBuf::from(folder.replace('/', "\\")))
 }
 
-fn folder_from_registry() -> Option<String> {
+/// A text from the registry
+pub fn registry_text(root: HKEY, key: &str, name: &str) -> Option<String> {
     let mut buf = [0u16; 512];
     let mut bytes = size_of_val(&buf) as u32;
     let error = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Valve\\Steam"),
-            w!("SteamPath"),
+            root,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
             RRF_RT_REG_SZ,
             null_mut(),
             buf.as_mut_ptr().cast(),
