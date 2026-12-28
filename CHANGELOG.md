@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.2.0 (28.12.2026)
 
 ### Added
 
@@ -30,10 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Overlays appear in the compatibility modes of Windows, too, and when Windows starts a game for the first time. The compatibility layer of Windows gave them another `Direct3DCreate9` than the one that the game used.
 - The cursor gets to the right place if a game moves it with made-up mouse input. Art of Murder: Hunt for the Puppeteer does that when the cursor is beside its picture, so the cursor could fly into a corner in the first moments after the start or after a change of the resolution.
 - A game that goes from fullscreen to a window gets its window back, with the frame. Before, the window stayed without one and covered the monitor.
-- A game can no longer bring back a thin edge around its borderless window by setting the extended style.
+- There is no thin edge around the picture any more if a game gives its window another frame after it has gone fullscreen.
 - Games can take a picture of their screen again, for a saved game for example.
 - A game no longer hears that its window has another size when it changes the resolution in fullscreen, because Direct3D does not tell it either. Some games would have started all over again in the middle of the change.
-- A game that loads its textures on another thread no longer loses its picture. The DLL took them for something of an overlay, and believed too early that the game was done with Direct3D.
 - The monitor does not switch if Direct3D loses the device for a moment or if Windows finds the monitor anew. The DLL took this for a refusal and fell back to regular fullscreen.
 - Games that show each of their frames for two or more pictures of the monitor are no longer too fast.
 - The DLL recognizes the modules of a game that is started by a path with short names, such as `C:\PROGRA~1`.
@@ -45,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The tested games have moved from the README to `docs/tested-games.md`, with the platform, the launch options and a comment for each of them.
 - The issue forms ask for the platform and the launch options of the game.
-- Added a security policy and a code of conduct.
+- Added a guide for contributors, a guide for AI agents, a security policy and a code of conduct.
 
 ## v0.1.1 (26.12.2026)
 
