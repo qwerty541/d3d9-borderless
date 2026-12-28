@@ -420,6 +420,8 @@ CASES = [
      " frames=5 reset=fullscreen:1280x720"),
     ("Direct3D by a function pointer", (1024, 768),
      "window=1024x768 renderer direct3d-by-name device=fullscreen:1024x768"),
+    ("textures loaded by another thread", (1024, 768),
+     "window=1024x768 renderer loading device=fullscreen:1024x768 frames=100"),
 ]
 
 # What the logs of Art of Murder: Hunt for the Puppeteer show, see docs/technical-overview.md

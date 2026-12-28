@@ -37,7 +37,9 @@ use windows_sys::Win32::Graphics::Gdi::GetStockObject;
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+use windows_sys::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -115,7 +117,7 @@ fn is_about_look(msg: u32) -> bool {
 
 /// Changes a window without a message to the game. Direct3D does the same for a fullscreen device:
 /// there are games that would answer with one more `Reset`, in the middle of the first one.
-fn unnoticed<R>(change: impl FnOnce() -> R) -> R {
+pub fn unnoticed<R>(change: impl FnOnce() -> R) -> R {
     let before = OUR_CHANGE.replace(true);
     let result = change();
     OUR_CHANGE.set(before);
@@ -162,11 +164,17 @@ pub fn set_area(game: (i32, i32), area: RECT) {
     }
 }
 
+/// `v * a / b`, rounded down. Games may ask for points that are far away from any screen.
+fn scale(v: i32, a: i32, b: i32) -> i32 {
+    let exact = (i64::from(v) * i64::from(a)).div_euclid(i64::from(b.max(1)));
+    exact.clamp(i32::MIN.into(), i32::MAX.into()) as i32
+}
+
 /// The first pixel of the monitor that belongs to pixel `v` of the game, along one axis. The
 /// picture goes from `from` to `to` on the monitor and is `size` pixels large for the game.
 fn first_pixel(v: i32, from: i32, to: i32, size: i32) -> i32 {
     // The division is rounded up
-    from - (-v * (to - from)).div_euclid(size)
+    from.saturating_sub(scale(v.saturating_neg(), to - from, size))
 }
 
 impl View {
@@ -206,7 +214,8 @@ impl View {
     /// A point on the monitor -> a point on the game screen
     pub fn to_game(self, p: POINT) -> POINT {
         let (picture, area) = (self.picture, self.area);
-        let axis = |v: i32, from: i32, to: i32, size: i32| (v - from) * size / (to - from).max(1);
+        let axis =
+            |v: i32, from: i32, to: i32, size| scale(v.saturating_sub(from), size, to - from);
         let x = axis(p.x, picture.left, picture.right, self.game.0);
         let y = axis(p.y, picture.top, picture.bottom, self.game.1);
         POINT {
@@ -233,8 +242,8 @@ impl View {
     pub fn to_screen(self, p: POINT) -> POINT {
         let axis = |v: i32, from: i32, to: i32, size: i32| {
             let first = first_pixel(v, from, to, size);
-            let last = (first_pixel(v + 1, from, to, size) - 1).max(first);
-            first + (last - first) / 2
+            let next = first_pixel(v.saturating_add(1), from, to, size);
+            first + (next.saturating_sub(first) - 1).max(0) / 2
         };
         POINT {
             x: axis(p.x, self.picture.left, self.picture.right, self.game.0),
@@ -333,6 +342,16 @@ pub fn client_size(hwnd: HWND) -> (i32, i32) {
     let mut rect = RECT::default();
     unsafe { GetClientRect(hwnd, &mut rect) };
     (rect.right, rect.bottom)
+}
+
+/// The monitor of a device, or that of its window if the first one is gone. Windows gives out new
+/// handles when a monitor is plugged in again, for example.
+pub fn monitor_of_device(known: HMONITOR, hwnd: HWND) -> HMONITOR {
+    if monitor_rect(known).is_some() {
+        known
+    } else {
+        unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) }
+    }
 }
 
 /// Where the monitor is

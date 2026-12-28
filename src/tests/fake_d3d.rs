@@ -108,12 +108,18 @@ struct Wishes {
     /// Whether there is an overlay, and whether it has created something for itself. This holds a
     /// reference to the device.
     overlay: Option<bool>,
+    /// What the game has loaded on another thread, if it does that
+    loaded: Option<Vec<usize>>,
+    /// The handle of the monitor, if it is not the real one
+    monitor: Option<usize>,
 }
 
 static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
     results: VecDeque::new(),
     refused: None,
     overlay: None,
+    loaded: None,
+    monitor: None,
 });
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -371,7 +377,8 @@ unsafe extern "system" fn check_device_format(
 }
 
 unsafe extern "system" fn get_adapter_monitor(_: Object, _: u32) -> HMONITOR {
-    primary_monitor().0
+    let another = lock(&WISHES).monitor;
+    another.map_or(primary_monitor().0, |monitor| monitor as HMONITOR)
 }
 
 unsafe extern "system" fn get_adapter_display_mode(
@@ -532,12 +539,29 @@ unsafe fn show(device: Object, window: HWND) {
         }
     }
     call!(unknown::release(found));
+    // Its viewport is as large as the real back buffer, and it must not find a function of this DLL
+    let before = state.viewport;
+    let (width, height) = monitor_size();
+    call!(device::set_viewport(device, &viewport(0, 0, width, height)));
+    state.viewport = before;
+    call!(device::get_direct3d(device, &mut found));
+    if found != state.direct3d {
+        give_up("something else for an overlay instead of the real Direct3D");
+    }
+    release(found);
     // It may also want to know who else holds the device
     if call!(unknown::add_ref(device)) != call!(unknown::release(device)) + 1 {
         give_up("a wrong number of references for an overlay");
     }
     if lock(&WISHES).overlay.as_mut().map(|has| replace(has, true)) == Some(false) {
         call!(unknown::add_ref(device));
+    }
+    // Meanwhile the game loads something on another thread
+    if lock(&WISHES).loaded.is_some() {
+        let device = device as usize;
+        let load = move || new_object(device as Object, false, Kind::StateBlock) as usize;
+        let loaded = thread::spawn(load).join().unwrap_or_default();
+        lock(&WISHES).loaded.as_mut().unwrap().push(loaded);
     }
     write_down(device, Call::Present(Frame { window, place }));
 }
@@ -826,7 +850,8 @@ impl Direct3D {
         lock(&CALLS).clear();
         let mut wishes = lock(&WISHES);
         wishes.results.clear();
-        (wishes.refused, wishes.overlay) = (None, None);
+        (wishes.refused, wishes.overlay, wishes.loaded) = (None, None, None);
+        wishes.monitor = None;
         let real = new_object(null_mut(), false, Kind::Direct3D);
         let object = unsafe { factory::wrap(real) };
         Self { object, real }
@@ -913,6 +938,25 @@ impl Direct3D {
     /// An overlay is going to notice the next frame
     pub fn will_meet_an_overlay(&self) {
         lock(&WISHES).overlay = Some(false);
+    }
+
+    /// Direct3D knows the monitor by a handle that Windows does not know any more
+    pub fn will_lose_the_monitor(&self) {
+        lock(&WISHES).monitor = Some(0x1234);
+    }
+
+    /// The game is going to load something on another thread during every frame
+    pub fn will_load_on_another_thread(&self) {
+        lock(&WISHES).loaded = Some(Vec::new());
+    }
+
+    /// The game gives back what it has loaded. Returns how much that was.
+    pub fn unload(&self) -> usize {
+        let loaded = lock(&WISHES).loaded.take().unwrap_or_default();
+        for &object in &loaded {
+            unsafe { call!(unknown::release(object as Object)) };
+        }
+        loaded.len()
     }
 
     /// The parameters of every CreateDevice and Reset that has reached Direct3D
@@ -1127,6 +1171,14 @@ impl Device {
         match lock(&CALLS).last() {
             Some((_, Call::SetCursorPosition(x, y))) => (*x, *y),
             _ => panic!("the cursor got lost"),
+        }
+    }
+
+    /// The game takes one more reference and gives it back. Returns the numbers that it gets.
+    pub fn count_references(&self) -> (u32, u32) {
+        unsafe {
+            let more = call!(unknown::add_ref(self.0));
+            (more, call!(unknown::release(self.0)))
         }
     }
 

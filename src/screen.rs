@@ -9,11 +9,13 @@ use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::null;
 use std::sync::Mutex;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::SetLastError;
 use windows_sys::Win32::Graphics::Gdi;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
@@ -459,7 +461,7 @@ fn window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, real: i32) -> i32 {
 
 // --- Modules loaded on the fly, whose imports need patching too ----------------------------------
 
-unsafe extern "system" fn load_library_a(name: *const u8) -> HMODULE {
+pub unsafe extern "system" fn load_library_a(name: *const u8) -> HMODULE {
     loaded(LibraryLoader::LoadLibraryA(name))
 }
 
@@ -485,7 +487,7 @@ unsafe extern "system" fn load_library_ex_w(
 
 type AnyFunction = Option<unsafe extern "system" fn() -> isize>;
 
-unsafe extern "system" fn get_proc_address(module: HMODULE, name: *const u8) -> AnyFunction {
+pub unsafe extern "system" fn get_proc_address(module: HMODULE, name: *const u8) -> AnyFunction {
     let real = LibraryLoader::GetProcAddress(module, name);
     match real.and_then(|f| iat::replacement_for(f as usize)) {
         Some(ours) => transmute::<usize, AnyFunction>(ours),
@@ -493,8 +495,11 @@ unsafe extern "system" fn get_proc_address(module: HMODULE, name: *const u8) -> 
     }
 }
 
-fn loaded(module: HMODULE) -> HMODULE {
+unsafe fn loaded(module: HMODULE) -> HMODULE {
+    // If this one has not been found, the game may want to know why
+    let error = GetLastError();
     steam::load_overlay();
     iat::patch_game_modules();
+    SetLastError(error);
     module
 }

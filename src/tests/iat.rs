@@ -3,19 +3,33 @@
 use crate::iat::Hook;
 use crate::iat::exported;
 use crate::iat::foreign_modules;
+use crate::iat::hold;
 use crate::iat::is_inside;
 use crate::iat::module_path;
 use crate::iat::patch_module;
 use crate::iat::replace_export;
 use crate::iat::runs_in;
+use crate::iat::with_long_names;
+use crate::iat::write_pointer;
+use std::env;
 use std::ffi::CStr;
+use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
+use std::ptr::null;
 use std::ptr::null_mut;
+use std::thread;
+use windows_sys::Win32::Foundation::FreeLibrary;
+use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_EXPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS32;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+use windows_sys::Win32::System::Memory::MEM_COMMIT;
+use windows_sys::Win32::System::Memory::PAGE_READONLY;
+use windows_sys::Win32::System::Memory::VirtualAlloc;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
 use windows_sys::Win32::System::SystemServices::IMAGE_EXPORT_DIRECTORY;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
@@ -279,6 +293,56 @@ fn only_modules_from_the_game_folder_count() {
     ] {
         assert_eq!(is_inside(Path::new(path), game), expected, "{path}");
     }
+}
+
+/// The folder for temporary files has a short name on many machines, such as `C:\Users\RUNNER~1\…`
+#[test]
+fn short_names_mean_the_same_folder() {
+    let long = env::temp_dir().join("A folder of the game with a long name");
+    fs::create_dir_all(&long).unwrap();
+    let text = |path: &Path| path.to_string_lossy().encode_utf16().collect::<Vec<_>>();
+    let mut path = text(&long);
+    path.push(0);
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetShortPathNameW(path.as_ptr(), buf.as_mut_ptr(), 512) } as usize;
+    let short = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    let expected = with_long_names(long);
+    assert!(expected.ends_with("A folder of the game with a long name"));
+    assert_eq!(with_long_names(short.clone()), expected, "from {short:?}");
+
+    for path in [r"C:\nowhere\GAME~1", r"C:\nowhere\Some Game"] {
+        assert_eq!(with_long_names(path.into()), Path::new(path));
+    }
+}
+
+#[test]
+fn module_that_is_gone_is_left_alone() {
+    unsafe {
+        let name = w!("lz32.dll");
+        assert!(GetModuleHandleW(name).is_null(), "somebody needs it");
+        let module = LoadLibraryW(name);
+        assert_eq!(hold(module, || 1), Some(1));
+        // Nobody holds it any longer than that
+        FreeLibrary(module);
+        assert!(GetModuleHandleW(name).is_null());
+        assert_eq!(hold(module, || 1), None);
+    }
+}
+
+/// Two threads load a library each, and both patch the modules of the game
+#[test]
+fn threads_can_write_into_the_same_page() {
+    let page = unsafe { VirtualAlloc(null(), 4096, MEM_COMMIT, PAGE_READONLY) };
+    let slots = page as usize;
+    let write = move |index: usize| {
+        for value in 0..20_000 {
+            unsafe { write_pointer((slots as *mut usize).add(index), value) };
+        }
+    };
+    let threads = [0, 1].map(|index| thread::spawn(move || write(index)));
+    threads.into_iter().for_each(|t| t.join().unwrap());
+    let values = unsafe { *(slots as *const [usize; 2]) };
+    assert_eq!(values, [19_999; 2]);
 }
 
 /// To another game the test itself is a foreign module, unlike the libraries of Windows

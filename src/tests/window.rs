@@ -92,6 +92,22 @@ fn points_outside_the_picture_map_to_its_edges() {
     }
 }
 
+/// Windows moves a minimised window to (-32000, -32000), and some games "hide" the cursor or a window at
+/// a point that no screen can have
+#[test]
+fn points_that_are_far_away_stay_far_away() {
+    let view = view(rect(0, 0, 1920, 1080), (1024, 768));
+    let (min, max) = (i32::MIN, i32::MAX);
+    for (x, y) in [(min, max), (max, min), (min, min), (max, max)] {
+        let there = view.to_screen(POINT { x, y });
+        assert_eq!((there.x < 0, there.y < 0), (x < 0, y < 0), "{x}, {y}");
+        assert!(there.x.abs() > 100_000 && there.y.abs() > 100_000);
+        let game = point(view.to_game(POINT { x, y }));
+        let edge = |v: i32, last: i32| if v < 0 { 0 } else { last };
+        assert_eq!(game, (edge(x, 1023), edge(y, 767)), "{x}, {y}");
+    }
+}
+
 /// A game may put the cursor where it already is, every frame. A game pixel covers more than one
 /// pixel of the monitor, so a slow movement would never leave it if the cursor were moved.
 #[test]
@@ -474,6 +490,20 @@ fn game_does_not_hear_of_our_changes() {
     // What the game does itself is another matter
     unsafe { SetWindowPos(game.0, null_mut(), 0, 0, 300, 200, SWP_NOZORDER) };
     assert_ne!(heard(&game), before[0]);
+}
+
+/// Other threads of the game can send messages at any time. Windows itself sends an empty one to see
+/// whether a window still responds.
+#[test]
+fn messages_about_something_else_get_through() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter((1024, 768));
+    for msg in [WM_NULL, WM_APP] {
+        window::unnoticed(|| unsafe { SendMessageA(game.0, msg, 1, 2) });
+        unsafe { SendMessageA(game.0, msg, 3, 4) };
+        assert_eq!(game.received(msg), [(3, 4), (1, 2)], "{msg:#x}");
+    }
 }
 
 /// Only a fullscreen device shows a window that the game has hidden. The game still has to hear when

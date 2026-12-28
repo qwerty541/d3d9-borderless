@@ -1,5 +1,6 @@
 //! The Windows functions as the game sees them.
 
+use crate::iat;
 use crate::screen;
 use crate::screen::*;
 use crate::tests::helpers::GameWindow;
@@ -9,11 +10,14 @@ use crate::tests::helpers::primary_monitor;
 use crate::window;
 use crate::window::Role;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::thread::sleep;
 use std::time::Duration;
 use std::time::Instant;
+use windows_sys::Win32::Foundation::ERROR_MOD_NOT_FOUND;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::POINT;
@@ -425,5 +429,20 @@ fn every_hook_is_for_an_existing_function() {
     for hook in screen::hooks() {
         assert_ne!(hook.original(), 0, "{:?} in {:?}", hook.name, hook.dll);
         assert!(replacements.insert(hook.replacement), "{:?}", hook.name);
+    }
+    assert!(replacements.len() > 30, "only {}", replacements.len());
+}
+
+/// `LoadLibrary` is replaced to patch the new module. If there is none, the game may ask why.
+#[test]
+fn game_gets_to_know_why_a_library_does_not_load() {
+    let _guard = exclusive();
+    iat::init(Path::new(r"C:\nowhere"), Vec::new());
+    unsafe {
+        let module = load_library_a(c"no such library.dll".as_ptr().cast());
+        let error = GetLastError();
+        assert!(module.is_null());
+        assert_eq!(error, ERROR_MOD_NOT_FOUND);
+        assert!(!load_library_a(c"kernel32.dll".as_ptr().cast()).is_null());
     }
 }
