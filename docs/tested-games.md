@@ -19,6 +19,10 @@ The game changes the display mode before it loads Direct3D, so `d3d9.dll` alone 
 for a moment, and the icons on the desktop may move. `winmm.dll` is there in time, because the overlay of Steam needs it
 from the very beginning.
 
+With both files nothing switches, and the game has its own cursor and no other. For about a second at the start there is
+a black window of 1024x768 in the corner. The setting "Save the aspect ratio" works, and the picture is black for a
+moment when it changes.
+
 If the monitor still switches, `d3d9_borderless.log` tells why. There are two reasons that we know:
 
 - The overlay is off. Turn it on, or start the game in a window with these launch options:

@@ -599,6 +599,9 @@ class Test:
         early = mode_was_changed_too_early(self.desktop, "1024x768")
         self.check_bars("Art of Murder 2 in 16:9", ART_OF_MURDER_IN_16_9,
                         modes=early, launcher="1024x768")
+        # With the second name, the DLL is there before the game switches for the first time
+        self.check_bars("Art of Murder 2 as Steam starts it",
+                        "mode=1024x768 " + ART_OF_MURDER_IN_16_9, names=SECOND_NAME[-1])
         in_a_wide_window = "client=1280x720 reset=windowed:1280x720 tiny-device bars"
         self.check_bars("Art of Murder 2 in a wide window",
                         OPTION + ART_OF_MURDER_IN_A_WINDOW + in_a_wide_window)

@@ -506,62 +506,69 @@ The release build aborts on a panic, because unwinding through the stack frames 
 
 ## A real session, line by line
 
-This is `d3d9_borderless.log` of *Art of Murder: Hunt for the Puppeteer*, shortened. The numbers in brackets are seconds
-since the start.
+This is `d3d9_borderless.log` of *Art of Murder: Hunt for the Puppeteer*, shortened. Steam has started the game, and the
+DLL is in its folder under both names. The numbers in brackets are seconds since the DLL was loaded.
 
 ```text
-[   0.000] d3d9-borderless 0.1.0 loaded into …\player\player.exe
-[   0.001] patched player.exe: GetSystemMetrics, ChangeDisplaySettingsA
-[   0.236] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect
-[   0.244] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos
-[   0.263] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA
+[   0.000] d3d9-borderless 0.2.0 loaded into …\player\player.exe as winmm.dll
+[   0.003] Direct3D is in …\player\d3d9.dll
+[   0.004] patched player.exe: ShowCursor, GetSystemMetrics, ChangeDisplaySettingsA
+[   0.022] ChangeDisplaySettingsA: 1024x768 requested (flags 0x4), ignored
+```
+
+The overlay of Steam needs `winmm.dll` and has got this one, so the DLL is there before the first instruction of the
+game. It loads its second copy at once, in the place of Direct3D. Then `player.exe` begins, and switches the monitor
+before it does anything else.
+
+```text
+[   0.269] patched DDSReader9.dll: Direct3DCreate9
+[   0.398] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect, GetWindowLongA
+[   0.475] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos
+[   0.659] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA
 ```
 
 The player is a Virtools program. The renderer, the input manager and the game logic are plug-ins, and each is patched
-as soon as it is loaded.
+as soon as it is loaded. The first of them is the one that needs `d3d9.dll`. Without the second name, the DLL would only
+be loaded now.
 
 ```text
-[   0.857] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
-[   0.858] the monitor is already in 1024x768, restoring the desktop mode
-[   1.211] windows: root=0x470cd0 target=0x470cd0 (same window), picture 1440x1080 at (240, 0)
-[   1.293] CreateDevice: ok, the device is windowed
+[   1.606] also in the process: gameoverlayrenderer.dll
+[   1.606] CreateDevice goes to gameoverlayrenderer.dll first
+[   1.606] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0x28e0ab6, focus 0x28e0ab6
+[   1.609] windows: root=0x28e0ab6 target=0x28e0ab6 (same window), picture 1440x1080 at (240, 0)
+[   1.663] the monitor shows 60 pictures per second, the game waits for them
+[   1.698] CreateDevice: ok, the device is windowed, with a back buffer of 1920x1080
 ```
 
-The game asks for a *windowed* device of 1024x768, and the monitor is already in that mode. The third way from the table
-above: `player.exe` has set it before it loaded the renderer, and this DLL together with the renderer.
+The game asks for a *windowed* device of 1024x768. This is the display mode as far as the game knows, so the device is
+meant for the whole screen. The window has been as large as this mode until now, and gets the whole monitor.
 
 ```text
-[   1.293] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x470cd0, focus 0x470cd0
-[   1.363] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0x470cd0, focus 0x470cd0
+[   1.698] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x28e0ab6, focus 0x28e0ab6
+[   1.814] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0x28e0ab6, focus 0x28e0ab6
 ```
 
-One more reset, then a new device with multisampling. By now the monitor is back in 1920x1080, so only the remembered
-mode tells that these devices are meant for the whole screen.
+One more reset, then a new device with multisampling.
 
 ```text
-[   2.302] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
-[   2.304] window 0x470cd0 is 1280x720 now, as far as the game knows
-[   2.304] Reset: 1280x720, windowed, format 22, multisampling 4, window 0x470cd0, focus 0x470cd0
-[   2.305] windows: root=0x470cd0 target=0x470cd0 (same window), picture 1920x1080 at (0, 0)
+[   2.258] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
+[   2.259] window 0x28e0ab6 is 1280x720 now, as far as the game knows
+[   2.259] Reset: 1280x720, windowed, format 22, multisampling 4, window 0x28e0ab6, focus 0x28e0ab6
+[   2.260] windows: root=0x28e0ab6 target=0x28e0ab6 (same window), picture 1920x1080 at (0, 0)
+[   3.047] the cursor stays in 960x720 at (160, 0) of the game screen
 ```
 
 The option "Save the aspect ratio" is on, so the game switches to 1280x720. It changes the mode, resizes its window and
-resets the device.
+resets the device. Then it draws black bars at the sides of its 4:3 picture, and the cursor has to keep out of them.
 
 ```text
-[  11.780] click: monitor (499, 354) -> game (332, 236)
-[  11.822] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
-[  11.822] not the main device, left alone
+[  29.431] click: monitor (591, 276) -> game (394, 184), the cursor of Windows is hidden
+[  29.964] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
+[  29.964] not the main device, left alone
 ```
 
 "New game" is clicked. The game creates a device of 8x8 pixels with the desktop as the focus window, while the main one
 goes on drawing.
-
-```text
-[  55.753] ChangeDisplaySettingsA: original mode requested, nothing to restore
-```
-
-The game puts back a mode that has never changed, and ends.
 
 ## Tests
 
@@ -580,8 +587,8 @@ A log of a real game is easy to turn into a test case, because the arguments of 
 the session above:
 
 ```text
-launcher.exe 1024x768 player.exe window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768
-    device=windowed:1024x768:4 mode=1280x720 resize=1280x720 reset=windowed:1280x720 tiny-device
+player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset=windowed:1024x768
+    device=windowed:1024x768:4 mode=1280x720 resize=1280x720 reset=windowed:1280x720 bars tiny-device
 ```
 
 ## Limitations
