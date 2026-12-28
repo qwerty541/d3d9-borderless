@@ -716,16 +716,19 @@ class Test:
         ):
             if not self.wanted(case):
                 continue
-            def answers(game):
-                return [found.group() for found in game.find(r"(step|sees|message) .*")]
-
+            answers = r"(step|message|sees(?! a pixel)) .*"
             with self.game(case + " without the DLL", steps, modes=ANY_MODE, names=()) as game:
-                real = answers(game)
+                real = [found.group() for found in game.find(answers)]
             with self.game(case, steps) as game:
-                for one, other in itertools.zip_longest(real, answers(game), fillvalue="nothing"):
+                ours = [found.group() for found in game.find(answers)]
+                for one, other in itertools.zip_longest(real, ours, fillvalue="nothing"):
                     if one != other:
                         fail(f"[{case}] it is `{other}`, but without the DLL `{one}`",
                              game.output())
+                # Direct3D of Wine does not always find the picture on the screen, but the DLL does
+                for found in game.find(r"sees a pixel of the screen (\w+)"):
+                    if found[1] != BLUE:
+                        fail(f"[{case}] the picture of the screen is {found[1]}", game.output())
 
     def test_unloading(self):
         """An engine unloads its plug-ins while its window is being destroyed, and `d3d9.dll` would go

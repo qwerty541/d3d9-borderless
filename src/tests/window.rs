@@ -504,10 +504,10 @@ fn window_gets_its_frame_back() {
     let (frame_x, frame_y) = frame_size(WS_OVERLAPPEDWINDOW as i32);
     for (role, size) in [
         // Direct3D makes the window as large as the screen, together with the frame
-        (Role::Fullscreen, (1024, 768)),
-        (Role::Screen, (1024, 768)),
+        (Role::Fullscreen, (800, 600)),
+        (Role::Screen, (800, 600)),
         // A regular window has this size without the frame
-        (Role::Window, (1024 + frame_x, 768 + frame_y)),
+        (Role::Window, (800 + frame_x, 600 + frame_y)),
     ] {
         let game = GameWindow::new();
         let child = GameWindow::child_of(&game);
@@ -515,24 +515,24 @@ fn window_gets_its_frame_back() {
         let styles =
             || [GWL_STYLE, GWL_EXSTYLE].map(|index| unsafe { GetWindowLongW(game.0, index) });
         let before = styles();
-        child.enter_as(role, (1024, 768));
+        child.enter_as(role, (800, 600));
         assert_ne!(styles(), before, "{role:?}");
         unsafe { window::leave() };
         assert_eq!(styles(), before, "{role:?}");
         assert_eq!(window_rect(game.0), (0, 0, size.0, size.1), "{role:?}");
-        assert_eq!(window::client_size(child.0), (1024, 768), "{role:?}");
+        assert_eq!(window::client_size(child.0), (800, 600), "{role:?}");
 
         // The game changes its mind meanwhile
-        child.enter_as(role, (1024, 768));
+        child.enter_as(role, (800, 600));
         let popup = (WS_POPUP | WS_VISIBLE) as i32;
         unsafe {
             SetWindowLongA(game.0, GWL_STYLE, popup);
-            SetWindowPos(game.0, null_mut(), 10, 20, 800, 600, SWP_NOZORDER);
+            SetWindowPos(game.0, null_mut(), 10, 20, 400, 300, SWP_NOZORDER);
             window::leave();
         }
         let ours = WS_CLIPSIBLINGS as i32;
         assert_eq!(styles()[0] & !ours, popup, "{role:?}");
-        assert_eq!(window_rect(game.0), (10, 20, 810, 620), "{role:?}");
+        assert_eq!(window_rect(game.0), (10, 20, 410, 320), "{role:?}");
 
         // That was for this time only
         child.enter_as(role, (640, 480));
