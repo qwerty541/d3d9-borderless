@@ -5,6 +5,7 @@ use crate::screen;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::for_any;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
 use crate::tests::helpers::set_overlay_of_steam;
@@ -14,6 +15,9 @@ use crate::window;
 use crate::window::Role;
 use crate::window::fit;
 use crate::window::pack;
+use proptest::prelude::any;
+use proptest::prop_oneof;
+use proptest::strategy::Strategy;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicU32;
@@ -60,19 +64,75 @@ fn picture_keeps_the_aspect_ratio_and_stays_in_the_middle() {
     }
 }
 
+/// Where the monitor is, how large it is, and the resolution of the game
+type Screens = ((i32, i32), (i32, i32), (i32, i32));
+
+/// Any screen of a game on any monitor, which can be anywhere on the desktop and stand on its side
+fn any_screens() -> impl Strategy<Value = Screens> {
+    let corner = (-8000..8000, -8000..8000);
+    (corner, (640..8000, 480..8000), (320..4000, 200..3000))
+}
+
+fn view_of(((left, top), (w, h), game): Screens) -> window::View {
+    view(rect(left, top, left + w, top + h), game)
+}
+
+#[test]
+fn picture_is_as_large_as_it_can_be() {
+    for_any(any_screens(), |screens| {
+        let view = view_of(screens);
+        let (mw, mh) = view.monitor_size();
+        let (left, top, right, bottom) = edges(view.picture_in_window());
+        let (w, h) = (right - left, bottom - top);
+        assert!(left >= 0 && top >= 0 && right <= mw && bottom <= mh);
+        assert!(w == mw || h == mh, "{w}x{h} on {mw}x{mh}");
+        assert!((mw - right - left).abs() <= 1 && (mh - bottom - top).abs() <= 1);
+        // The width or the height is rounded down to the next pixel
+        let (gw, gh) = view.game;
+        let lost = if w == mw {
+            w * gh - h * gw
+        } else {
+            h * gw - w * gh
+        };
+        assert!((0..gw.max(gh)).contains(&lost), "{w}x{h} for {gw}x{gh}");
+    });
+}
+
+/// Unless the monitor has not enough of them
 #[test]
 fn every_game_pixel_maps_to_the_monitor_and_back() {
-    for monitor in [rect(0, 0, 1920, 1080), rect(-2560, 300, 0, 1740)] {
-        for game in [(640, 480), (1024, 768), (1280, 720), (1280, 1024)] {
-            let view = view(monitor, game);
-            for x in 0..game.0 {
-                for y in [0, 1, game.1 / 2, game.1 - 2, game.1 - 1] {
-                    let there = view.to_screen(POINT { x, y });
-                    assert_eq!(point(view.to_game(there)), (x, y), "{game:?}");
-                }
-            }
+    let inputs = (any_screens(), 0.0..1.0, 0.0..1.0);
+    for_any(inputs, |(screens, x, y)| {
+        let view = view_of(screens);
+        let (w, h) = view.game;
+        let (left, top, right, bottom) = edges(view.picture);
+        let p = ((x * f64::from(w)) as i32, (y * f64::from(h)) as i32);
+        if right - left >= w && bottom - top >= h {
+            let there = view.to_screen(POINT { x: p.0, y: p.1 });
+            assert_eq!(point(view.to_game(there)), p);
         }
-    }
+    });
+}
+
+#[test]
+fn whatever_the_point_is_the_game_finds_it_on_its_screen() {
+    let anywhere = (any::<i32>(), any::<i32>());
+    let nearby = (-10_000..20_000, -10_000..20_000);
+    let points = prop_oneof![anywhere, nearby];
+    for_any((any_screens(), points), |(screens, (x, y))| {
+        let view = view_of(screens);
+        let game = view.to_game(POINT { x, y });
+        assert!((0..view.game.0).contains(&game.x) && (0..view.game.1).contains(&game.y));
+        // Left stays left, and above stays above
+        let further = POINT {
+            x: x.saturating_add(100),
+            y: y.saturating_add(100),
+        };
+        let (next, here) = (view.to_game(further), view.to_screen(POINT { x, y }));
+        assert!(game.x <= next.x && game.y <= next.y);
+        let next = view.to_screen(further);
+        assert!(here.x <= next.x && here.y <= next.y);
+    });
 }
 
 #[test]
@@ -126,8 +186,10 @@ fn cursor_that_is_already_there_is_not_moved() {
 fn coordinates_are_packed_like_windows_does() {
     assert_eq!(pack(1024, 768), (768 << 16) | 1024);
     assert_eq!(pack(0, 0), 0);
-    let packed = pack(-3, -7);
-    assert_eq!((packed as i16, (packed >> 16) as i16), (-3, -7));
+    let coordinate = || i32::from(i16::MIN)..=i32::from(i16::MAX);
+    for_any((coordinate(), coordinate()), |(x, y)| {
+        assert_eq!(point(window::unpack(pack(x, y))), (x, y));
+    });
 }
 
 #[test]
@@ -275,23 +337,21 @@ fn cursor_does_not_get_into_the_bars_of_the_game() {
 /// Not one pixel more and not one less, whatever the scale is
 #[test]
 fn cursor_can_reach_every_pixel_between_the_bars() {
-    for (width, height) in [(1920, 1080), (2560, 1440), (1680, 1050), (1366, 768)] {
-        for (game, area) in [
-            ((1280, 720), rect(160, 0, 1120, 720)),
-            ((1366, 768), rect(171, 0, 1195, 768)),
-        ] {
-            let everywhere = view(rect(0, 0, width, height), game);
-            let limits = window::View { area, ..everywhere }.cursor_rect();
-            for x in 0..width {
-                let there = everywhere.to_game(POINT { x, y: height / 2 });
-                assert_eq!(
-                    (limits.left..limits.right).contains(&x),
-                    (area.left..area.right).contains(&there.x),
-                    "{game:?} on {width}x{height}, x = {x}"
-                );
-            }
+    for_any((any_screens(), 0..150), |(screens, bar)| {
+        let everywhere = view_of(screens);
+        let (w, h) = everywhere.game;
+        let area = rect(bar, 0, w - bar, h);
+        let limits = window::View { area, ..everywhere }.cursor_rect();
+        let picture = everywhere.picture;
+        for x in picture.left..picture.right {
+            let there = everywhere.to_game(POINT { x, y: picture.top });
+            assert_eq!(
+                (limits.left..limits.right).contains(&x),
+                (area.left..area.right).contains(&there.x),
+                "x = {x}"
+            );
         }
-    }
+    });
 }
 
 /// A window can only be rearranged by its own thread. Waiting for it forever would hang the game.

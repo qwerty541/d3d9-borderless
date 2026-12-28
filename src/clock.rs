@@ -176,7 +176,7 @@ pub struct Pace {
     time: Duration,
     lost: u32,
     /// The time of a picture, if the game has to do without the clock
-    by_time: Option<Duration>,
+    pub by_time: Option<Duration>,
 }
 
 pub static PACE: Mutex<Pace> = Mutex::new(Pace::NEW);
@@ -192,7 +192,7 @@ impl Pace {
 
     /// The clock of some virtual monitors, such as that of Windows Server 2025, loses pictures now and
     /// then. The game would stutter.
-    fn count(&mut self, picture: Duration, period: Duration) {
+    pub fn count(&mut self, picture: Duration, period: Duration) {
         if picture > period * 3 / 2 {
             self.lost += 1;
         } else {

@@ -87,7 +87,7 @@ fn borderless() -> Frame {
     }
 }
 
-fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
+pub fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
     PresentParams {
         width,
         height,
@@ -115,7 +115,7 @@ pub fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
 }
 
 /// The game calls ChangeDisplaySettings
-fn request_mode(width: u32, height: u32) {
+pub fn request_mode(width: u32, height: u32) {
     let mode = DEVMODEA {
         dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
         dmPelsWidth: width,

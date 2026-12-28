@@ -66,7 +66,9 @@ struct Device {
     late_tried: bool,
     /// What the game has in the place of the real back buffer, if that is not the same
     back_buffer: Option<BackBuffer>,
-    /// The swap chain that has come with the device, if the game has a back buffer of its own
+    /// Whether Direct3D has got other parameters than those that the game has asked for
+    in_disguise: bool,
+    /// The swap chain that has come with the device
     chain: usize,
     /// What the game has to wait for after a frame, because `Present` does not do that
     clock: Option<Clock>,
@@ -402,6 +404,7 @@ pub unsafe fn create(
         asked: *params,
         late_tried: false,
         back_buffer: None,
+        in_disguise: false,
         chain: 0,
         clock: None,
         hidden: 0,
@@ -425,18 +428,28 @@ pub unsafe fn create(
     });
     let way = match result {
         Ok(way) => way,
-        Err(hr) => return hr,
+        Err(hr) => return failed(hr),
     };
     device.object = *out as usize;
     device.asked.format = (*params).format;
     device.back_buffer = way.back_buffer;
+    device.in_disguise = way.borderless;
     device.clock = way.clock;
-    device.chain = replace_chain_methods(*out, &way);
+    device.chain = replace_chain_methods(*out);
     // The game has got one reference
     device.hidden = references(*out) - 1;
     remember(device);
     take_the_screen(&device, &way);
     0
+}
+
+/// Direct3D has refused everything. If the window is a regular one by now, there is no fullscreen device
+/// any more that the display mode could belong to.
+unsafe fn failed(hr: HRESULT) -> HRESULT {
+    if OWNER.load(Relaxed) == 0 {
+        screen::set_device_mode(None);
+    }
+    hr
 }
 
 /// The device is ready. Direct3D would have changed the display mode by now, or changed it back.
@@ -488,12 +501,11 @@ unsafe fn replace_methods(device: Object) {
     );
 }
 
-/// A game can also get to the screen by way of the swap chain. Returns the chain if that matters,
-/// otherwise zero.
-unsafe fn replace_chain_methods(device: Object, way: &Way) -> usize {
+/// A game can also get to the screen by way of the swap chain. Returns the chain, or zero if there is
+/// none.
+unsafe fn replace_chain_methods(device: Object) -> usize {
     let mut chain = null_mut();
-    let get_chain = |out| behind_the_scenes(|| real::get_swap_chain(device, 0, out));
-    if !way.borderless || get_chain(&mut chain) < 0 {
+    if behind_the_scenes(|| real::get_swap_chain(device, 0, &mut chain)) < 0 {
         return 0;
     }
     com::replace(
@@ -556,25 +568,28 @@ unsafe extern "system" fn release(this: Object) -> u32 {
     // Overlays may give their objects back at the same time
     let left = behind_the_scenes(|| unknown::release(this));
     let hidden = before.min(hidden());
-    match find(this).and_then(|device| device.back_buffer) {
-        Some(_) if left > hidden => left - hidden,
-        Some(back_buffer) => {
-            // The game is done with the device. An overlay waits for the moment when nobody but
-            // itself holds the device, and has to see it with its own eyes.
-            unknown::add_ref(this);
-            let had_the_screen = forget(this);
-            back_buffer.release(this);
-            let left = unknown::release(this);
-            leave_the_screen(had_the_screen);
+    let back_buffer = find(this).and_then(|device| device.back_buffer);
+    if left > hidden {
+        return if back_buffer.is_some() {
+            left - hidden
+        } else {
             left
-        }
-        None => {
-            if left == 0 {
-                leave_the_screen(forget(this));
-            }
-            left
-        }
+        };
     }
+    // The game is done with the device
+    let had_the_screen = forget(this);
+    let left = match back_buffer {
+        Some(back_buffer) => {
+            // An overlay waits for the moment when nobody but itself holds the device, and has to see
+            // it with its own eyes
+            unknown::add_ref(this);
+            back_buffer.release(this);
+            unknown::release(this)
+        }
+        None => left,
+    };
+    leave_the_screen(had_the_screen);
+    left
 }
 
 /// The display mode ends with its device. The window stays as it is: most likely the game is about
@@ -602,6 +617,7 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
         asked: *params,
         late_tried: false,
         back_buffer: None,
+        in_disguise: false,
         chain: 0,
         clock: None,
         ..old
@@ -623,12 +639,13 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
     });
     let way = match result {
         Ok(way) => way,
-        Err(hr) => return hr,
+        Err(hr) => return failed(hr),
     };
-    let chain = replace_chain_methods(this, &way);
+    let chain = replace_chain_methods(this);
     let format = (*params).format;
     update(this, |d| {
         d.asked.format = format;
+        d.in_disguise = way.borderless;
         (d.back_buffer, d.chain, d.clock) = (way.back_buffer, chain, way.clock)
     });
     take_the_screen(&device, &way);
@@ -731,7 +748,8 @@ unsafe extern "system" fn chain_get_display_mode(this: Object, out: *mut Display
 
 unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentParams) -> HRESULT {
     let hr = real_chain::get_parameters(this, out);
-    if let (0.., Some(device)) = (hr, known_to_game(device_of(this))) {
+    let device = known_to_game(device_of(this)).filter(|device| device.in_disguise);
+    if let (0.., Some(device)) = (hr, device) {
         let real = *out;
         let (width, height) = match device.back_buffer {
             Some(back_buffer) => back_buffer.size(),

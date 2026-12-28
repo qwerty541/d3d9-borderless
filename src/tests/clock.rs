@@ -2,6 +2,7 @@
 
 use crate::clock::Clock;
 use crate::clock::KNOWN;
+use crate::clock::Pace;
 use crate::clock::Tick;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
@@ -115,6 +116,28 @@ fn game_goes_by_the_time_if_the_clock_loses_pictures() {
         (picture * 9 / 10..picture * 11 / 10).contains(&after),
         "{case}"
     );
+}
+
+/// Every monitor loses a picture now and then, and a long one is not a lost one
+#[test]
+fn clock_is_given_up_only_if_it_loses_too_many_pictures() {
+    let long = PICTURE * 3 / 2;
+    for (lost, other, expected) in [
+        (0, PICTURE, None),
+        (5, PICTURE, None),
+        (6, PICTURE, Some(PICTURE)),
+        (6, long, Some(long)),
+        (5, long, None),
+        // There is no other picture to go by
+        (100, PICTURE, None),
+    ] {
+        let mut pace = Pace::NEW;
+        for i in 0..100 {
+            assert_eq!(pace.by_time, None);
+            pace.count(if i < lost { PICTURE * 2 } else { other }, PICTURE);
+        }
+        assert_eq!(pace.by_time, expected, "{lost} of 100");
+    }
 }
 
 /// The monitor may be off, and there are games that rely on it
