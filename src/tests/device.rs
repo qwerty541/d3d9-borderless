@@ -694,6 +694,19 @@ fn overlay_can_see_that_the_game_is_done() {
     });
 }
 
+/// Nobody has seen a device without a swap chain yet, but that is no reason to crash
+#[test]
+fn device_can_do_without_a_swap_chain() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    d3d.will_refuse(methods::get_swap_chain::INDEX);
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    assert_eq!(device.reset(&mut params), 0);
+    assert_eq!(device.present(), borderless());
+    assert_eq!(device.release(), (0, 0));
+}
+
 /// Some overlays never give anything back, and the device does not end. The next one has to get along
 /// with that.
 #[test]

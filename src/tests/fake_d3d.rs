@@ -138,8 +138,7 @@ struct Overlay {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Habit {
     /// It counts the references before it lets a `Release` through. As any other program it takes one
-    /// by way of the vtable, but then it gives this one back past its own function. It holds the
-    /// device itself, too, not only by its objects.
+    /// by way of the vtable, but then it gives this one back past its own function.
     CountsBefore,
     /// It looks at what `Release` has returned
     LooksAfter,
@@ -150,11 +149,18 @@ pub enum Habit {
 }
 
 impl Habit {
+    /// Whether the overlay holds the device itself, too, and not only by its objects
+    fn holds_device(self) -> bool {
+        matches!(self, Self::CountsBefore | Self::LooksAfter)
+    }
+
     /// How many references an overlay has
     pub fn references(self) -> u32 {
-        OBJECTS + u32::from(self == Self::CountsBefore)
+        OBJECTS + u32::from(self.holds_device())
     }
 }
+
+const WRONG_NUMBER: &str = "a wrong number of references for an overlay";
 
 /// How many objects an overlay creates
 const OBJECTS: u32 = 2;
@@ -416,54 +422,82 @@ unsafe extern "system" fn release(this: Object) -> u32 {
 
 /// The same for a device, where an overlay may have put itself in front of the method
 unsafe extern "system" fn release_device(this: Object) -> u32 {
-    let met = |overlay: &&mut Overlay| {
-        overlay.device == this as usize && !overlay.objects.is_empty() && !overlay.is_busy
+    let Some(habit) = begin_to_count(this) else {
+        return release(this);
     };
-    let habit = match lock(&WISHES).overlay.as_mut().filter(met) {
-        Some(overlay) => {
-            overlay.is_busy = true;
-            overlay.habit
-        }
-        None => return release(this),
-    };
-    let own = habit.references();
-    let mut left = 0;
-    if habit != Habit::CountsBefore {
-        left = release(this);
-    }
-    let count = match habit {
+    let is_alone = |count| count == habit.references();
+    let left = match habit {
         Habit::CountsBefore => {
             call!(unknown::add_ref(this));
-            release(this) - 1
+            if is_alone(release(this) - 1) {
+                give_back_overlay(this);
+            }
+            release(this)
         }
-        Habit::CountsAfter if left > 0 => {
-            call!(unknown::add_ref(this));
-            call!(unknown::release(this))
+        Habit::LooksAfter => {
+            let left = release(this);
+            if is_alone(left) {
+                if give_back_overlay(this) != 0 {
+                    give_up(WRONG_NUMBER);
+                }
+                0
+            } else {
+                left
+            }
         }
-        Habit::LooksAfter => left,
-        _ => 0,
+        Habit::CountsAfter => {
+            let left = release(this);
+            if left == 0 {
+                left
+            } else {
+                call!(unknown::add_ref(this));
+                if is_alone(call!(unknown::release(this))) {
+                    give_back_overlay(this);
+                }
+                left
+            }
+        }
+        Habit::Careless => release(this),
     };
-    let is_done = count == own;
-    if is_done {
-        give_back_overlay();
-        if habit == Habit::CountsBefore {
-            release(this);
-        }
-    }
-    if habit == Habit::CountsBefore {
-        left = release(this);
-    }
     if let Some(overlay) = &mut lock(&WISHES).overlay {
         overlay.is_busy = false;
     }
-    if is_done { 0 } else { left }
+    left
 }
 
-/// The overlay gives back its objects
-unsafe fn give_back_overlay() {
-    let objects = lock(&WISHES).overlay.as_mut().map(|o| take(&mut o.objects));
-    for object in objects.unwrap_or_default() {
+/// If there is an overlay that has met this device, and it is not busy already
+fn begin_to_count(device: Object) -> Option<Habit> {
+    let mut wishes = lock(&WISHES);
+    let overlay = wishes.overlay.as_mut()?;
+    let has_met = overlay.device == device as usize && !overlay.objects.is_empty();
+    if !has_met || overlay.is_busy {
+        return None;
+    }
+    overlay.is_busy = true;
+    Some(overlay.habit)
+}
+
+/// The overlay gives back what it has. Returns how many references to the device are left then, if
+/// it has heard that.
+unsafe fn give_back_overlay(device: Object) -> u32 {
+    let mut wishes = lock(&WISHES);
+    let Some(overlay) = wishes.overlay.as_mut() else {
+        return 0;
+    };
+    let (objects, habit) = (take(&mut overlay.objects), overlay.habit);
+    drop(wishes);
+    if objects.is_empty() {
+        return 0;
+    }
+    for object in objects {
         call!(unknown::release(object as Object));
+    }
+    match habit {
+        // Past its own function, again
+        Habit::CountsBefore => release(device),
+        // As any other program
+        Habit::LooksAfter => call!(unknown::release(device)),
+        _ => 0,
     }
 }
 
@@ -611,13 +645,7 @@ unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, _: u
 unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRESULT {
     write_down(this, Call::Reset(*params));
     // The overlay will create everything again with the next frame
-    let is_met = |overlay: &Overlay| !overlay.objects.is_empty();
-    let holds = |overlay: &Overlay| is_met(overlay) && overlay.habit == Habit::CountsBefore;
-    let holds = lock(&WISHES).overlay.as_ref().is_some_and(holds);
-    give_back_overlay();
-    if holds {
-        release(this);
-    }
+    give_back_overlay(this);
     if state(this).children > 0 {
         return INVALID_CALL;
     }
@@ -677,7 +705,7 @@ unsafe fn show(device: Object, window: HWND) {
         call!(unknown::release(device)) + 1,
     ];
     if known != [known[0]; 3] {
-        give_up("a wrong number of references for an overlay");
+        give_up(WRONG_NUMBER);
     }
     let is_new = |overlay: &Overlay| overlay.objects.is_empty();
     if lock(&WISHES).overlay.as_ref().is_some_and(is_new) {
@@ -686,9 +714,9 @@ unsafe fn show(device: Object, window: HWND) {
         let mut wishes = lock(&WISHES);
         let overlay = wishes.overlay.as_mut().unwrap();
         (overlay.objects, overlay.device) = (objects, device as usize);
-        let holds = overlay.habit == Habit::CountsBefore;
+        let holds_device = overlay.habit.holds_device();
         drop(wishes);
-        if holds {
+        if holds_device {
             call!(unknown::add_ref(device));
         }
     }
@@ -703,7 +731,7 @@ unsafe fn show(device: Object, window: HWND) {
 }
 
 unsafe extern "system" fn get_swap_chain(this: Object, index: u32, out: *mut Object) -> HRESULT {
-    if index > 0 {
+    if is_refused(14) || index > 0 {
         return INVALID_CALL;
     }
     hand_out(state(this).chain, out)
