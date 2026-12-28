@@ -46,7 +46,9 @@ whether it works or not.
 
 ## Troubleshooting
 
-The DLL writes `d3d9_borderless.log` next to the program and overwrites it on every launch.
+The DLL writes `d3d9_borderless.log` next to the program and overwrites it on every launch. If you may not write to that
+folder, the file is in `%TEMP%`, or in the same folder under `%LOCALAPPDATA%\VirtualStore`, where Windows puts the files
+of some old programs.
 
 | What you see | What it means |
 | --- | --- |
@@ -59,6 +61,7 @@ The DLL writes `d3d9_borderless.log` next to the program and overwrites it on ev
 | `ok, the device is windowed` | Direct3D has accepted the borderless window. The size of the back buffer is on the same line: it is that of the monitor, whatever the resolution of the game is |
 | `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
 | `a regular window, left alone` | The game runs in a window. The [option](#options) `-d3d9-borderless` lets that window cover the monitor |
+| `the device is lost for now` | Direct3D cannot draw at the moment, for example because another program changes the display mode. The game is going to try it again |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse, and whether the cursor of Windows is visible |
 | `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
