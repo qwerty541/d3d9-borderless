@@ -4,8 +4,9 @@
 //! replacements from `device.rs`, which call the methods below as if they were the real ones.
 //!
 //! The objects keep the rules of Direct3D that are easy to break: everything has to be released
-//! before a reset, nothing may be used after that, a new render target changes the viewport. They
-//! also have the habits of Direct3D that are easy to forget, those of Windows and those of Wine.
+//! before a reset and before the device goes, nothing may be used after that, a new render target
+//! changes the viewport. They also have the habits of Direct3D that are easy to forget, those of
+//! Windows and those of Wine.
 
 use crate::com::Object;
 use crate::d3d9;
@@ -29,7 +30,6 @@ use std::ffi::c_void;
 use std::io::Write;
 use std::io::stderr;
 use std::mem::forget;
-use std::mem::replace;
 use std::mem::take;
 use std::mem::transmute;
 use std::process;
@@ -110,17 +110,54 @@ struct Wishes {
     results: VecDeque<HRESULT>,
     /// The index of a method of the device that does not work
     refused: Option<usize>,
-    /// Whether there is an overlay, and whether it has created something for itself. This holds a
-    /// reference to the device.
-    overlay: Option<bool>,
+    overlay: Option<Overlay>,
     /// What the game has loaded on another thread, if it does that
     loaded: Option<Vec<usize>>,
     /// The handle of the monitor, if it is not the real one
     monitor: Option<usize>,
-    /// Whether the device is that of Windows, which does not ask its swap chain for the back buffer by
-    /// way of the vtable. That of Wine does.
+    /// Whether the device is that of Windows and not that of Wine. The one of Wine asks its swap
+    /// chain for the back buffer by way of the vtable. The one of Windows is held for a moment
+    /// whenever one of its objects gets back a reference, even if that is not the last one.
     windows: bool,
 }
+
+/// Something that draws over the picture and creates objects of its own for that. These hold the
+/// device, so the overlay is behind `Release` as well: when nobody else holds the device any more, it
+/// gives them back.
+struct Overlay {
+    habit: Habit,
+    /// The device that it has met
+    device: usize,
+    /// What it has created there so far
+    objects: Vec<usize>,
+    /// Whether it is counting or cleaning up. What it does meanwhile does not matter to it.
+    is_busy: bool,
+}
+
+/// How an overlay finds out that nobody else holds the device
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Habit {
+    /// It counts the references before it lets a `Release` through. As any other program it takes one
+    /// by way of the vtable, but then it gives this one back past its own function. It holds the
+    /// device itself, too, not only by its objects.
+    CountsBefore,
+    /// It looks at what `Release` has returned
+    LooksAfter,
+    /// It counts after a `Release`, and does all of it by way of the vtable
+    CountsAfter,
+    /// It does not care, and the device stays for as long as the overlay does
+    Careless,
+}
+
+impl Habit {
+    /// How many references an overlay has
+    pub fn references(self) -> u32 {
+        OBJECTS + u32::from(self == Self::CountsBefore)
+    }
+}
+
+/// How many objects an overlay creates
+const OBJECTS: u32 = 2;
 
 static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
     results: VecDeque::new(),
@@ -203,7 +240,7 @@ type Methods = &'static [(usize, *const ())];
 
 const DEVICE: Methods = &[
     (1, add_ref as *const ()),
-    (2, release as *const ()),
+    (2, release_device as *const ()),
     (6, get_direct3d as *const ()),
     (8, get_display_mode as *const ()),
     (11, set_cursor_position as *const ()),
@@ -351,11 +388,18 @@ unsafe extern "system" fn release(this: Object) -> u32 {
     if com.references == 0 {
         give_up("an object back that nobody holds");
     }
+    let is_held = !com.device.is_null() && lock(&WISHES).windows;
+    if is_held {
+        call!(unknown::add_ref(com.device));
+    }
     com.references -= 1;
     let left = com.references;
     com.is_gone = left == 0 && !com.implicit;
-    if let Kind::Device(_) = com.kind {
+    if let Kind::Device(state) = &com.kind {
         write_down(this, Call::ReleaseDevice(left));
+        if left == 0 && state.children > 0 {
+            give_up("the last reference to a device that still has other objects");
+        }
     }
     if left == 0 && !com.device.is_null() {
         if !com.implicit {
@@ -364,7 +408,63 @@ unsafe extern "system" fn release(this: Object) -> u32 {
         // Direct3D of Wine does it by way of the vtable, too
         call!(unknown::release(com.device));
     }
+    if is_held {
+        call!(unknown::release(com.device));
+    }
     left
+}
+
+/// The same for a device, where an overlay may have put itself in front of the method
+unsafe extern "system" fn release_device(this: Object) -> u32 {
+    let met = |overlay: &&mut Overlay| {
+        overlay.device == this as usize && !overlay.objects.is_empty() && !overlay.is_busy
+    };
+    let habit = match lock(&WISHES).overlay.as_mut().filter(met) {
+        Some(overlay) => {
+            overlay.is_busy = true;
+            overlay.habit
+        }
+        None => return release(this),
+    };
+    let own = habit.references();
+    let mut left = 0;
+    if habit != Habit::CountsBefore {
+        left = release(this);
+    }
+    let count = match habit {
+        Habit::CountsBefore => {
+            call!(unknown::add_ref(this));
+            release(this) - 1
+        }
+        Habit::CountsAfter if left > 0 => {
+            call!(unknown::add_ref(this));
+            call!(unknown::release(this))
+        }
+        Habit::LooksAfter => left,
+        _ => 0,
+    };
+    let is_done = count == own;
+    if is_done {
+        give_back_overlay();
+        if habit == Habit::CountsBefore {
+            release(this);
+        }
+    }
+    if habit == Habit::CountsBefore {
+        left = release(this);
+    }
+    if let Some(overlay) = &mut lock(&WISHES).overlay {
+        overlay.is_busy = false;
+    }
+    if is_done { 0 } else { left }
+}
+
+/// The overlay gives back its objects
+unsafe fn give_back_overlay() {
+    let objects = lock(&WISHES).overlay.as_mut().map(|o| take(&mut o.objects));
+    for object in objects.unwrap_or_default() {
+        call!(unknown::release(object as Object));
+    }
 }
 
 // --- IDirect3D9 -----------------------------------------------------------------------------------
@@ -510,9 +610,13 @@ unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, _: u
 
 unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRESULT {
     write_down(this, Call::Reset(*params));
-    // The overlay gives back what it has, and will create it again with the next frame
-    if lock(&WISHES).overlay.as_mut().map(take) == Some(true) {
-        call!(unknown::release(this));
+    // The overlay will create everything again with the next frame
+    let is_met = |overlay: &Overlay| !overlay.objects.is_empty();
+    let holds = |overlay: &Overlay| is_met(overlay) && overlay.habit == Habit::CountsBefore;
+    let holds = lock(&WISHES).overlay.as_ref().is_some_and(holds);
+    give_back_overlay();
+    if holds {
+        release(this);
     }
     if state(this).children > 0 {
         return INVALID_CALL;
@@ -567,11 +671,26 @@ unsafe fn show(device: Object, window: HWND) {
     }
     release(found);
     // It may also want to know who else holds the device
-    if call!(unknown::add_ref(device)) != call!(unknown::release(device)) + 1 {
+    let known = [
+        references(device) + 1,
+        call!(unknown::add_ref(device)),
+        call!(unknown::release(device)) + 1,
+    ];
+    if known != [known[0]; 3] {
         give_up("a wrong number of references for an overlay");
     }
-    if lock(&WISHES).overlay.as_mut().map(|has| replace(has, true)) == Some(false) {
-        call!(unknown::add_ref(device));
+    let is_new = |overlay: &Overlay| overlay.objects.is_empty();
+    if lock(&WISHES).overlay.as_ref().is_some_and(is_new) {
+        let create = |_| new_object(device, false, Kind::StateBlock) as usize;
+        let objects = (0..OBJECTS).map(create).collect();
+        let mut wishes = lock(&WISHES);
+        let overlay = wishes.overlay.as_mut().unwrap();
+        (overlay.objects, overlay.device) = (objects, device as usize);
+        let holds = overlay.habit == Habit::CountsBefore;
+        drop(wishes);
+        if holds {
+            call!(unknown::add_ref(device));
+        }
     }
     // Meanwhile the game loads something on another thread
     if lock(&WISHES).loaded.is_some() {
@@ -960,8 +1079,13 @@ impl Direct3D {
     }
 
     /// An overlay is going to notice the next frame
-    pub fn will_meet_an_overlay(&self) {
-        lock(&WISHES).overlay = Some(false);
+    pub fn will_meet_an_overlay(&self, habit: Habit) {
+        lock(&WISHES).overlay = Some(Overlay {
+            habit,
+            device: 0,
+            objects: Vec::new(),
+            is_busy: false,
+        });
     }
 
     /// Direct3D knows the monitor by a handle that Windows does not know any more
@@ -1072,11 +1196,6 @@ impl Device {
             call!(unknown::release(found));
         }
         Ok(found)
-    }
-
-    /// Whether the game has something else instead of the real back buffer
-    pub fn has_its_own_back_buffer(&self) -> bool {
-        self.back_buffer(0) != Ok(state(self.0).back_buffer)
     }
 
     /// The back buffer that the game gets from the swap chain
@@ -1213,6 +1332,17 @@ impl Device {
         unsafe {
             let more = call!(unknown::add_ref(self.0));
             (more, call!(unknown::release(self.0)))
+        }
+    }
+
+    /// The game asks for its back buffer and its depth buffer, and gives both back
+    pub fn look_at_surfaces(&self) {
+        let mut depth = null_mut();
+        self.back_buffer(0).expect("no back buffer");
+        unsafe {
+            if call!(device::get_depth_stencil(self.0, &mut depth)) >= 0 {
+                call!(unknown::release(depth));
+            }
         }
     }
 

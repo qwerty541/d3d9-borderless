@@ -17,6 +17,7 @@ use crate::tests::device::request_mode;
 use crate::tests::device::windowed;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
+use crate::tests::fake_d3d::Habit;
 use crate::tests::fake_d3d::STORY;
 use crate::tests::fake_d3d::X8R8G8B8;
 use crate::tests::fake_d3d::describe;
@@ -103,7 +104,7 @@ struct World {
     windows: bool,
     /// Whether the player wants regular windows to cover the monitor
     option: bool,
-    overlay: bool,
+    overlay: Option<Habit>,
     /// The index of a method that this graphics card cannot do
     refused: Option<usize>,
 }
@@ -115,8 +116,14 @@ fn any_world() -> impl Strategy<Value = World> {
         Some(stretch_rect::INDEX),
     ];
     let refused = prop_oneof![4 => Just(None), 1 => select(cannot.to_vec())];
-    let flags = [any::<bool>(), any::<bool>(), any::<bool>()];
-    (flags, refused).prop_map(|([windows, option, overlay], refused)| World {
+    let flags = [any::<bool>(), any::<bool>()];
+    let overlay = select(vec![
+        None,
+        Some(Habit::CountsBefore),
+        Some(Habit::LooksAfter),
+        Some(Habit::CountsAfter),
+    ]);
+    (flags, overlay, refused).prop_map(|([windows, option], overlay, refused)| World {
         windows,
         option,
         overlay,
@@ -188,6 +195,11 @@ fn any_step() -> impl Strategy<Value = Step> {
         1 => Just(Step::RecordStateBlock),
         1 => Just(Step::ReleaseDevice),
     ]
+}
+
+fn desktop_size() -> Size {
+    let monitor = primary_monitor().1;
+    (monitor.right as u32, monitor.bottom as u32)
 }
 
 struct Game {
@@ -282,17 +294,15 @@ impl Game {
         self.unload();
         (self.expected, self.mode_of_device) = (None, None);
         if let Some(device) = self.device.take() {
-            // Without the DLL a game would notice the overlay at this moment, too
-            let left = u32::from(self.overlay_is_there);
-            assert_eq!(device.release(), (left, left), "references");
+            assert_eq!(device.release(), (0, 0), "references");
         }
     }
 
     /// The overlay begins with a new device from scratch
     fn wait_for_overlay(&mut self) {
         self.overlay_is_there = false;
-        if self.world.overlay {
-            self.d3d.will_meet_an_overlay();
+        if let Some(habit) = self.world.overlay {
+            self.d3d.will_meet_an_overlay(habit);
         }
     }
 
@@ -343,7 +353,7 @@ impl Game {
                 }
                 assert_eq!(device.state(), before);
                 self.loaded += u32::from(self.is_loading);
-                self.overlay_is_there = self.world.overlay;
+                self.overlay_is_there = self.world.overlay.is_some();
             }
             Step::Resize((w, h)) => unsafe {
                 let (hwnd, w, h) = (self.window.0, *w as i32, *h as i32);
@@ -399,7 +409,10 @@ impl Game {
         assert_eq!(params.interval, asked.interval);
         assert_eq!(params.refresh_rate, asked.refresh_rate);
         self.expected = Some(params);
-        self.any_format = wish.refusals.len() >= 2;
+        // The first refusal is about the real back buffer, if the game has another one. A window may be
+        // as large as the monitor, though, and then there is only one.
+        let has_its_own = size != desktop_size();
+        self.any_format = wish.refusals.len() > usize::from(has_its_own);
         let is_borderless = window::current().is_some();
         assert!(!wish.fullscreen || is_borderless || wish.refusals.len() >= 2);
         self.mode_of_device = (wish.fullscreen && is_borderless).then_some(size);
@@ -408,8 +421,8 @@ impl Game {
     /// What must always be true
     fn check(&self) {
         let monitor = primary_monitor().1;
-        let desktop = (monitor.right as u32, monitor.bottom as u32);
-        let mode = self.mode_of_device.or(self.mode).unwrap_or(desktop);
+        let mode = self.mode_of_device.or(self.mode);
+        let mode = mode.unwrap_or(desktop_size());
         for (function, size) in sizes_of_the_screen() {
             assert_eq!(size, (mode.0 as i32, mode.1 as i32), "{function}");
         }
@@ -453,8 +466,9 @@ impl Game {
         assert!(chain.format == expected.format || self.any_format);
         assert_eq!(chain.windowed, expected.windowed);
         assert_eq!(chain.window, self.target(&expected));
-        let visible = self.overlay_is_there && !device.has_its_own_back_buffer();
-        let references = 1 + self.loaded + u32::from(visible);
+        // As many as there would be without this DLL. Every game can see the overlay.
+        let habit = self.world.overlay.filter(|_| self.overlay_is_there);
+        let references = 1 + self.loaded + habit.map_or(0, Habit::references);
         assert_eq!(device.count_references(), (references + 1, references));
     }
 }

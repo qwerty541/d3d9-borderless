@@ -77,8 +77,12 @@ changes.
 - **Call Direct3D by way of `d3d9.rs`**, as in `device::present(object, …)`. A call through the vtable of the object
   would come back to our replacement.
 - **Whatever is not done by the game runs in `behind_the_scenes`**, such as our own calls of Direct3D and the real
-  `Present`, where overlays are at work. It decides which back buffer is found and whose references are counted. Nothing
-  that can send a message to the game belongs in there.
+  `Present`, where overlays are at work. It decides which back buffer is found. Nothing that can send a message to the
+  game belongs in there.
+- **Nobody must count our references, and we must not count those of others.** A surface of ours gives back its
+  reference to the device at once and takes it again before it goes, so the count is always that of the game and the
+  overlays. Do not try to find out whose a reference is: others take one in one way and give it back in another. The
+  only question is whether it is the last one.
 - **No lock is held during a call that can send a message.** The window procedure would wait for the same lock forever.
 - **A window is rearranged by its own thread only**, with the private message in `window.rs`.
 - **`DllMain` runs under the loader lock:** no threads, no waiting, no Direct3D.
@@ -107,8 +111,10 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - Direct3D of Windows keeps the vtable of a device **inside the device** and fills it anew whenever a state block is
   recorded. A replacement in there does not last, but the pointer to a table of ours does.
 - Every object of Direct3D counts its reference to the device **by way of the vtable of the device**, on the thread that
-  creates or releases the object. That is so on Windows and in Wine. Windows also calls `AddRef` and `Release` once more
-  while an object goes.
+  creates or releases the object. That is so on Windows and in Wine. Windows also calls `AddRef` and `Release` of the
+  device around every `Release` of an object, even if the object stays.
+- While Windows destroys a device, it does not call `AddRef` and `Release` any more. It does no harm if there are still
+  surfaces of the device, as long as nobody touches them.
 - A pure device does answer `GetViewport` and `GetScissorRect`, which should not work according to the documentation.
 - In Wine all devices share one vtable, and `GetBackBuffer` of the device goes through the vtable of the swap chain.
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
@@ -144,6 +150,10 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   player the class had no cursor while the overlay was open, and got its arrow back afterwards. What becomes of a class
   that had none before, nobody has seen yet. Under Proton there is another library of the same name, which may not have
   the function.
+- **The overlay of Steam and references:** whenever somebody releases the device, it seems to take one more reference by
+  way of the vtable and to give it back past the vtable, to see how many there are. This is a conclusion: a version of
+  ours lost the device of a player between `CreateDevice` and `Reset`, and the overlay of the mock game does the same to
+  that version if it counts like this, on Windows and under Wine.
 
 ## Commands
 
@@ -228,6 +238,11 @@ there and may give strange answers. Such code does not belong in a pull request.
 No test replaces a real game, and only a player can tell whether a change of the behavior works there. Give them a DLL,
 say exactly what to look at, and ask for `d3d9_borderless.log` in any case, not only if something is wrong. If the log
 leaves a question open, improve the log.
+
+This is true for the overlay of Steam above all: ours is only a guess at it. Version 0.2.0 had passed every test, and
+lost the picture of the game as soon as Steam was there. So nothing is ready for a release before a player has started a
+game by way of Steam with it, no matter how small the change of `device.rs`, `back_buffer.rs`, `com.rs` or `factory.rs`
+has been.
 
 ## Continuous integration
 

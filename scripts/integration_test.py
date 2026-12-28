@@ -231,6 +231,7 @@ class Game:
         for destination, name in files.items():
             shutil.copy(os.path.join(binaries, name), os.path.join(folder, destination))
 
+        self.names = names
         self.log_path = os.path.join(player, "d3d9_borderless.log")
         command = [os.path.join(player, "player.exe")] + steps.split()
         if launcher:
@@ -289,9 +290,26 @@ class Game:
             fail(f"[{case}] the overlay has not seen the picture", self.output())
         if not wait_until(lambda: self.find("the device has 0 references left")):
             fail(f"[{case}] somebody still holds the device", self.output())
+        self.check_log(case)
         if self.process.returncode:
             fail(f"[{case}] the game has crashed in the end: {self.process.returncode:#x}",
                  self.output())
+
+
+    def check_log(self, case):
+        """The DLL has noticed whatever the game has done to its devices, and nothing else."""
+        if not self.names:
+            return
+        log = self.log()
+        steps = [found[1] for found in self.find(r"step ([\w-]+)")]
+        devices = steps.count("device") + steps.count("tiny-device")
+        for line, expected in ((r"CreateDevice: \d+x\d+, ", devices),
+                               (r"Reset: \d+x\d+, ", steps.count("reset")),
+                               (r"the device is gone$", devices)):
+            count = len(re.findall(r"\] " + line, log, re.MULTILINE))
+            if count != expected:
+                fail(f"[{case}] the log has {count} lines like `{line}`, not {expected}",
+                     self.output())
 
 
 # --- Checks ---------------------------------------------------------------------------------------
@@ -518,7 +536,7 @@ class Test:
         """The log has to tell who is in the process and between the game and Direct3D. Whatever the
         overlay draws has to be as large and as far from the edge as on the monitor."""
         for line in (f"also in the process: {name}", f"CreateDevice goes to {name} first",
-                     f"Present goes to {name} first"):
+                     f"Present, Reset, Release go to {name} first"):
             if line not in game.log():
                 fail(f"[{case}] there is no line `{line}` in the log", game.output())
         left, top, right, bottom = self.desktop.width - 60, 20, self.desktop.width - 20, 40

@@ -4,8 +4,8 @@
 //! The picture is a blue screen with a red square near the upper left corner and a green one near
 //! the lower right corner. The blue comes last, so the squares would be gone without a depth buffer.
 //!
-//! The renderer is a suspicious one: on every frame it checks that the back buffer is what it has
-//! asked for, and that `Present` leaves the device as it was.
+//! The renderer is a suspicious one: as soon as there is a device, and on every frame, it checks that
+//! the back buffer is what it has asked for, and that `Present` leaves the device as it was.
 
 mod overlay;
 
@@ -193,6 +193,15 @@ impl Renderer {
         expect("the render target", surface == current)
     }
 
+    /// Engines look at the surfaces of a new device more than once, and give them back
+    fn look_around(&self) -> Result<()> {
+        for _ in 0..3 {
+            self.check_back_buffer()?;
+            drop(unsafe { self.device().GetDepthStencilSurface()? });
+        }
+        Ok(())
+    }
+
     /// What `Present` must not change
     fn state(&self) -> impl PartialEq + use<> {
         let device = self.device();
@@ -346,7 +355,8 @@ extern "system" fn set_device(
         params.PresentationInterval = D3DPRESENT_INTERVAL_ONE as u32;
         if reset {
             let device = renderer.device.as_ref().expect("the device comes first");
-            return unsafe { device.Reset(params) };
+            unsafe { device.Reset(params)? };
+            return renderer.look_around();
         }
         params.MultiSampleType = D3DMULTISAMPLE_TYPE(samples);
         // The old device goes first: there is one picture on the screen
@@ -354,7 +364,7 @@ extern "system" fn set_device(
         let mut params = renderer.params;
         renderer.device = renderer.create_device(focus, &mut params)?;
         renderer.params = params;
-        Ok(())
+        renderer.look_around()
     })
 }
 
