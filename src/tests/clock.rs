@@ -65,6 +65,18 @@ pub fn time_of(count: u32, wait: impl Fn()) -> Duration {
     start.elapsed() / count
 }
 
+/// Whether something has taken as long as so many pictures. A picture takes a little longer than it
+/// should, because the system does not wake up a thread at once.
+#[track_caller]
+pub fn expect_pictures(count: u32, time: Duration) {
+    let picture = time_of(10, || assert_eq!(unsafe { every_picture(null()) }, 0));
+    let expected = PICTURE * count - PICTURE / 2..picture * count + picture / 2;
+    assert!(
+        expected.contains(&time),
+        "{time:?} instead of {count} pictures of {picture:?}"
+    );
+}
+
 #[test]
 fn clock_has_to_be_as_fast_as_a_monitor() {
     for (name, tick, is_one) in [
@@ -94,10 +106,26 @@ fn game_waits_for_as_many_pictures_as_it_wants() {
     for tick in [every_picture as Tick, never] {
         let clock = clock(tick);
         for pictures in 1..=4 {
+            unsafe { clock.wait(pictures) };
             let time = time_of(4, || unsafe { clock.wait(pictures) });
-            let expected = PICTURE * pictures * 9 / 10..PICTURE * (pictures + 1);
-            assert!(expected.contains(&time), "{pictures}: {time:?}");
+            expect_pictures(pictures, time);
         }
+    }
+}
+
+/// While the game was busy with its frame, the monitor has gone on
+#[test]
+fn pictures_that_are_gone_count_as_well() {
+    let _guard = exclusive();
+    let clock = clock(every_picture);
+    for (busy, wanted, expected) in [(1, 4, 4), (3, 4, 4), (3, 2, 4), (5, 1, 6)] {
+        unsafe { clock.wait(1) };
+        let time = time_of(4, || unsafe {
+            (0..busy).for_each(|_| _ = every_picture(null()));
+            sleep(PICTURE / 10);
+            clock.wait(wanted);
+        });
+        expect_pictures(expected, time);
     }
 }
 

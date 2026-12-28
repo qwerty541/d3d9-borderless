@@ -17,9 +17,9 @@ use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
-use crate::tests::clock::PICTURE;
 use crate::tests::clock::clock;
 use crate::tests::clock::every_picture;
+use crate::tests::clock::expect_pictures;
 use crate::tests::clock::time_of;
 use crate::tests::fake_d3d;
 use crate::tests::fake_d3d::Call;
@@ -216,24 +216,20 @@ fn game_waits_after_the_frame() {
             _ => None,
         })
     };
-    for (known, interval, expected) in [
-        (Some(clock), INTERVAL_DEFAULT, INTERVAL_IMMEDIATE),
-        (Some(clock), INTERVAL_ONE, INTERVAL_IMMEDIATE),
-        (Some(clock), INTERVAL_TWO, INTERVAL_IMMEDIATE),
+    for (known, interval, expected, pictures) in [
+        (Some(clock), INTERVAL_DEFAULT, INTERVAL_IMMEDIATE, 1),
+        (Some(clock), INTERVAL_ONE, INTERVAL_IMMEDIATE, 1),
+        (Some(clock), INTERVAL_TWO, INTERVAL_IMMEDIATE, 2),
         // It does not want to wait
-        (Some(clock), INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE),
+        (Some(clock), INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE, 0),
         // Direct3D has to do it as well as it can
-        (None, INTERVAL_DEFAULT, INTERVAL_DEFAULT),
-        (None, INTERVAL_ONE, INTERVAL_ONE),
+        (None, INTERVAL_DEFAULT, INTERVAL_DEFAULT, 0),
+        (None, INTERVAL_ONE, INTERVAL_ONE, 0),
     ] {
         let case = (known.is_some(), interval);
-        let waits = known.is_some() && interval != INTERVAL_IMMEDIATE;
         let expected_order = |frames| {
-            let frame: &[_] = if waits {
-                &["frame", "wait"]
-            } else {
-                &["frame"]
-            };
+            let mut frame = vec!["frame"];
+            frame.resize(1 + pictures, "wait");
             frame.repeat(frames)
         };
         set_clock(known);
@@ -1017,8 +1013,7 @@ fn slow_game_does_not_get_faster() {
         // From one frame to the next
         device.present();
         let time = time_of(4, || _ = device.present());
-        let expected = PICTURE * pictures * 9 / 10..PICTURE * (pictures + 1);
-        assert!(expected.contains(&time), "{interval}: {time:?}");
+        expect_pictures(pictures, time);
     }
 }
 
