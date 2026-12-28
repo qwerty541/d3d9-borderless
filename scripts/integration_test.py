@@ -718,7 +718,7 @@ class Test:
         ):
             if not self.wanted(case):
                 continue
-            answers = r"(step|message|sees(?! a pixel)) .*"
+            answers = r"(step|message|sees(?! a pixel| the cursor)) .*"
             with self.game(case + " without the DLL", steps, modes=ANY_MODE, names=()) as game:
                 real = [found.group() for found in game.find(answers)]
             with self.game(case, steps) as game:
@@ -727,6 +727,11 @@ class Test:
                     if one != other:
                         fail(f"[{case}] it is `{other}`, but without the DLL `{one}`",
                              game.output())
+                # When the display mode really changes, Windows 10 puts the cursor into the middle of
+                # the screen as well, and may take its time. So there is nothing to compare with
+                for found in game.find(r"sees the cursor at (.+)"):
+                    if found[1] != "100,200 and 100,200":
+                        fail(f"[{case}] the cursor is at {found[1]}", game.output())
                 # Direct3D of Wine does not always find the picture on the screen, but the DLL does
                 for found in game.find(r"sees a pixel of the screen (\w+)"):
                     if found[1] != BLUE:

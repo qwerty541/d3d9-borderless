@@ -200,7 +200,9 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 - Name a test after the behavior that it checks, without a `test_` prefix.
 - A failure that is gone in the next run is a bug as well. Repeat the test a hundred times on a runner and let it print
   what it sees.
-- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later.
+- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later. After a change of the
+  display mode Windows Server 2022 also puts it into the middle of the screen, sometimes a few milliseconds late. Then
+  `GetCursorPos` and `GetCursorInfo` may not agree for half a second and longer, whatever the game does.
 - A crash in the end of a game does not show in the exit code if it happens in a window procedure. The case `engine that
   unloads its plug-ins` therefore waits for the last message of the window.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.

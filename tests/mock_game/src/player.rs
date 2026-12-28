@@ -504,7 +504,8 @@ fn look() {
             }
             sleep(Duration::from_millis(10));
         }
-        println!("sees cursor {there:?} {:?}", info.ptScreenPos);
+        let places = [there, info.ptScreenPos].map(|p| format!("{},{}", p.x, p.y));
+        println!("sees the cursor at {}", places.join(" and "));
     }
 }
 
