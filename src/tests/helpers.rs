@@ -13,6 +13,9 @@ use crate::steam::overlay_has_been_closed;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
+use proptest::strategy::Strategy;
+use proptest::test_runner::Config;
+use proptest::test_runner::TestRunner;
 use std::cell::RefCell;
 use std::ptr::null;
 use std::ptr::null_mut;
@@ -56,6 +59,12 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     // A failed test poisons the lock, which means nothing to the next one
     let guard = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    start_over();
+    guard
+}
+
+/// Forgets everything that a game has done. Hold the guard.
+pub fn start_over() {
     EXPAND_WINDOWS.store(false, Relaxed);
     HIDE.store(false, Relaxed);
     IS_USING_MOUSE.store(0, Relaxed);
@@ -65,7 +74,23 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
         window::leave();
         screen::change_display_settings_a(null(), 0);
     }
-    guard
+}
+
+/// Runs a test with many inputs that nobody has thought of. If one of them fails, simpler and simpler
+/// ones follow, and the simplest that still fails is in the message.
+pub fn for_any<S: Strategy>(inputs: S, test: impl Fn(S::Value)) {
+    let config = Config {
+        // A failure is worth a test of its own, and not a line in a file of numbers
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let result = TestRunner::new(config).run(&inputs, |input| {
+        test(input);
+        Ok(())
+    });
+    if let Err(error) = result {
+        panic!("{error}");
+    }
 }
 
 /// What the DLL knows about the monitor. Without a clock it leaves the waiting to Direct3D.

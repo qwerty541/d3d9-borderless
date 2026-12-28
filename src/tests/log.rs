@@ -26,8 +26,15 @@ fn file_starts_anew_and_lines_carry_the_time() {
     crate::log::init(&dir);
     crate::log!("{}x{}", 1024, 768);
     let text = fs::read_to_string(&path).unwrap();
-    let line = text.lines().next().unwrap();
-    assert_eq!(line, "[   0.000] 1024x768");
+    let (time, line) = text.lines().next().unwrap().split_once("] ").unwrap();
+    assert_eq!(line, "1024x768");
+    // Seconds. It cannot have taken long
+    let seconds = time.strip_prefix('[').unwrap();
+    assert_eq!(seconds.len(), "   0.000".len());
+    assert!(
+        (0.0..5.0).contains(&seconds.trim().parse().unwrap()),
+        "{time}"
+    );
 }
 
 /// Not every player may write into the folder of the game

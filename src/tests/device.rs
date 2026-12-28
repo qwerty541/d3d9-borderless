@@ -12,14 +12,15 @@ use crate::d3d9::INTERVAL_TWO;
 use crate::d3d9::INVALID_CALL;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
+use crate::d3d9::SWAP_EFFECT_DISCARD;
 use crate::d3d9::device as methods;
 use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
-use crate::tests::clock::PICTURE;
 use crate::tests::clock::clock;
 use crate::tests::clock::every_picture;
+use crate::tests::clock::expect_pictures;
 use crate::tests::clock::time_of;
 use crate::tests::fake_d3d;
 use crate::tests::fake_d3d::Call;
@@ -64,6 +65,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 
 const R5G6B5: u32 = 23;
 const D24S8: u32 = 75;
+const SWAP_EFFECT_COPY: u32 = 3;
 
 /// A frame of a device that is left alone
 const AS_IT_IS: Frame = Frame {
@@ -87,7 +89,7 @@ fn borderless() -> Frame {
     }
 }
 
-fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
+pub fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
     PresentParams {
         width,
         height,
@@ -115,7 +117,7 @@ pub fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
 }
 
 /// The game calls ChangeDisplaySettings
-fn request_mode(width: u32, height: u32) {
+pub fn request_mode(width: u32, height: u32) {
     let mode = DEVMODEA {
         dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
         dmPelsWidth: width,
@@ -153,6 +155,8 @@ fn device_for_the_whole_screen_is_recognized() {
         (fullscreen(1024, 768, no_window), None, Some((1024, 768))),
         (fullscreen(640, 480, no_window), mode, Some((640, 480))),
         (fullscreen(0, 0, no_window), mode, None),
+        (fullscreen(1024, 0, no_window), mode, None),
+        (fullscreen(0, 768, no_window), mode, None),
         // A windowed device needs a display mode of the same size
         (windowed(1024, 768, no_window), mode, mode),
         (windowed(1024, 768, no_window), None, None),
@@ -216,24 +220,20 @@ fn game_waits_after_the_frame() {
             _ => None,
         })
     };
-    for (known, interval, expected) in [
-        (Some(clock), INTERVAL_DEFAULT, INTERVAL_IMMEDIATE),
-        (Some(clock), INTERVAL_ONE, INTERVAL_IMMEDIATE),
-        (Some(clock), INTERVAL_TWO, INTERVAL_IMMEDIATE),
+    for (known, interval, expected, pictures) in [
+        (Some(clock), INTERVAL_DEFAULT, INTERVAL_IMMEDIATE, 1),
+        (Some(clock), INTERVAL_ONE, INTERVAL_IMMEDIATE, 1),
+        (Some(clock), INTERVAL_TWO, INTERVAL_IMMEDIATE, 2),
         // It does not want to wait
-        (Some(clock), INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE),
+        (Some(clock), INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE, 0),
         // Direct3D has to do it as well as it can
-        (None, INTERVAL_DEFAULT, INTERVAL_DEFAULT),
-        (None, INTERVAL_ONE, INTERVAL_ONE),
+        (None, INTERVAL_DEFAULT, INTERVAL_DEFAULT, 0),
+        (None, INTERVAL_ONE, INTERVAL_ONE, 0),
     ] {
         let case = (known.is_some(), interval);
-        let waits = known.is_some() && interval != INTERVAL_IMMEDIATE;
         let expected_order = |frames| {
-            let frame: &[_] = if waits {
-                &["frame", "wait"]
-            } else {
-                &["frame"]
-            };
+            let mut frame = vec!["frame"];
+            frame.resize(1 + pictures, "wait");
             frame.repeat(frames)
         };
         set_clock(known);
@@ -322,6 +322,7 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     params.format = R5G6B5;
     params.flags = LOCKABLE_BACK_BUFFER;
     params.back_buffers = 2;
+    (params.multisample_quality, params.swap_effect) = (1, SWAP_EFFECT_COPY);
     let device = d3d.create_device(game.0, &mut params).unwrap();
 
     let back_buffer = device.back_buffer(0).unwrap();
@@ -341,6 +342,8 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     // The real one does not need any of this
     let got = d3d.requests()[0];
     assert_eq!((got.format, got.auto_depth_stencil, got.flags), (0, 0, 0));
+    let expected = (0, SWAP_EFFECT_DISCARD);
+    assert_eq!((got.multisample_quality, got.swap_effect), expected);
 
     // Another one after a reset. A windowed device may leave the format to Direct3D.
     request_mode(640, 480);
@@ -426,6 +429,36 @@ fn fullscreen_device_brings_its_display_mode_along() {
     expect_screen(&d3d, None, desktop);
     let modes = [(800, 600), (640, 480), desktop, (800, 600), desktop];
     assert_eq!(told(), modes.map(|(w, h)| pack(w, h)));
+}
+
+/// The mode belongs to a fullscreen device, and there is none any more
+#[test]
+fn display_mode_does_not_outlive_the_device() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let create = || {
+        let device = d3d.create_device(game.0, &mut fullscreen(800, 600, game.0));
+        expect_screen(&d3d, device.as_ref().ok(), (800, 600));
+        device.unwrap()
+    };
+    // The window has become a regular one before Direct3D has refused the rest
+    for (mut params, refusals) in [
+        (windowed(300, 200, game.0), 1),
+        (fullscreen(640, 480, game.0), 4),
+    ] {
+        let device = create();
+        d3d.will_return(&vec![INVALID_CALL; refusals]);
+        assert_eq!(device.reset(&mut params), INVALID_CALL);
+        expect_screen(&d3d, None, desktop());
+    }
+
+    // An overlay may hold a device for longer than the game
+    d3d.will_refuse(methods::create_render_target::INDEX);
+    d3d.will_meet_an_overlay();
+    let device = create();
+    device.present();
+    assert_eq!(device.release(), (1, 1));
+    expect_screen(&d3d, None, desktop());
 }
 
 /// A device in the resolution of the monitor has nothing to change
@@ -711,6 +744,19 @@ fn window_gets_the_whole_screen_if_the_player_wants_that() {
     assert_eq!((now.game, now.role), ((1024, 768), Role::Window));
 }
 
+/// What a game or a library needs for itself is hardly ever as large as a picture
+#[test]
+fn tiny_window_does_not_get_the_whole_screen() {
+    let _guard = exclusive();
+    EXPAND_WINDOWS.store(true, Relaxed);
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    for (w, h, expected) in [(319, 600, false), (600, 199, false), (320, 200, true)] {
+        let device = d3d.create_device(game.0, &mut windowed(w, h, game.0));
+        assert_eq!(window::current().is_some(), expected, "{w}x{h}");
+        drop(device);
+    }
+}
+
 #[test]
 fn only_one_window_gets_the_whole_screen() {
     let _guard = exclusive();
@@ -987,30 +1033,33 @@ fn slow_game_does_not_get_faster() {
         // From one frame to the next
         device.present();
         let time = time_of(4, || _ = device.present());
-        let expected = PICTURE * pictures * 9 / 10..PICTURE * (pictures + 1);
-        assert!(expected.contains(&time), "{interval}: {time:?}");
+        expect_pictures(pictures, time);
     }
 }
 
 #[test]
 fn display_mode_can_be_requested_after_the_device() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = windowed(1024, 768, game.0);
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    assert!(window::current().is_none());
+    for present in [Device::present, Device::present_by_chain] {
+        let _guard = exclusive();
+        let (game, d3d) = (GameWindow::new(), Direct3D::new());
+        let mut params = windowed(1024, 768, game.0);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert!(window::current().is_none());
 
-    request_mode(1024, 768);
-    // Noticed within half a second
-    for _ in 0..30 {
-        device.present();
+        request_mode(1024, 768);
+        expect_screen(&d3d, Some(&device), (1024, 768));
+        // Noticed within half a second
+        for _ in 0..30 {
+            present(&device);
+        }
+        // The back buffer remains what it is until the next Reset
+        let view = window::current().expect("no borderless window");
+        assert!(view.stretched);
+        assert_eq!(present(&device), borderless());
+        let back_buffer = device.back_buffer(0).unwrap();
+        assert_eq!(describe(back_buffer).0, (1024, 768));
+        assert_eq!(device.parameters_of_chain().windowed, 1);
     }
-    // The back buffer remains what it is until the next Reset
-    let view = window::current().expect("no borderless window");
-    assert!(view.stretched);
-    assert_eq!(device.present(), borderless());
-    let back_buffer = device.back_buffer(0).unwrap();
-    assert_eq!(describe(back_buffer).0, (1024, 768));
 }
 
 /// A frame that was on its way to the window can land on the bars after they have been painted. This
@@ -1023,7 +1072,7 @@ fn bars_are_black_even_if_a_frame_comes_late() {
     // A square picture leaves bars on every monitor
     let mut params = fullscreen(600, 600, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
-    let on_the_bar = unsafe {
+    let on_the_bar_after_a_second = || unsafe {
         let dc = GetDC(game.0);
         let whole = RECT {
             right: 400,
@@ -1032,7 +1081,6 @@ fn bars_are_black_even_if_a_frame_comes_late() {
         };
         FillRect(dc, &whole, GetStockObject(WHITE_BRUSH));
         assert_eq!(GetPixel(dc, 5, 5), 0xffffff);
-        // One second
         for _ in 0..60 {
             device.present();
         }
@@ -1040,7 +1088,9 @@ fn bars_are_black_even_if_a_frame_comes_late() {
         ReleaseDC(game.0, dc);
         color
     };
-    assert_eq!(on_the_bar, 0);
+    assert_eq!(on_the_bar_after_a_second(), 0);
+    // Later on there are no such frames any more, and nobody has to paint
+    assert_eq!(on_the_bar_after_a_second(), 0xffffff);
 }
 
 #[test]
@@ -1049,8 +1099,10 @@ fn bars_that_the_game_draws_are_recognized() {
     for ((x, y, w, h), game, expected) in [
         ((160, 0, 960, 720), hd, true),
         ((240, 0, 1440, 1080), full_hd, true),
-        // 5:4
+        // 5:4, and the same without the last pixel
         ((285, 0, 1350, 1080), full_hd, true),
+        ((285, 0, 1349, 1080), full_hd, true),
+        ((286, 0, 1348, 1080), full_hd, false),
         // The size is rounded, and the bars differ by one pixel
         ((171, 0, 1024, 768), (1366, 768), true),
         ((106, 0, 1067, 800), (1280, 800), true),

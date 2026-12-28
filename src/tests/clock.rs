@@ -2,6 +2,7 @@
 
 use crate::clock::Clock;
 use crate::clock::KNOWN;
+use crate::clock::Pace;
 use crate::clock::Tick;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
@@ -64,6 +65,18 @@ pub fn time_of(count: u32, wait: impl Fn()) -> Duration {
     start.elapsed() / count
 }
 
+/// Whether something has taken as long as so many pictures. A picture takes a little longer than it
+/// should, because the system does not wake up a thread at once.
+#[track_caller]
+pub fn expect_pictures(count: u32, time: Duration) {
+    let picture = time_of(10, || assert_eq!(unsafe { every_picture(null()) }, 0));
+    let expected = PICTURE * count - PICTURE / 2..picture * count + picture / 2;
+    assert!(
+        expected.contains(&time),
+        "{time:?} instead of {count} pictures of {picture:?}"
+    );
+}
+
 #[test]
 fn clock_has_to_be_as_fast_as_a_monitor() {
     for (name, tick, is_one) in [
@@ -93,10 +106,26 @@ fn game_waits_for_as_many_pictures_as_it_wants() {
     for tick in [every_picture as Tick, never] {
         let clock = clock(tick);
         for pictures in 1..=4 {
+            unsafe { clock.wait(pictures) };
             let time = time_of(4, || unsafe { clock.wait(pictures) });
-            let expected = PICTURE * pictures * 9 / 10..PICTURE * (pictures + 1);
-            assert!(expected.contains(&time), "{pictures}: {time:?}");
+            expect_pictures(pictures, time);
         }
+    }
+}
+
+/// While the game was busy with its frame, the monitor has gone on
+#[test]
+fn pictures_that_are_gone_count_as_well() {
+    let _guard = exclusive();
+    let clock = clock(every_picture);
+    for (busy, wanted, expected) in [(1, 4, 4), (3, 4, 4), (3, 2, 4), (5, 1, 6)] {
+        unsafe { clock.wait(1) };
+        let time = time_of(4, || unsafe {
+            (0..busy).for_each(|_| _ = every_picture(null()));
+            sleep(PICTURE / 10);
+            clock.wait(wanted);
+        });
+        expect_pictures(expected, time);
     }
 }
 
@@ -115,6 +144,28 @@ fn game_goes_by_the_time_if_the_clock_loses_pictures() {
         (picture * 9 / 10..picture * 11 / 10).contains(&after),
         "{case}"
     );
+}
+
+/// Every monitor loses a picture now and then, and a long one is not a lost one
+#[test]
+fn clock_is_given_up_only_if_it_loses_too_many_pictures() {
+    let long = PICTURE * 3 / 2;
+    for (lost, other, expected) in [
+        (0, PICTURE, None),
+        (5, PICTURE, None),
+        (6, PICTURE, Some(PICTURE)),
+        (6, long, Some(long)),
+        (5, long, None),
+        // There is no other picture to go by
+        (100, PICTURE, None),
+    ] {
+        let mut pace = Pace::NEW;
+        for i in 0..100 {
+            assert_eq!(pace.by_time, None);
+            pace.count(if i < lost { PICTURE * 2 } else { other }, PICTURE);
+        }
+        assert_eq!(pace.by_time, expected, "{lost} of 100");
+    }
 }
 
 /// The monitor may be off, and there are games that rely on it

@@ -5,6 +5,7 @@ use crate::screen;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::for_any;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
 use crate::tests::helpers::set_overlay_of_steam;
@@ -12,8 +13,12 @@ use crate::tests::helpers::view;
 use crate::tests::helpers::window_rect;
 use crate::window;
 use crate::window::Role;
+use crate::window::View;
 use crate::window::fit;
 use crate::window::pack;
+use proptest::prelude::any;
+use proptest::prop_oneof;
+use proptest::strategy::Strategy;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicU32;
@@ -60,18 +65,90 @@ fn picture_keeps_the_aspect_ratio_and_stays_in_the_middle() {
     }
 }
 
+/// Where the monitor is, how large it is, and the resolution of the game
+type Screens = ((i32, i32), (i32, i32), (i32, i32));
+
+/// Any screen of a game on any monitor, which can be anywhere on the desktop and stand on its side
+fn any_screens() -> impl Strategy<Value = Screens> {
+    let corner = (-8000..8000, -8000..8000);
+    (corner, (640..8000, 480..8000), (320..4000, 200..3000))
+}
+
+fn view_of(((left, top), (w, h), game): Screens) -> window::View {
+    view(rect(left, top, left + w, top + h), game)
+}
+
+#[test]
+fn picture_is_as_large_as_it_can_be() {
+    for_any(any_screens(), |screens| {
+        let view = view_of(screens);
+        let (mw, mh) = view.monitor_size();
+        let (left, top, right, bottom) = edges(view.picture_in_window());
+        let (w, h) = (right - left, bottom - top);
+        assert!(left >= 0 && top >= 0 && right <= mw && bottom <= mh);
+        assert!(w == mw || h == mh, "{w}x{h} on {mw}x{mh}");
+        assert!((mw - right - left).abs() <= 1 && (mh - bottom - top).abs() <= 1);
+        // The width or the height is rounded down to the next pixel
+        let (gw, gh) = view.game;
+        let lost = if w == mw {
+            w * gh - h * gw
+        } else {
+            h * gw - w * gh
+        };
+        assert!((0..gw.max(gh)).contains(&lost), "{w}x{h} for {gw}x{gh}");
+    });
+}
+
+/// Unless the monitor has not enough of them
 #[test]
 fn every_game_pixel_maps_to_the_monitor_and_back() {
-    for monitor in [rect(0, 0, 1920, 1080), rect(-2560, 300, 0, 1740)] {
-        for game in [(640, 480), (1024, 768), (1280, 720), (1280, 1024)] {
-            let view = view(monitor, game);
-            for x in 0..game.0 {
-                for y in [0, 1, game.1 / 2, game.1 - 2, game.1 - 1] {
-                    let there = view.to_screen(POINT { x, y });
-                    assert_eq!(point(view.to_game(there)), (x, y), "{game:?}");
-                }
-            }
+    let inputs = (any_screens(), 0.0..1.0, 0.0..1.0);
+    for_any(inputs, |(screens, x, y)| {
+        let view = view_of(screens);
+        let (w, h) = view.game;
+        let (left, top, right, bottom) = edges(view.picture);
+        let p = ((x * f64::from(w)) as i32, (y * f64::from(h)) as i32);
+        if right - left >= w && bottom - top >= h {
+            let there = view.to_screen(POINT { x: p.0, y: p.1 });
+            assert_eq!(point(view.to_game(there)), p);
         }
+    });
+}
+
+#[test]
+fn whatever_the_point_is_the_game_finds_it_on_its_screen() {
+    let anywhere = (any::<i32>(), any::<i32>());
+    let nearby = (-10_000..20_000, -10_000..20_000);
+    let points = prop_oneof![anywhere, nearby];
+    for_any((any_screens(), points), |(screens, (x, y))| {
+        let view = view_of(screens);
+        let game = view.to_game(POINT { x, y });
+        assert!((0..view.game.0).contains(&game.x) && (0..view.game.1).contains(&game.y));
+        // Left stays left, and above stays above
+        let further = POINT {
+            x: x.saturating_add(100),
+            y: y.saturating_add(100),
+        };
+        let (next, here) = (view.to_game(further), view.to_screen(POINT { x, y }));
+        assert!(game.x <= next.x && game.y <= next.y);
+        let next = view.to_screen(further);
+        assert!(here.x <= next.x && here.y <= next.y);
+    });
+}
+
+/// Not to its edge, where a tiny movement of the mouse would lead to the next one
+#[test]
+fn cursor_gets_into_the_middle_of_a_game_pixel() {
+    for (game, pixel, expected) in [
+        // 3x3 pixels of the monitor for each of the game, then 2x2 and 4x4
+        ((640, 360), (0, 0), (1, 1)),
+        ((640, 360), (320, 100), (961, 301)),
+        ((960, 540), (1, 2), (2, 4)),
+        ((480, 270), (1, 2), (5, 9)),
+    ] {
+        let view = view(rect(0, 0, 1920, 1080), game);
+        let (x, y) = pixel;
+        assert_eq!(point(view.to_screen(POINT { x, y })), expected);
     }
 }
 
@@ -126,8 +203,10 @@ fn cursor_that_is_already_there_is_not_moved() {
 fn coordinates_are_packed_like_windows_does() {
     assert_eq!(pack(1024, 768), (768 << 16) | 1024);
     assert_eq!(pack(0, 0), 0);
-    let packed = pack(-3, -7);
-    assert_eq!((packed as i16, (packed >> 16) as i16), (-3, -7));
+    let coordinate = || i32::from(i16::MIN)..=i32::from(i16::MAX);
+    for_any((coordinate(), coordinate()), |(x, y)| {
+        assert_eq!(point(window::unpack(pack(x, y))), (x, y));
+    });
 }
 
 #[test]
@@ -150,6 +229,70 @@ fn window_covers_the_monitor_without_a_frame() {
     unsafe { GetClientRect(game.0, &mut client) };
     let (w, h) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
     assert_eq!((client.right, client.bottom), (w, h));
+}
+
+#[test]
+fn every_kind_of_frame_goes_and_comes_back() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let ex_style = || unsafe { GetWindowLongW(game.0, GWL_EXSTYLE) } as u32;
+    let frame = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+    unsafe { SetWindowLongW(game.0, GWL_EXSTYLE, (ex_style() | frame) as i32) };
+    let before = ex_style();
+    assert_eq!(before & frame, frame);
+
+    game.enter((1024, 768));
+    assert_eq!(ex_style() & (frame | WS_EX_WINDOWEDGE), 0);
+    unsafe { window::leave() };
+    assert_eq!(ex_style(), before);
+}
+
+/// It covers the bars as well
+#[test]
+fn cursor_can_leave_the_picture_while_the_overlay_of_steam_is_open() {
+    let _guard = exclusive();
+    let clip = || {
+        let mut r = RECT::default();
+        unsafe { GetClipCursor(&mut r) };
+        edges(r)
+    };
+    let monitor = primary_monitor().1;
+    let is_free = |r: (i32, i32, i32, i32)| r.0 <= monitor.left && r.2 >= monitor.right;
+    // Windows does not let every test have the foreground, so the game is whatever is there now
+    let root = unsafe { GetForegroundWindow() };
+    let view = View {
+        root,
+        ..view(monitor, SQUARE)
+    };
+    let picture = edges(view.cursor_rect());
+    assert!(!is_free(picture));
+    for _ in 0..2 {
+        set_overlay_of_steam(false);
+        for _ in 0..2 {
+            view.confine_cursor();
+            assert_eq!(clip(), picture);
+        }
+        set_overlay_of_steam(true);
+        for _ in 0..2 {
+            view.confine_cursor();
+            assert!(is_free(clip()), "{:?}", clip());
+        }
+    }
+
+    // Where the overlay wants the cursor is its own business, and so it is with another program
+    let other = rect(1, 2, 30, 40);
+    unsafe { ClipCursor(&other) };
+    view.confine_cursor();
+    assert_eq!(clip(), edges(other));
+    set_overlay_of_steam(false);
+    let game = GameWindow::new();
+    let in_the_background = View {
+        root: game.0,
+        ..view
+    };
+    in_the_background.confine_cursor();
+    assert_eq!(clip(), edges(other));
+    unsafe { ClipCursor(null()) };
 }
 
 /// Leaves bars at the sides of every monitor that is wider than high
@@ -275,23 +418,21 @@ fn cursor_does_not_get_into_the_bars_of_the_game() {
 /// Not one pixel more and not one less, whatever the scale is
 #[test]
 fn cursor_can_reach_every_pixel_between_the_bars() {
-    for (width, height) in [(1920, 1080), (2560, 1440), (1680, 1050), (1366, 768)] {
-        for (game, area) in [
-            ((1280, 720), rect(160, 0, 1120, 720)),
-            ((1366, 768), rect(171, 0, 1195, 768)),
-        ] {
-            let everywhere = view(rect(0, 0, width, height), game);
-            let limits = window::View { area, ..everywhere }.cursor_rect();
-            for x in 0..width {
-                let there = everywhere.to_game(POINT { x, y: height / 2 });
-                assert_eq!(
-                    (limits.left..limits.right).contains(&x),
-                    (area.left..area.right).contains(&there.x),
-                    "{game:?} on {width}x{height}, x = {x}"
-                );
-            }
+    for_any((any_screens(), 0..150), |(screens, bar)| {
+        let everywhere = view_of(screens);
+        let (w, h) = everywhere.game;
+        let area = rect(bar, 0, w - bar, h);
+        let limits = window::View { area, ..everywhere }.cursor_rect();
+        let picture = everywhere.picture;
+        for x in picture.left..picture.right {
+            let there = everywhere.to_game(POINT { x, y: picture.top });
+            assert_eq!(
+                (limits.left..limits.right).contains(&x),
+                (area.left..area.right).contains(&there.x),
+                "x = {x}"
+            );
         }
-    }
+    });
 }
 
 /// A window can only be rearranged by its own thread. Waiting for it forever would hang the game.

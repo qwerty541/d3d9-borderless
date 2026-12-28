@@ -62,7 +62,7 @@ changes.
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
 | [src/winmm.rs](src/winmm.rs) | The functions of `winmm.dll`, the second name of the DLL, which gets it into the game earlier |
 | [src/log.rs](src/log.rs) | `d3d9_borderless.log` and the `log!` macro |
-| [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `helpers.rs` and `fake_d3d.rs` are for all of them |
+| [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `any_game.rs` is a game that does whatever comes to its mind. `helpers.rs` and `fake_d3d.rs` are for all of them |
 | [tests/mock_game/](tests/mock_game/src) | `player`, its plug-in `renderer` with an `overlay` inside, `launcher`, and `observer`, the eyes and hands of the test |
 | [scripts/integration_test.py](scripts/integration_test.py) | Starts the mock game with the compiled DLL and looks at the desktop from outside |
 
@@ -156,6 +156,7 @@ python3 scripts/integration_test.py                     # the DLL inside the moc
 python3 scripts/integration_test.py "overlay of steam"  # only the cases with these words in the name
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo +nightly fmt --all --check                        # stable skips the rule for imports
+git diff origin/master > /tmp/changes.diff && xvfb-run cargo mutants --in-diff /tmp/changes.diff    # see Tests
 ```
 
 On Windows add `--target i686-pc-windows-msvc` to all `cargo` commands but `fmt`, and use `python` instead of `python3`.
@@ -164,8 +165,8 @@ The monitor has to be larger than 1280x768. [CONTRIBUTING.md](CONTRIBUTING.md#pr
 **In a sandbox** that cannot reach `static.rust-lang.org`, the target cannot be installed. Build the standard library
 instead: link `$(rustc --print sysroot)/lib/rustlib/src/rust` to a clone of `rust-lang/rust` at the tag of the toolchain
 (`library` with its submodule `library/backtrace` is enough), set `RUSTC_BOOTSTRAP=1`, and add
-`-Z build-std=std,panic_abort,panic_unwind,test` to the `cargo` commands. The integration test accepts finished files:
-name their folder in `D3D9_BORDERLESS_BIN`.
+`-Z build-std=std,panic_abort,panic_unwind,test` to the `cargo` commands. `cargo mutants` takes it as
+`--cargo-arg=-Zbuild-std=…`. The integration test accepts finished files: name their folder in `D3D9_BORDERLESS_BIN`.
 
 ## Tests
 
@@ -173,6 +174,19 @@ name their folder in `D3D9_BORDERLESS_BIN`.
 DLL holds the guard from `exclusive()`, because that state is in statics. `fake_d3d.rs` stands in for Direct3D: it
 writes down every call, and ends the run if a rule of Direct3D is broken. If you learn about another habit of the real
 one, teach it to the fake.
+
+**Random inputs.** `for_any` in `helpers.rs` runs a test with inputs that nobody has thought of, by way of
+[proptest](https://docs.rs/proptest), and shrinks one that fails. Use it for a rule that has to hold for every input:
+that a point gets to the monitor and back, for example. `any_game.rs` does the same with everything that a game can do,
+in any order, and a model in it knows what the game has to find afterwards. If the DLL or `fake_d3d.rs` learns something
+new, add a step. What this test finds also gets a small test of its own next to the others. `PROPTEST_CASES=20000` looks
+longer.
+
+**Mutants.** [cargo-mutants](https://mutants.rs) changes the code in small ways and runs the unit tests each time. A
+mutant that survives shows a line that no test looks at. Add a test, unless the mutant makes no difference or only a
+line of the log is concerned: do not write tests for the sake of the number. [mutants.toml](.cargo/mutants.toml) has
+those that are never of any use. Install it with [this script](scripts/install_cargo_mutants.sh), because the original
+leaves `unsafe` functions alone, and this DLL consists of them.
 
 **The integration test** runs the compiled DLL in the mock game, with real devices. The arguments of `player.exe` are
 steps, such as `window=1024x768 renderer device=fullscreen:1024x768`. They are described at the top of
@@ -186,7 +200,9 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 - Name a test after the behavior that it checks, without a `test_` prefix.
 - A failure that is gone in the next run is a bug as well. Repeat the test a hundred times on a runner and let it print
   what it sees.
-- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later.
+- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later. After a change of the
+  display mode Windows Server 2022 also puts it into the middle of the screen, sometimes a few milliseconds late. Then
+  `GetCursorPos` and `GetCursorInfo` may not agree for half a second and longer, whatever the game does.
 - A crash in the end of a game does not show in the exit code if it happens in a window procedure. The case `engine that
   unloads its plug-ins` therefore waits for the last message of the window.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.
@@ -215,8 +231,14 @@ leaves a question open, improve the log.
 [check.yml](.github/workflows/check.yml) runs for every pull request, after every push to `master`, and by hand:
 
 - **clippy** and **fmt** on stable, beta and nightly. Only nightly enforces the rule for [imports](#conventions);
-- **build_and_test**, the unit tests, on Ubuntu with Wine and on Windows, with all three toolchains;
-- **integration** on Ubuntu with Wine and on Windows, with stable.
+- **build_and_test**, the unit tests, on Ubuntu with Wine and on Windows Server 2022 and 2025, with all three
+  toolchains, but only stable on the older Windows;
+- **integration** in the same three places, with stable. The two versions of Windows are relatives of Windows 10 and 11
+  and do differ, for example in how well one can wait for their virtual monitor.
+
+[mutants.yml](.github/workflows/mutants.yml) tries [mutants](#tests) of the lines that a pull request changes. Survivors
+do not make it fail, so **read its summary**: they are listed there, and shown as warnings next to the code. Started by
+hand, it takes all of the code and an hour of eight runners.
 
 Actions are pinned to a commit, with the version in a comment if there is one. The [action that installs
 Wine](.github/actions/wine/action.yml) is our own and caches the packages, because the mirror of Ubuntu is very slow at
@@ -279,8 +301,8 @@ silently: say so.
    cargo test
    python3 scripts/integration_test.py
    ```
-5. **The other platform.** The checks of the pull request are green, on Windows and under Wine. Look at them before you
-   call the work done, and before anything is merged.
+5. **The other platform.** The checks of the pull request are green, on Windows and under Wine, and there is a test or a
+   reason for every mutant that has survived. Look at them before you call the work done, and before anything is merged.
 6. **A real game.** If the behavior has changed, there is a DLL to try, and a list of what to look at.
 
 Report the outcome honestly. If a check fails, a step was skipped, or a cause is only a guess, say so.

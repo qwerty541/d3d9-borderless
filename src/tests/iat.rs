@@ -5,7 +5,9 @@ use crate::iat::exported;
 use crate::iat::foreign_modules;
 use crate::iat::hold;
 use crate::iat::is_inside;
+use crate::iat::module_name;
 use crate::iat::module_path;
+use crate::iat::modules;
 use crate::iat::patch_module;
 use crate::iat::replace_export;
 use crate::iat::runs_in;
@@ -343,6 +345,16 @@ fn threads_can_write_into_the_same_page() {
     threads.into_iter().for_each(|t| t.join().unwrap());
     let values = unsafe { *(slots as *const [usize; 2]) };
     assert_eq!(values, [19_999; 2]);
+}
+
+#[test]
+fn every_module_of_the_process_is_found() {
+    let found = modules().collect::<Vec<_>>();
+    assert!(!found.contains(&null_mut()));
+    for name in [null(), w!("kernel32.dll"), w!("user32.dll")] {
+        let module = unsafe { GetModuleHandleW(name) };
+        assert!(found.contains(&module), "{}", module_name(module));
+    }
 }
 
 /// To another game the test itself is a foreign module, unlike the libraries of Windows

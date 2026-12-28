@@ -1,0 +1,8 @@
+# Mutation testing with cargo-mutants, see CONTRIBUTING.md. It changes the code in small ways and
+# runs the unit tests each time: a mutant that nobody notices is a test that is missing.
+
+# The mock game is a tool of the integration test
+exclude_globs = ["tests/**"]
+
+# Flags have no bits in common, so this makes no difference
+exclude_re = ["replace \\| with \\^"]

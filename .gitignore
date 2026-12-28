@@ -1,5 +1,8 @@
 /target/
 
+# The report of cargo-mutants
+/mutants.out*/
+
 # Claude Code session files
 /.claude/worktrees/
 /.claude/settings.local.json

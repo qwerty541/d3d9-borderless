@@ -1,0 +1,110 @@
+name: mutants
+
+# Changes the code in small ways and runs the unit tests each time. A mutant that nobody notices is a
+# test that is missing, or it makes no difference. Only a human can tell, so mutants do not make the
+# check fail: they are in its summary, and GitHub shows them next to the changed lines.
+
+on:
+  # Only the lines that the pull request changes.
+  pull_request:
+    branches:
+      - "*"
+    paths:
+      - ".cargo/mutants.toml"
+      - ".github/workflows/mutants.yml"
+      - "scripts/install_cargo_mutants.sh"
+      - "src/**"
+  # All of the code, which takes hours.
+  workflow_dispatch: {}
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  actions: none
+  artifact-metadata: none
+  attestations: none
+  checks: none
+  contents: read
+  deployments: none
+  discussions: none
+  id-token: none
+  issues: none
+  models: none
+  packages: none
+  pages: none
+  pull-requests: none
+  repository-projects: none
+  security-events: none
+  statuses: none
+
+jobs:
+  mutants:
+    name: Mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    strategy:
+      matrix:
+        # Several runners share the work.
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '["0/3", "1/3", "2/3"]' || '["0/8", "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8"]') }}
+      # A failing job must not cancel the rest of the matrix.
+      fail-fast: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The other branch is there too, to see what has changed.
+          fetch-depth: 0
+
+      - name: Install rust (stable)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          targets: i686-pc-windows-gnu
+          toolchain: stable
+
+      - name: Install the cross-compiler and Wine
+        uses: ./.github/actions/wine
+
+      - name: Cache cargo-mutants
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ hashFiles('scripts/install_cargo_mutants.sh') }}
+
+      - name: Install cargo-mutants
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/install_cargo_mutants.sh
+
+      - name: Run the unit tests with every mutant
+        env:
+          BASE: ${{ github.base_ref }}
+          # Some tests try random inputs. A few of them are enough for a mutant.
+          PROPTEST_CASES: 50
+          SHARD: ${{ matrix.shard }}
+        run: |
+          arguments=(--shard "$SHARD" --output "$RUNNER_TEMP")
+          if [ -n "$BASE" ]; then
+            git diff "origin/$BASE...HEAD" > "$RUNNER_TEMP/changes.diff"
+            arguments+=(--in-diff "$RUNNER_TEMP/changes.diff")
+          fi
+          result=0
+          xvfb-run cargo mutants "${arguments[@]}" || result=$?
+          if [ ! -d "$RUNNER_TEMP/mutants.out" ]; then
+            echo "There is nothing to change in these lines." >> "$GITHUB_STEP_SUMMARY"
+            exit "$result"
+          fi
+          for list in missed timeout caught unviable; do
+            {
+              echo "<details><summary>$list: $(wc -l < "$RUNNER_TEMP/mutants.out/$list.txt")</summary>"
+              printf '\n```text\n%s\n```\n\n</details>\n' "$(cat "$RUNNER_TEMP/mutants.out/$list.txt")"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          # 2: nobody has noticed some of them. 3: with some the tests did not come to an end.
+          [ "$result" -eq 2 ] || [ "$result" -eq 3 ] || exit "$result"

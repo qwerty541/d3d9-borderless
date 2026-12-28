@@ -99,6 +99,9 @@ pub struct Frame {
 
 static CALLS: Mutex<Vec<(usize, Call)>> = Mutex::new(Vec::new());
 
+/// What a game with a mind of its own is going to do, for the message if Direct3D gives up on it
+pub static STORY: Mutex<String> = Mutex::new(String::new());
+
 /// What a test wants to go in another way than usual
 struct Wishes {
     /// What CreateDevice and Reset are going to return; success when there is nothing here
@@ -122,7 +125,7 @@ static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
     monitor: None,
 });
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -157,6 +160,8 @@ struct Com {
     /// Direct3D of Windows keeps the vtable of a device in the device itself
     table: [usize; TABLE_SIZE],
     references: u32,
+    /// Whether the last reference is gone, and the object with it
+    is_gone: bool,
     /// The device that this object belongs to. As long as somebody holds the object, the object
     /// holds the device.
     device: Object,
@@ -263,6 +268,7 @@ fn new_object(device: Object, implicit: bool, kind: Kind) -> Object {
         vtable: null_mut(),
         table: [0; TABLE_SIZE],
         references: 0,
+        is_gone: false,
         device,
         implicit,
         kind,
@@ -281,7 +287,7 @@ fn new_object(device: Object, implicit: bool, kind: Kind) -> Object {
 
 fn com<'a>(object: Object) -> &'a mut Com {
     let com = unsafe { &mut *object.cast::<Com>() };
-    if com.references == 0 && !com.implicit {
+    if com.is_gone {
         give_up("an object that has been released already");
     }
     com
@@ -314,6 +320,10 @@ fn give_up(what: &str) -> ! {
     let test = thread.name().unwrap_or("a test");
     // `eprintln!` would keep it until the test has ended
     let _ = writeln!(stderr(), "{test}: Direct3D has got {what}");
+    let story = lock(&STORY);
+    if !story.is_empty() {
+        let _ = writeln!(stderr(), "after {story}");
+    }
     process::exit(101);
 }
 
@@ -322,7 +332,7 @@ extern "system" fn unexpected() {
 }
 
 unsafe extern "system" fn add_ref(this: Object) -> u32 {
-    let com = &mut *this.cast::<Com>();
+    let com = com(this);
     if com.references == 0 && !com.device.is_null() {
         call!(unknown::add_ref(com.device));
     }
@@ -337,6 +347,7 @@ unsafe extern "system" fn release(this: Object) -> u32 {
     }
     com.references -= 1;
     let left = com.references;
+    com.is_gone = left == 0 && !com.implicit;
     if let Kind::Device(_) = com.kind {
         write_down(this, Call::ReleaseDevice(left));
     }
@@ -930,6 +941,11 @@ impl Direct3D {
         lock(&WISHES).results.extend(results);
     }
 
+    /// The next calls work again
+    pub fn will_return_nothing(&self) {
+        lock(&WISHES).results.clear();
+    }
+
     /// Makes a method of the devices fail from now on, given by its index
     pub fn will_refuse(&self, method: usize) {
         lock(&WISHES).refused = Some(method);
@@ -1043,6 +1059,11 @@ impl Device {
             call!(unknown::release(found));
         }
         Ok(found)
+    }
+
+    /// Whether the game has something else instead of the real back buffer
+    pub fn has_its_own_back_buffer(&self) -> bool {
+        self.back_buffer(0) != Ok(state(self.0).back_buffer)
     }
 
     /// The back buffer that the game gets from the swap chain

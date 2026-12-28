@@ -134,14 +134,17 @@ impl Clock {
         let frame = period * pictures;
         let last = pace.last.or(ready.checked_sub(frame)).unwrap_or(ready);
         let next = last + frame;
+        // Some of the pictures may have come and gone while the game was busy
+        let busy = ready - last;
+        let gone = busy.as_nanos().checked_div(period.as_nanos());
+        let mut left = u128::from(pictures).saturating_sub(gone.unwrap_or(0));
         let mut before = last;
         while pace.by_time.is_none() {
             let status = self.next_tick();
             let now = Instant::now();
             if status == 0 && now > before + period / 4 {
-                if now < next - period * 3 / 4 {
-                    // The frame has to stay for one more picture
-                    before = now;
+                if left > 1 {
+                    (left, before) = (left - 1, now);
                     continue;
                 }
                 pace.last = Some(now);
@@ -176,7 +179,7 @@ pub struct Pace {
     time: Duration,
     lost: u32,
     /// The time of a picture, if the game has to do without the clock
-    by_time: Option<Duration>,
+    pub by_time: Option<Duration>,
 }
 
 pub static PACE: Mutex<Pace> = Mutex::new(Pace::NEW);
@@ -192,7 +195,7 @@ impl Pace {
 
     /// The clock of some virtual monitors, such as that of Windows Server 2025, loses pictures now and
     /// then. The game would stutter.
-    fn count(&mut self, picture: Duration, period: Duration) {
+    pub fn count(&mut self, picture: Duration, period: Duration) {
         if picture > period * 3 / 2 {
             self.lost += 1;
         } else {
