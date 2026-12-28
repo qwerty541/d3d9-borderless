@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A game that goes from fullscreen to a window gets its window back, with the frame. Before, the window stayed without one and covered the monitor.
 - Games can take a picture of their screen again, for a saved game for example.
 - A game no longer hears that its window has another size when it changes the resolution in fullscreen, because Direct3D does not tell it either. Some games would have started all over again in the middle of the change.
+- A game that loads its textures on another thread no longer loses its picture. The DLL took them for something of an overlay, and believed too early that the game was done with Direct3D.
+- The monitor does not switch if Direct3D loses the device for a moment or if Windows finds the monitor anew. The DLL took this for a refusal and fell back to regular fullscreen.
+- Games that show each of their frames for two or more pictures of the monitor are no longer too fast.
+- The DLL recognizes the modules of a game that is started by a path with short names, such as `C:\PROGRA~1`.
+- A game could crash if two of its threads loaded a library at the same time.
+- If the player may not write into the folder of the game, the log file is in the folder for temporary files now. It has a limit, too, so it cannot fill the disk.
 - A game that records state blocks no longer gets rid of the DLL by accident. Direct3D of Windows brings its own methods back into the device whenever that happens. After a change of the resolution such a game was in regular fullscreen, with a changed display mode.
 
 ### Documentation

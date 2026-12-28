@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DATA_DIRECTORY;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_EXPORT;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DIRECTORY_ENTRY_IMPORT;
@@ -136,6 +138,18 @@ pub fn replacement_for(address: usize) -> Option<usize> {
     Some(hook.replacement)
 }
 
+/// Does something with a module while it cannot be unloaded, unless it is gone already. Another
+/// thread of the game may be about to do that.
+pub fn hold<R>(module: HMODULE, run: impl FnOnce() -> R) -> Option<R> {
+    let (flags, mut held) = (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, null_mut());
+    if unsafe { GetModuleHandleExW(flags, module as *const u16, &mut held) } == 0 {
+        return None;
+    }
+    let result = run();
+    unsafe { FreeLibrary(held) };
+    Some(result)
+}
+
 /// Everything that is loaded into the process
 pub fn modules() -> impl Iterator<Item = HMODULE> {
     let mut modules: [HMODULE; 512] = [null_mut(); 512];
@@ -166,8 +180,10 @@ pub fn patch_game_modules() {
         if NOT_OF_THE_GAME.contains(&&*name) || !is_inside(&module_path(module), &setup.game_dir) {
             continue;
         }
-        let patched = unsafe { patch_module(module as *mut u8, &setup.hooks) };
-        if !patched.is_empty() {
+        let patched = hold(module, || unsafe {
+            patch_module(module as *mut u8, &setup.hooks)
+        });
+        if let Some(patched) = patched.filter(|names| !names.is_empty()) {
             crate::log!("patched {}: {}", module_name(module), patched.join(", "));
         }
     }
@@ -240,7 +256,24 @@ pub unsafe fn runs_in(function: usize) -> String {
 pub fn module_path(module: HMODULE) -> PathBuf {
     let mut buf = [0u16; 1024];
     let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+    with_long_names(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
+
+/// Old installers write paths like `C:\PROGRA~1\GAME~1` into shortcuts and into the registry. Such a
+/// path does not look like that of the folder of the game, although it may be the same.
+pub fn with_long_names(path: PathBuf) -> PathBuf {
+    let short = path.to_string_lossy();
+    if !short.contains('~') {
+        return path;
+    }
+    let short = short.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let mut buf = [0u16; 1024];
+    let size = buf.len() as u32;
+    let len = unsafe { GetLongPathNameW(short.as_ptr(), buf.as_mut_ptr(), size) };
+    if len == 0 || len > size {
+        return path;
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 pub fn module_name(module: HMODULE) -> String {
@@ -300,7 +333,11 @@ fn same_name(a: &CStr, b: &CStr) -> bool {
 }
 
 /// Writes a pointer to read-only memory, such as an import table
-unsafe fn write_pointer(slot: *mut usize, value: usize) {
+pub unsafe fn write_pointer(slot: *mut usize, value: usize) {
+    // The protection is for a whole page. Two threads that write there at the same time could take it
+    // away from each other.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _turn = WRITING.lock().unwrap();
     let (page, size) = (slot as *const c_void, size_of::<usize>());
     let mut old = 0;
     VirtualProtect(page, size, PAGE_EXECUTE_READWRITE, &mut old);

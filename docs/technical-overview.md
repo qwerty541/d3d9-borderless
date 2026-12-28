@@ -132,6 +132,8 @@ Modules come and go, so the tables are patched
 - after every `LoadLibrary*` of the game, because engines load renderers and plug-ins at run time;
 - in `CreateDevice`, in case something was loaded in another way.
 
+The folder is compared by its long name, because an old shortcut may start the game from `C:\PROGRA~1\GAME~1`.
+
 An import is recognized by its name. If the module keeps no names or imports by number, the address in the table is
 compared with that of the real function. `GetProcAddress` is replaced as well, so a game that looks functions up by
 name gets the replacements too.
@@ -180,7 +182,7 @@ The methods are found by their indices from `d3d9.h`:
 | `IDirect3DDevice9::GetFrontBufferData` | 33 | To take the picture of the screen that the game expects |
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
-| `IDirect3DDevice9::Release` | 2 | To know when a device is gone |
+| `IDirect3DDevice9::AddRef`, `Release` | 1, 2 | To know whose [references](#the-back-buffer) there are, and when the game is done with a device |
 | `IDirect3DSwapChain9::Present`, `GetFrontBufferData`, `GetBackBuffer`, `GetDisplayMode`, `GetPresentParameters` | 3, 4, 5, 7, 9 | The same for games that use the swap chain of the device |
 
 ### Overlays
@@ -297,7 +299,8 @@ After the call the game finds its own values in the structure, except for what D
 buffers, and the format if the game has left it open. That matters because games keep the structure and hand it to the
 next `Reset`.
 
-Direct3D may refuse. Then there are more attempts, each worse than the one before:
+Direct3D may refuse. Then there are more attempts, each worse than the one before. A device that is lost for the moment
+(`D3DERR_DEVICELOST`) is not a refusal: the game gets to know it and tries again later.
 
 1. The game gets the real back buffer, as large as it wants, and Direct3D itself stretches the frames over a window of
    the size of the picture, the [canvas](#windows-on-the-monitor). Overlays draw into the same back buffer, so they get
@@ -352,9 +355,15 @@ the display mode, and in a window that would be the whole monitor. So the game g
 
 **References.** Everything that belongs to a device holds a reference to it, and the device ends with the last one. The
 game does not know about our surfaces and expects the last `Release` to return zero. So the DLL keeps an account of the
-references that have come without the game: during `CreateDevice` and `Reset`, and during `Present`, where overlays
-create their objects. When nothing else is left, the game is done with the device, and the surfaces go. An overlay waits
-for that moment too, and it has to be the last one: it sees the same count as in any other game.
+references that have come without the game. When nothing else is left, the game is done with the device, and the
+surfaces go. An overlay waits for that moment too, and it has to be the last one: it sees the same count as in any other
+game.
+
+Direct3D calls `AddRef` and `Release` of the device whenever an object comes or goes, and it does so by way of the
+vtable. So the DLL sees each of these calls, on the thread that has caused it. While the DLL is busy, or an overlay is,
+which draws during `Present`, they are not the business of the game. At the same time another thread of the game may
+load its textures, and those are. The DLL once compared the counts before and after `Present` instead: such a game lost
+its back buffer sooner or later, because the DLL believed that it was done.
 
 A `Reset` works only if every such surface is gone, so they are released before and created again after it.
 
@@ -391,7 +400,9 @@ waits for the time of one picture: many old games rely on the monitor for their 
 they can. And some virtual monitors lose pictures. With that of Windows Server 2025, a game was down to 50 frames per
 second from 60. If more than 5 of 100 pictures are lost, the game goes by the time alone from then on.
 
-A game that asks for `IMMEDIATE` by itself does not want to wait, and nobody does.
+A game that asks for `IMMEDIATE` by itself does not want to wait, and nobody does. Others want each of their frames to
+stay for up to four pictures, and may be too fast without that. Direct3D cannot do it in a window, but the DLL waits for
+as many as the game wants.
 
 ## Windows on the monitor
 
@@ -522,6 +533,10 @@ place for a context. A game may call them from any thread.
 **No lock is held during a call that can send a message.** Such a call can run the window procedure of the game, which
 calls the replacements again and would wait for the same lock forever. That is why `window::current()` returns a copy.
 
+The import tables may be patched by several threads at the same time, because each of them may load a library. Only one
+of them writes at a time: the memory is read-only, and they would take the permission away from each other. Another
+thread may also unload a module at any time, so the DLL holds it while it reads the tables.
+
 The release build aborts on a panic, because unwinding through the stack frames of the game is not allowed.
 
 ## A real session, line by line
@@ -617,6 +632,8 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
   window. Such a video keeps its size and is in the upper left corner of the monitor.
 - The brightness that a game sets with `SetGammaRamp` has no effect, as in any other window.
 - A function pointer that a game got before the DLL was loaded leads to the real function.
+- If the DLL cannot [wait for the monitor](#in-step-with-the-monitor) itself, a game that wants its frames to stay for
+  more than one picture is too fast. In Wine it is always like that.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
 - Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below

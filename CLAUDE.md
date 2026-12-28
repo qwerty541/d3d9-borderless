@@ -76,6 +76,9 @@ changes.
   `d3d9.dll` of the game is changed before anybody asks.
 - **Call Direct3D by way of `d3d9.rs`**, as in `device::present(object, …)`. A call through the vtable of the object
   would come back to our replacement.
+- **Whatever is not done by the game runs in `behind_the_scenes`**, such as our own calls of Direct3D and the real
+  `Present`, where overlays are at work. It decides which back buffer is found and whose references are counted. Nothing
+  that can send a message to the game belongs in there.
 - **No lock is held during a call that can send a message.** The window procedure would wait for the same lock forever.
 - **A window is rearranged by its own thread only**, with the private message in `window.rs`.
 - **`DllMain` runs under the loader lock:** no threads, no waiting, no Direct3D.
@@ -103,6 +106,9 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - Windows does not look at a size in `DEVMODE` that is not mentioned in `dmFields`, and reports success.
 - Direct3D of Windows keeps the vtable of a device **inside the device** and fills it anew whenever a state block is
   recorded. A replacement in there does not last, but the pointer to a table of ours does.
+- Every object of Direct3D counts its reference to the device **by way of the vtable of the device**, on the thread that
+  creates or releases the object. That is so on Windows and in Wine. Windows also calls `AddRef` and `Release` once more
+  while an object goes.
 - A pure device does answer `GetViewport` and `GetScissorRect`, which should not work according to the documentation.
 - In Wine all devices share one vtable, and `GetBackBuffer` of the device goes through the vtable of the swap chain.
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
@@ -195,7 +201,8 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 
 If you have to know what Windows really does, let the mock game print it on a Windows runner of GitHub, from a branch of
 your own. `check.yml` has a manual trigger, and the branch may have another version of it:
-`gh workflow run check.yml --ref <branch>`. Such code does not belong in a pull request. What you have learned does.
+`gh workflow run check.yml --ref <branch>`. Start the program twice: during its first launch the compatibility layer is
+there and may give strange answers. Such code does not belong in a pull request. What you have learned does.
 
 ### Real games
 

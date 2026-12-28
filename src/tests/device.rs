@@ -2,9 +2,13 @@
 
 use crate::clock::Clock;
 use crate::com::Object;
+use crate::d3d9::DEVICE_LOST;
 use crate::d3d9::INTERVAL_DEFAULT;
+use crate::d3d9::INTERVAL_FOUR;
 use crate::d3d9::INTERVAL_IMMEDIATE;
 use crate::d3d9::INTERVAL_ONE;
+use crate::d3d9::INTERVAL_THREE;
+use crate::d3d9::INTERVAL_TWO;
 use crate::d3d9::INVALID_CALL;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
@@ -13,6 +17,10 @@ use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
+use crate::tests::clock::PICTURE;
+use crate::tests::clock::clock;
+use crate::tests::clock::every_picture;
+use crate::tests::clock::time_of;
 use crate::tests::fake_d3d;
 use crate::tests::fake_d3d::Call;
 use crate::tests::fake_d3d::Device;
@@ -56,7 +64,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 
 const R5G6B5: u32 = 23;
 const D24S8: u32 = 75;
-const INTERVAL_TWO: u32 = 2;
 
 /// A frame of a device that is left alone
 const AS_IT_IS: Frame = Frame {
@@ -552,18 +559,20 @@ fn device_ends_when_the_game_gives_it_back() {
     assert_eq!(device.release(), (0, 0));
 }
 
+/// How many references have been left after the last `Release`, in truth
+fn references_left(d3d: &Direct3D) -> u32 {
+    let left = d3d.calls(|_, call| match call {
+        Call::ReleaseDevice(left) => Some(left),
+        _ => None,
+    });
+    *left.last().unwrap()
+}
+
 /// Overlays create objects, too, and give them back as soon as nobody else holds the device
 #[test]
 fn overlay_can_see_that_the_game_is_done() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let what_the_overlay_sees = || {
-        let left = d3d.calls(|_, call| match call {
-            Call::ReleaseDevice(left) => Some(left),
-            _ => None,
-        });
-        *left.last().unwrap()
-    };
     d3d.will_meet_an_overlay();
     // From a regular window to a borderless one and back, and the end can come at any time
     let sizes: &[&[(u32, u32)]] = &[&[(800, 600)], &[(300, 200), (800, 600)], &[(800, 600); 2]];
@@ -577,9 +586,37 @@ fn overlay_can_see_that_the_game_is_done() {
             device.present();
         }
         assert_eq!(device.release(), (1, 1));
-        assert_eq!(what_the_overlay_sees(), 1);
+        assert_eq!(references_left(&d3d), 1);
         d3d.will_meet_an_overlay();
     }
+}
+
+/// Many games load textures on another thread while a frame is on its way to the monitor. These belong
+/// to the game, and must not be mistaken for something of an overlay: the device would end too early.
+#[test]
+fn objects_of_other_threads_belong_to_the_game() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    d3d.will_meet_an_overlay();
+    d3d.will_load_on_another_thread();
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    assert_eq!(device.count_references(), (2, 1));
+    for frame in 1..=5 {
+        device.present();
+        assert_eq!(device.count_references(), (frame + 2, frame + 1));
+    }
+    assert_eq!(d3d.unload(), 5);
+    assert_eq!(device.count_references(), (2, 1));
+    let back_buffer = device.back_buffer(0).unwrap();
+    assert_eq!(describe(back_buffer).0, (800, 600));
+
+    // The last object of the game may go after the device. Then the overlay is on its own.
+    d3d.will_load_on_another_thread();
+    device.present();
+    assert_eq!(device.release().0, 1);
+    d3d.unload();
+    assert_eq!(references_left(&d3d), 1);
 }
 
 /// Direct3D of Windows brings back its own methods whenever a state block is recorded
@@ -891,6 +928,68 @@ fn real_fullscreen_is_the_last_resort() {
     // The answer to the last attempt is the answer to the game
     d3d.will_return(&[INVALID_CALL; 4]);
     assert_eq!(device.reset(&mut params), INVALID_CALL);
+}
+
+/// Direct3D cannot do it now, whatever the parameters are. The game knows that it has to try again.
+#[test]
+fn lost_device_is_no_reason_for_real_fullscreen() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    for results in [&[DEVICE_LOST][..], &[INVALID_CALL, DEVICE_LOST]] {
+        let before = d3d.requests().len();
+        d3d.will_return(results);
+        let result = d3d.create_device(game.0, &mut params);
+        assert_eq!(result.err(), Some(DEVICE_LOST));
+        assert_eq!(d3d.requests().len(), before + results.len());
+    }
+
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    d3d.will_return(&[DEVICE_LOST; 2]);
+    let before = d3d.requests().len();
+    for _ in 0..2 {
+        assert_eq!(device.reset(&mut params), DEVICE_LOST);
+    }
+    assert_eq!(d3d.requests().len(), before + 2);
+    assert_eq!(device.reset(&mut params), 0);
+    assert_eq!(device.present(), borderless());
+    assert_eq!(device.release(), (0, 0));
+}
+
+/// Windows has given another handle to the monitor since the device was created
+#[test]
+fn monitor_may_come_back_under_another_handle() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    d3d.will_lose_the_monitor();
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    assert_eq!(device.present(), borderless());
+    assert_eq!(device.display_modes(), [(800, 600); 2]);
+}
+
+/// Each of its frames has to stay on the monitor for this many pictures
+#[test]
+fn slow_game_does_not_get_faster() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    for (interval, pictures) in [
+        (INTERVAL_DEFAULT, 1),
+        (INTERVAL_ONE, 1),
+        (INTERVAL_TWO, 2),
+        (INTERVAL_THREE, 3),
+        (INTERVAL_FOUR, 4),
+    ] {
+        set_clock(Some(clock(every_picture)));
+        let mut params = fullscreen(800, 600, game.0);
+        params.interval = interval;
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        // From one frame to the next
+        device.present();
+        let time = time_of(4, || _ = device.present());
+        let expected = PICTURE * pictures * 9 / 10..PICTURE * (pictures + 1);
+        assert!(expected.contains(&time), "{interval}: {time:?}");
+    }
 }
 
 #[test]

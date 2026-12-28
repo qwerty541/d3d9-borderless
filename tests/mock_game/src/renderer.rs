@@ -15,6 +15,10 @@ use std::mem::transmute;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
+use std::thread::JoinHandle;
+use std::thread::sleep;
+use std::thread::spawn;
+use std::time::Duration;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::HWND;
@@ -69,7 +73,15 @@ struct Habits {
     pure_device: bool,
     /// Everything about the back buffer goes by way of the swap chain
     swap_chain: bool,
+    /// Another thread loads textures during the first frames, as behind a loading screen
+    loading: bool,
 }
+
+/// Something of Direct3D that goes from one thread to another
+struct Shared<T>(T);
+
+// The device has been created for that
+unsafe impl<T> Send for Shared<T> {}
 
 struct Renderer {
     direct3d: IDirect3D9,
@@ -78,6 +90,7 @@ struct Renderer {
     tiny: Vec<IDirect3DDevice9>,
     params: D3DPRESENT_PARAMETERS,
     habits: Habits,
+    loader: Option<JoinHandle<Shared<Vec<IDirect3DTexture9>>>>,
 }
 
 // The player calls everything from one thread
@@ -93,6 +106,7 @@ fn with_renderer(f: impl FnOnce(&mut Renderer) -> Result<()>) -> HRESULT {
         tiny: Vec::new(),
         params: D3DPRESENT_PARAMETERS::default(),
         habits: Habits::default(),
+        loader: None,
     });
     f(renderer).into()
 }
@@ -124,6 +138,21 @@ impl Renderer {
 
     fn device(&self) -> &IDirect3DDevice9 {
         self.device.as_ref().expect("the device comes first")
+    }
+
+    /// Starts the other thread. When it is done, all the textures go at once.
+    fn load(&mut self) {
+        if self.habits.loading {
+            self.habits.loading = false;
+            let device = Shared(self.device().clone());
+            self.loader = Some(spawn(move || load_textures(device)));
+        }
+        if self.loader.as_ref().is_some_and(JoinHandle::is_finished) {
+            let textures = self.loader.take().unwrap().join().unwrap();
+            println!("loaded {} textures", textures.0.len());
+        }
+        // Nothing changes, but the device is told that somebody else holds it now, and then no more
+        drop(self.device().clone());
     }
 
     fn swap_chain(&self) -> Result<IDirect3DSwapChain9> {
@@ -223,6 +252,29 @@ impl Renderer {
             surface.UnlockRect()
         }
     }
+}
+
+fn load_textures(device: Shared<IDirect3DDevice9>) -> Shared<Vec<IDirect3DTexture9>> {
+    let Shared(device) = device;
+    let load = |_| {
+        sleep(Duration::from_millis(1));
+        let (size, format, mut texture) = (64, D3DFMT_A8R8G8B8, None);
+        let created = unsafe {
+            device.CreateTexture(
+                size,
+                size,
+                1,
+                0,
+                format,
+                D3DPOOL_MANAGED,
+                &mut texture,
+                null_mut(),
+            )
+        };
+        created.expect("cannot create a texture");
+        texture.expect("no texture")
+    };
+    Shared((0..200).map(load).collect())
 }
 
 fn expect(what: &str, right: bool) -> Result<()> {
@@ -329,6 +381,7 @@ extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {
 #[unsafe(no_mangle)]
 extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
     with_renderer(|renderer| {
+        renderer.load();
         let (device, habits) = (renderer.device(), renderer.habits);
         unsafe { device.TestCooperativeLevel()? };
         renderer.check_back_buffer()?;
@@ -505,6 +558,7 @@ extern "system" fn adopt_habit(name: PCSTR) -> bool {
             b"high-color" => &mut habits.high_color,
             b"pure-device" => &mut habits.pure_device,
             b"swap-chain" => &mut habits.swap_chain,
+            b"loading" => &mut habits.loading,
             b"direct3d-by-name" => {
                 renderer.direct3d = unsafe { direct3d_by_name() };
                 return Ok(());

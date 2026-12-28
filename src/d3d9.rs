@@ -77,9 +77,12 @@ pub const SWAP_EFFECT_DISCARD: u32 = 1;
 /// Flags of `PresentParams`
 pub const LOCKABLE_BACK_BUFFER: u32 = 1;
 pub const DISCARD_DEPTH_STENCIL: u32 = 2;
-// Windowed mode accepts only these three presentation intervals
+// Windowed mode accepts only the first two of these presentation intervals, and the last one
 pub const INTERVAL_DEFAULT: u32 = 0;
 pub const INTERVAL_ONE: u32 = 1;
+pub const INTERVAL_TWO: u32 = 2;
+pub const INTERVAL_THREE: u32 = 4;
+pub const INTERVAL_FOUR: u32 = 8;
 pub const INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
 /// D3DTEXF_NONE and D3DTEXF_LINEAR
 pub const FILTER_NONE: u32 = 0;
@@ -89,6 +92,8 @@ pub const Z_ENABLE: u32 = 7;
 
 /// D3DERR_INVALIDCALL
 pub const INVALID_CALL: HRESULT = 0x8876_086c_u32 as HRESULT;
+/// D3DERR_DEVICELOST: not now, but maybe later
+pub const DEVICE_LOST: HRESULT = 0x8876_0868_u32 as HRESULT;
 
 /// An error, if that is what the method has returned
 pub fn check(result: HRESULT) -> Result<(), HRESULT> {

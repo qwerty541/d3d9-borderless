@@ -125,20 +125,27 @@ impl Clock {
         (self.tick)(&output)
     }
 
-    /// Lets the game wait for the next picture
-    pub unsafe fn wait(&self) {
+    /// Lets the game wait until the monitor has shown its frame in so many pictures
+    pub unsafe fn wait(&self, pictures: u32) {
         static LOGGED: Once = Once::new();
         let mut pace = PACE.lock().unwrap();
         let period = pace.by_time.unwrap_or(self.period);
         let ready = Instant::now();
-        let last = pace.last.or(ready.checked_sub(period)).unwrap_or(ready);
-        let next = last + period;
-        if pace.by_time.is_none() {
+        let frame = period * pictures;
+        let last = pace.last.or(ready.checked_sub(frame)).unwrap_or(ready);
+        let next = last + frame;
+        let mut before = last;
+        while pace.by_time.is_none() {
             let status = self.next_tick();
             let now = Instant::now();
-            if status == 0 && now > last + period / 4 {
+            if status == 0 && now > before + period / 4 {
+                if now < next - period * 3 / 4 {
+                    // The frame has to stay for one more picture
+                    before = now;
+                    continue;
+                }
                 pace.last = Some(now);
-                if ready < next {
+                if ready < next && pictures == 1 {
                     pace.count(now - last, period);
                 }
                 return;
@@ -152,6 +159,7 @@ impl Clock {
                 // The next `Reset` may find another one
                 *KNOWN.lock().unwrap() = None;
             }
+            break;
         }
         // Many games rely on the monitor for their speed, so they must not run as fast as they can
         sleep(next.saturating_duration_since(Instant::now()));

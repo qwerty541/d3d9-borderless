@@ -42,12 +42,14 @@ thread_local! {
 
 /// Whether the real back buffer has to be found, and not that of the game. It is so for this DLL, for
 /// overlays, which draw while a frame is on its way to the monitor, and for Direct3D itself: its
-/// methods may call each other.
+/// methods may call each other. References to the device that come and go meanwhile do not belong to
+/// the game either.
 pub fn is_behind_the_scenes() -> bool {
     BEHIND_THE_SCENES.get()
 }
 
-fn behind_the_scenes<R>(run: impl FnOnce() -> R) -> R {
+/// Runs something that the game has no part in
+pub fn behind_the_scenes<R>(run: impl FnOnce() -> R) -> R {
     let before = BEHIND_THE_SCENES.replace(true);
     let result = run();
     BEHIND_THE_SCENES.set(before);

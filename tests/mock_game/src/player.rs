@@ -18,8 +18,9 @@
 //! - `tiny-device` creates one more device, as some games do for their own needs;
 //! - `exports` looks for every function that `d3d9.dll` should have;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
-//! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain` and `direct3d-by-name`, before
-//!   the device, make the renderer do something as other games do it (see `Habits` in renderer.rs);
+//! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain`, `loading` and
+//!   `direct3d-by-name`, before the device, make the renderer do something as other games do it (see
+//!   `Habits` in renderer.rs);
 //! - `hardware-cursor` lets Direct3D draw the cursor;
 //! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
 //!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;

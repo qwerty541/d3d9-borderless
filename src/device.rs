@@ -6,15 +6,20 @@
 
 use crate::back_buffer;
 use crate::back_buffer::BackBuffer;
+use crate::back_buffer::behind_the_scenes;
 use crate::clock::Clock;
 use crate::com;
 use crate::com::Object;
+use crate::d3d9::DEVICE_LOST;
 use crate::d3d9::DISCARD_DEPTH_STENCIL;
 use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INTERVAL_DEFAULT;
+use crate::d3d9::INTERVAL_FOUR;
 use crate::d3d9::INTERVAL_IMMEDIATE;
 use crate::d3d9::INTERVAL_ONE;
+use crate::d3d9::INTERVAL_THREE;
+use crate::d3d9::INTERVAL_TWO;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::MULTISAMPLE_NONE;
 use crate::d3d9::PresentParams;
@@ -66,7 +71,8 @@ struct Device {
     /// What the game has to wait for after a frame, because `Present` does not do that
     clock: Option<Clock>,
     /// How many references to the device are not from the game, but from our surfaces and from
-    /// overlays
+    /// overlays. Never more than there are, not even for a moment, or the device could end while the
+    /// game is still using it.
     hidden: u32,
 }
 
@@ -74,6 +80,20 @@ impl Device {
     /// The window that the frames go to, as far as the game knows
     fn window(&self) -> HWND {
         window::target(self.focus as HWND, self.asked.window)
+    }
+
+    fn monitor(&self) -> HMONITOR {
+        window::monitor_of_device(self.monitor as HMONITOR, self.window())
+    }
+
+    /// How many pictures of the monitor each frame of the game has to last
+    fn pictures(&self) -> u32 {
+        match self.asked.interval {
+            INTERVAL_TWO => 2,
+            INTERVAL_THREE => 3,
+            INTERVAL_FOUR => 4,
+            _ => 1,
+        }
     }
 }
 
@@ -186,8 +206,7 @@ unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
 }
 
 unsafe fn enter(device: &Device, game: (i32, i32), role: Role, stretched: bool) -> Option<View> {
-    let monitor = device.monitor as HMONITOR;
-    window::enter(device.window(), monitor, game, role, stretched)
+    window::enter(device.window(), device.monitor(), game, role, stretched)
 }
 
 /// The parameters of a windowed device with a back buffer of this size, for a game that has asked for
@@ -276,7 +295,7 @@ unsafe fn with_borderless(
     };
     // Waiting is up to us if the game wants to wait at all
     let clock = (asked.interval != INTERVAL_IMMEDIATE)
-        .then(|| Clock::of(device.monitor as HMONITOR))
+        .then(|| Clock::of(device.monitor()))
         .flatten();
     let interval = |ours: PresentParams| PresentParams {
         interval: if clock.is_some() {
@@ -317,6 +336,7 @@ unsafe fn with_borderless(
         let mut ours = interval(windowed_for_us(asked, view.monitor_size(), view.window()));
         match call(&mut ours, Some(&view)) {
             Ok(back_buffer) => return Ok(done(ours, back_buffer)),
+            Err(DEVICE_LOST) => return not_now(name),
             Err(hr) => crate::log!("{name}: {hr:#010x}, no back buffer of the size of the monitor"),
         }
         view = match enter(device, game, role, true) {
@@ -331,6 +351,7 @@ unsafe fn with_borderless(
         });
         match call(&mut ours, None) {
             Ok(_) => return Ok(done(ours, None)),
+            Err(DEVICE_LOST) => return not_now(name),
             Err(hr) => crate::log!("{name}: {hr:#010x}, windowed mode failed with format {format}"),
         }
     }
@@ -340,22 +361,16 @@ unsafe fn with_borderless(
     as_asked()
 }
 
+/// It is not about the parameters, so other ones would not help. The game is going to try it again.
+fn not_now(name: &str) -> Result<Way, HRESULT> {
+    crate::log!("{name}: the device is lost for now");
+    Err(DEVICE_LOST)
+}
+
 /// The number of references to the device
 unsafe fn references(device: Object) -> u32 {
     unknown::add_ref(device);
     unknown::release(device)
-}
-
-/// Runs something that the game has no part in. If references to the device come or go meanwhile,
-/// they are those of overlays, which create objects of their own, or ours.
-unsafe fn on_our_account<R>(device: Object, run: impl FnOnce() -> R) -> R {
-    let before = references(device);
-    let result = run();
-    let change = references(device).wrapping_sub(before);
-    if change != 0 {
-        update(device, |d| d.hidden = d.hidden.wrapping_add(change));
-    }
-    result
 }
 
 /// Writes down who is in front of a method of Direct3D, if anybody is
@@ -453,6 +468,7 @@ unsafe fn replace_methods(device: Object) {
         device,
         real::METHODS,
         &[
+            (unknown::add_ref::INDEX, add_ref as *const ()),
             (unknown::release::INDEX, release as *const ()),
             (real::get_direct3d::INDEX, get_direct3d as *const ()),
             (real::get_display_mode::INDEX, get_display_mode as *const ()),
@@ -476,7 +492,8 @@ unsafe fn replace_methods(device: Object) {
 /// otherwise zero.
 unsafe fn replace_chain_methods(device: Object, way: &Way) -> usize {
     let mut chain = null_mut();
-    if !way.borderless || real::get_swap_chain(device, 0, &mut chain) < 0 {
+    let get_chain = |out| behind_the_scenes(|| real::get_swap_chain(device, 0, out));
+    if !way.borderless || get_chain(&mut chain) < 0 {
         return 0;
     }
     com::replace(
@@ -503,17 +520,45 @@ unsafe fn replace_chain_methods(device: Object, way: &Way) -> usize {
         ],
     );
     // It stays where it is: it belongs to the device
-    unknown::release(chain);
+    behind_the_scenes(|| unknown::release(chain));
     chain as usize
 }
 
+// Everything that belongs to a device holds a reference to it, and Direct3D counts these references
+// by way of the vtable. So all of them come through the next two methods, on the thread of whoever
+// creates an object or gives it back.
+
+unsafe extern "system" fn add_ref(this: Object) -> u32 {
+    let now = unknown::add_ref(this);
+    if back_buffer::is_behind_the_scenes() {
+        update(this, |d| d.hidden += 1);
+        return now;
+    }
+    match find(this) {
+        Some(device) if device.back_buffer.is_some() => now.saturating_sub(device.hidden),
+        _ => now,
+    }
+}
+
 unsafe extern "system" fn release(this: Object) -> u32 {
-    let left = unknown::release(this);
-    // An overlay that counts the references has to get the truth
-    let device = find(this).filter(|_| !back_buffer::is_behind_the_scenes());
-    match device.and_then(|device| Some((device.back_buffer?, device.hidden))) {
-        Some((_, hidden)) if left > hidden => left - hidden,
-        Some((back_buffer, _)) => {
+    if back_buffer::is_behind_the_scenes() {
+        // An overlay that counts the references has to get the truth
+        update(this, |d| d.hidden = d.hidden.saturating_sub(1));
+        let left = unknown::release(this);
+        if left == 0 {
+            leave_the_screen(forget(this));
+        }
+        return left;
+    }
+    // Other threads may be at work, so this is the lower one of two numbers
+    let hidden = || find(this).map_or(0, |device| device.hidden);
+    let before = hidden();
+    // Overlays may give their objects back at the same time
+    let left = behind_the_scenes(|| unknown::release(this));
+    let hidden = before.min(hidden());
+    match find(this).and_then(|device| device.back_buffer) {
+        Some(_) if left > hidden => left - hidden,
+        Some(back_buffer) => {
             // The game is done with the device. An overlay waits for the moment when nobody but
             // itself holds the device, and has to see it with its own eyes.
             unknown::add_ref(this);
@@ -542,7 +587,7 @@ unsafe fn leave_the_screen(had_it: bool) {
 
 unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESULT {
     let hr = real::get_direct3d(this, out);
-    if let (0.., Some(device)) = (hr, find(this)) {
+    if let (0.., Some(device)) = (hr, known_to_game(find(this))) {
         // The reference is counted already: the wrapper hands it over to the real object
         *out = device.factory as Object;
     }
@@ -561,17 +606,17 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
         clock: None,
         ..old
     };
-    remember(device);
-    let result = on_our_account(this, || {
-        if let Some(back_buffer) = old.back_buffer {
-            back_buffer.release(this);
+    update(this, |d| {
+        *d = Device {
+            hidden: d.hidden,
+            ..device
         }
-        with_borderless("Reset", &device, params, &|p, view| {
-            // A message may have made the game call `Reset` once more meanwhile
-            if let Some(back_buffer) = find(this).and_then(|device| device.back_buffer) {
-                back_buffer.release(this);
-                update(this, |d| d.back_buffer = None);
-            }
+    });
+    if let Some(back_buffer) = old.back_buffer {
+        behind_the_scenes(|| back_buffer.release(this));
+    }
+    let result = with_borderless("Reset", &device, params, &|p, view| {
+        behind_the_scenes(|| {
             check(real::reset(this, p))?;
             own_back_buffer(this, view, &device.asked)
         })
@@ -604,7 +649,7 @@ unsafe extern "system" fn get_display_mode(
 ) -> HRESULT {
     let hr = real::get_display_mode(this, chain, out);
     if let (0.., Some(device)) = (hr, known_to_game(find(this))) {
-        show_mode(device.monitor as HMONITOR, out);
+        show_mode(device.monitor(), out);
     }
     hr
 }
@@ -679,7 +724,7 @@ unsafe extern "system" fn chain_get_front_buffer_data(this: Object, to: Object) 
 unsafe extern "system" fn chain_get_display_mode(this: Object, out: *mut DisplayMode) -> HRESULT {
     let hr = real_chain::get_display_mode(this, out);
     if let (0.., Some(device)) = (hr, known_to_game(device_of(this))) {
-        show_mode(device.monitor as HMONITOR, out);
+        show_mode(device.monitor(), out);
     }
     hr
 }
@@ -739,7 +784,9 @@ pub fn between_bars(viewport: Viewport, game: (i32, i32)) -> Option<RECT> {
 static DRAWN: Mutex<Option<((i32, i32), RECT)>> = Mutex::new(None);
 
 unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) -> HRESULT {
-    if let (Some(view), Some(viewport)) = (view_of(this), viewport.as_ref()) {
+    // An overlay draws into the whole monitor
+    let view = view_of(this).filter(|_| !back_buffer::is_behind_the_scenes());
+    if let (Some(view), Some(viewport)) = (view, viewport.as_ref()) {
         let mut drawn = DRAWN.lock().unwrap();
         match between_bars(*viewport, view.game) {
             Some(area) => *drawn = Some((view.game, area)),
@@ -754,13 +801,12 @@ unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) 
 /// The game already has a windowed device and only now asked for a display mode, or the window can
 /// have the screen now
 unsafe fn enter_late(this: Object) -> Option<View> {
-    let mut device = find(this)?;
+    let device = find(this)?;
     if device.asked.windowed == 0 || device.late_tried || OWNER.load(Relaxed) != 0 {
         return None;
     }
     let (game, role) = game_screen(&device)?;
-    device.late_tried = true;
-    remember(device);
+    update(this, |d| d.late_tried = true);
     crate::log!("expanding the window of a device that is already there");
     // Its back buffer cannot get another size without a Reset
     let view = enter(&device, game, role, true)?;
@@ -805,25 +851,23 @@ unsafe fn show_frame(
     if back_buffer::is_behind_the_scenes() {
         return as_asked();
     }
-    on_our_account(device, || {
-        let Some(view) = prepare_frame(device) else {
-            return as_asked();
-        };
-        let known = find(device);
-        let hr = match known.and_then(|device| device.back_buffer) {
-            Some(back_buffer) => back_buffer.show(device, &view, || whole(null_mut())),
-            // Direct3D itself stretches the whole frame to the size of the window
-            None => whole(view.window()),
-        };
-        window::picture_shown();
-        if hr < 0 && LAST_ERROR.swap(hr, Relaxed) != hr {
-            crate::log!("Present: {hr:#010x}");
-        }
-        if let Some(clock) = known.and_then(|device| device.clock) {
-            clock.wait();
-        }
-        hr
-    })
+    let Some(view) = prepare_frame(device) else {
+        return behind_the_scenes(as_asked);
+    };
+    let known = find(device);
+    let hr = behind_the_scenes(|| match known.and_then(|device| device.back_buffer) {
+        Some(back_buffer) => back_buffer.show(device, &view, || whole(null_mut())),
+        // Direct3D itself stretches the whole frame to the size of the window
+        None => whole(view.window()),
+    });
+    window::picture_shown();
+    if hr < 0 && LAST_ERROR.swap(hr, Relaxed) != hr {
+        crate::log!("Present: {hr:#010x}");
+    }
+    if let Some((device, clock)) = known.and_then(|device| Some((device, device.clock?))) {
+        clock.wait(device.pictures());
+    }
+    hr
 }
 
 unsafe extern "system" fn present(
