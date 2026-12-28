@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Art of Murder: Hunt for the Puppeteer no longer crashes on every exit. Its engine unloads the DLL a moment before the window is gone. The crash was invisible, but Windows may have noticed it and added a compatibility fix for the game.
 - A game no longer hangs at the start if somebody else in the process replaces the same method of Direct3D, as overlays do. The two could end up calling each other forever.
 - Overlays appear in the compatibility modes of Windows, too, and when Windows starts a game for the first time. The compatibility layer of Windows gave them another `Direct3DCreate9` than the one that the game used.
+- The cursor gets to the right place if a game moves it with made-up mouse input. Art of Murder: Hunt for the Puppeteer does that when the cursor is beside its picture, so the cursor could fly into a corner in the first moments after the start or after a change of the resolution.
 - A game that goes from fullscreen to a window gets its window back, with the frame. Before, the window stayed without one and covered the monitor.
 - A game can no longer bring back a thin edge around its borderless window by setting the extended style.
 - Games can take a picture of their screen again, for a saved game for example.

@@ -165,7 +165,7 @@ pub fn set_area(game: (i32, i32), area: RECT) {
 }
 
 /// `v * a / b`, rounded down. Games may ask for points that are far away from any screen.
-fn scale(v: i32, a: i32, b: i32) -> i32 {
+pub fn scale(v: i32, a: i32, b: i32) -> i32 {
     let exact = (i64::from(v) * i64::from(a)).div_euclid(i64::from(b.max(1)));
     exact.clamp(i32::MIN.into(), i32::MAX.into()) as i32
 }
