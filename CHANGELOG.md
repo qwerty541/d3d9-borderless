@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Overlays such as that of Steam are in the resolution of the monitor now. Before, they were in that of the game, stretched together with its picture. The real back buffer is as large as the monitor, and the game draws into a render target of the size that it has asked for.
 - Games react to the mouse sooner. A frame goes to the monitor as soon as it is ready, and the game waits after that. Direct3D does it the other way around in a window, and the frame arrives one picture later.
 - While the overlay of Steam is open, the cursor can go to the black bars too.
+- Whatever a game asks about the screen, the answer is the resolution that it has chosen. Some functions of Windows and Direct3D still told it the resolution of the monitor, and a game could have put its menu or the mouse in the wrong place.
 - The project is dual-licensed now, under the Apache License 2.0 or the MIT license, at your option. Before, it was the MIT license alone.
 
 ### Fixed
@@ -27,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Art of Murder: Hunt for the Puppeteer no longer crashes on every exit. Its engine unloads the DLL a moment before the window is gone. The crash was invisible, but Windows may have noticed it and added a compatibility fix for the game.
 - A game no longer hangs at the start if somebody else in the process replaces the same method of Direct3D, as overlays do. The two could end up calling each other forever.
 - Overlays appear in the compatibility modes of Windows, too, and when Windows starts a game for the first time. The compatibility layer of Windows gave them another `Direct3DCreate9` than the one that the game used.
+- A game that goes from fullscreen to a window gets its window back, with the frame. Before, the window stayed without one and covered the monitor.
+- Games can take a picture of their screen again, for a saved game for example.
+- A game no longer hears that its window has another size when it changes the resolution in fullscreen, because Direct3D does not tell it either. Some games would have started all over again in the middle of the change.
 - A game that records state blocks no longer gets rid of the DLL by accident. Direct3D of Windows brings its own methods back into the device whenever that happens. After a change of the resolution such a game was in regular fullscreen, with a changed display mode.
 
 ### Documentation

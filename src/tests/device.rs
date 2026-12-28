@@ -5,6 +5,7 @@ use crate::com::Object;
 use crate::d3d9::INTERVAL_DEFAULT;
 use crate::d3d9::INTERVAL_IMMEDIATE;
 use crate::d3d9::INTERVAL_ONE;
+use crate::d3d9::INVALID_CALL;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
 use crate::d3d9::device as methods;
@@ -17,7 +18,6 @@ use crate::tests::fake_d3d::Call;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::Frame;
-use crate::tests::fake_d3d::INVALID_CALL;
 use crate::tests::fake_d3d::X8R8G8B8;
 use crate::tests::fake_d3d::describe;
 use crate::tests::fake_d3d::viewport;
@@ -26,6 +26,8 @@ use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::set_clock;
+use crate::tests::helpers::window_rect;
+use crate::tests::screen::sizes_of_the_screen;
 use crate::window;
 use crate::window::Role;
 use crate::window::pack;
@@ -36,13 +38,21 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
+use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
+use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows_sys::Win32::Graphics::Gdi::FillRect;
 use windows_sys::Win32::Graphics::Gdi::GetDC;
 use windows_sys::Win32::Graphics::Gdi::GetPixel;
 use windows_sys::Win32::Graphics::Gdi::GetStockObject;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
+use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
+use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE;
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 
 const R5G6B5: u32 = 23;
 const D24S8: u32 = 75;
@@ -100,11 +110,31 @@ pub fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
 /// The game calls ChangeDisplaySettings
 fn request_mode(width: u32, height: u32) {
     let mode = DEVMODEA {
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
         dmPelsWidth: width,
         dmPelsHeight: height,
         ..Default::default()
     };
     unsafe { screen::change_display_settings_a(&mode, 0) };
+}
+
+/// Whatever the game asks Windows or Direct3D about its screen, the answer is this one
+#[track_caller]
+fn expect_screen(d3d: &Direct3D, device: Option<&Device>, expected: (i32, i32)) {
+    for (function, size) in sizes_of_the_screen() {
+        assert_eq!(size, expected, "{function}");
+    }
+    let expected = (expected.0 as u32, expected.1 as u32);
+    assert_eq!(d3d.display_mode(), expected, "GetAdapterDisplayMode");
+    if let Some(device) = device {
+        assert_eq!(device.display_modes(), [expected; 2], "GetDisplayMode");
+    }
+}
+
+/// The size of the monitor that all of this happens on
+fn desktop() -> (i32, i32) {
+    let monitor = primary_monitor().1;
+    (monitor.right, monitor.bottom)
 }
 
 #[test]
@@ -292,8 +322,7 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     assert_eq!(targets_created(&d3d), [(0, 1)]);
     assert_eq!(device.back_buffer(1), Ok(back_buffer));
     assert_eq!(device.back_buffer(2), Err(INVALID_CALL));
-    let chain = |device: &Device| device.back_buffer_of_chain();
-    assert_eq!(chain(&device), (back_buffer, (800, 600)));
+    assert_eq!(device.back_buffer_of_chain(), back_buffer);
 
     // As after a real CreateDevice, the game can begin to draw right away
     let ([target, ..], depth, viewport, scissor) = device.state();
@@ -314,7 +343,135 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     let back_buffer = device.back_buffer(0).unwrap();
     assert_eq!(describe(back_buffer), ((640, 480), X8R8G8B8, 0));
     assert_eq!(targets_created(&d3d), [(0, 1), (0, 0)]);
-    assert_eq!(chain(&device), (back_buffer, (640, 480)));
+    assert_eq!(device.back_buffer_of_chain(), back_buffer);
+}
+
+/// The swap chain knows even more than the structure that the game has passed: the window, for one
+#[test]
+fn swap_chain_tells_what_the_game_has_asked_for() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, null_mut());
+    params.multisample = 4;
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let (w, h) = desktop();
+    for (width, height) in [(800, 600), (w as u32, h as u32)] {
+        // A game in the resolution of the monitor has the real back buffer
+        params = fullscreen(width, height, null_mut());
+        params.back_buffers = 2;
+        params.multisample = 4;
+        assert_eq!(device.reset(&mut params), 0);
+        let got = device.parameters_of_chain();
+        assert_eq!((got.width, got.height), (width, height));
+        assert_eq!((got.windowed, got.window), (0, game.0));
+        assert_eq!((got.format, got.multisample), (X8R8G8B8, 4));
+        assert_eq!((got.back_buffers, got.refresh_rate), (2, 60));
+        assert_eq!((got.auto_depth_stencil, got.swap_effect), (1, 1));
+    }
+
+    // Direct3D fills in what a windowed device has left out
+    request_mode(640, 480);
+    params = windowed(640, 480, null_mut());
+    params.format = 0;
+    assert_eq!(device.reset(&mut params), 0);
+    assert_eq!((params.format, params.back_buffers), (X8R8G8B8, 1));
+    let got = device.parameters_of_chain();
+    assert_eq!((got.width, got.height), (640, 480));
+    assert_eq!((got.windowed, got.window), (1, game.0));
+    assert_eq!(got.format, X8R8G8B8);
+}
+
+/// Direct3D changes the display mode for a fullscreen device. Many games ask for the mode afterwards,
+/// to know where the middle of the screen is or how fast the mouse should be.
+#[test]
+fn fullscreen_device_brings_its_display_mode_along() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let told = || {
+        let messages = game.received(WM_DISPLAYCHANGE);
+        messages.iter().rev().map(|m| m.1).collect::<Vec<_>>()
+    };
+    let desktop = desktop();
+    expect_screen(&d3d, None, desktop);
+
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    expect_screen(&d3d, Some(&device), (800, 600));
+    // The second time nothing changes, and nobody hears of it
+    for _ in 0..2 {
+        device.reset(&mut fullscreen(640, 480, game.0));
+        expect_screen(&d3d, Some(&device), (640, 480));
+    }
+    // In a window, and then fullscreen again
+    device.reset(&mut windowed(300, 200, game.0));
+    expect_screen(&d3d, Some(&device), desktop);
+    device.reset(&mut params);
+    expect_screen(&d3d, Some(&device), (800, 600));
+
+    // Another device next to it has nothing to do with the screen
+    let tiny = d3d.create_device(game.0, &mut windowed(8, 8, null_mut()));
+    expect_screen(&d3d, Some(&device), (800, 600));
+    drop(tiny);
+    expect_screen(&d3d, Some(&device), (800, 600));
+
+    // The mode ends together with the device
+    drop(device);
+    expect_screen(&d3d, None, desktop);
+    let modes = [(800, 600), (640, 480), desktop, (800, 600), desktop];
+    assert_eq!(told(), modes.map(|(w, h)| pack(w, h)));
+}
+
+/// A device in the resolution of the monitor has nothing to change
+#[test]
+fn mode_of_the_monitor_is_not_worth_a_message() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let (w, h) = desktop();
+    let mut params = fullscreen(w as u32, h as u32, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    expect_screen(&d3d, Some(&device), (w, h));
+    drop(device);
+    assert_eq!(game.received(WM_DISPLAYCHANGE), []);
+}
+
+/// Games take a picture of their screen for a saved game, for example. The surface for it is as large
+/// as the display mode.
+#[test]
+fn game_can_take_a_picture_of_its_screen() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let (w, h) = desktop();
+    for (samples, format) in [(0, X8R8G8B8), (4, X8R8G8B8), (0, R5G6B5)] {
+        let d3d = Direct3D::new();
+        let mut params = fullscreen(800, 600, game.0);
+        (params.multisample, params.format) = (samples, format);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        device.present();
+        for by_chain in [false, true] {
+            let copied = copies(&d3d).len();
+            let pictures = || {
+                d3d.calls(|_, call| match call {
+                    Call::GetRenderTargetData(from) => Some(from),
+                    _ => None,
+                })
+            };
+            let before = pictures().len();
+            assert_eq!(device.take_a_picture((800, 600), by_chain), 0);
+            let [(frame, converted)] = copies(&d3d)[copied..] else {
+                panic!("one copy was expected")
+            };
+            assert_eq!(describe(frame), ((800, 600), format, 0));
+            assert_eq!(pictures()[before..], [converted]);
+
+            // Neither the size of the game nor that of the monitor
+            let result = device.take_a_picture((640, 480), by_chain);
+            assert_eq!(result, INVALID_CALL);
+            // The whole monitor is something for Direct3D itself
+            assert_eq!(device.take_a_picture((w as u32, h as u32), by_chain), 0);
+            assert_eq!(pictures().len(), before + 1);
+        }
+        assert_eq!(device.release(), (0, 0));
+    }
 }
 
 /// Most games go on from where they were before `Present`
@@ -637,22 +794,46 @@ fn main_device_can_go_back_to_a_regular_window() {
     assert!(window::current().is_some());
 }
 
-/// Direct3D resizes the window of a fullscreen device, but not that of a windowed one
+/// Direct3D resizes the window of a fullscreen device without a WM_SIZE. There are games that answer
+/// this message with `Reset`.
 #[test]
-fn only_a_fullscreen_device_resizes_the_window() {
+fn device_resizes_the_window_without_a_message() {
     let _guard = exclusive();
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
     let mut params = fullscreen(1024, 768, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
-    let told = || game.received(WM_SIZE)[0].1;
-    assert_eq!(told(), pack(1024, 768));
     device.reset(&mut fullscreen(1280, 720, game.0));
-    assert_eq!(told(), pack(1280, 720));
-
     request_mode(800, 600);
     device.reset(&mut windowed(800, 600, game.0));
-    assert_eq!(window::current().unwrap().game, (800, 600));
-    assert_eq!(told(), pack(1280, 720));
+    device.reset(&mut windowed(300, 200, game.0));
+    device.reset(&mut params);
+    drop(device);
+    assert_eq!(game.received(WM_SIZE), []);
+
+    // The game does the same itself, so nothing is new for the window
+    unsafe { SetWindowPos(game.0, null_mut(), 0, 0, 1024, 768, SWP_NOZORDER) };
+    assert_eq!(game.received(WM_SIZE), []);
+}
+
+/// Direct3D gives the window its frame back, and the window is as large as the screen has been
+#[test]
+fn window_is_a_regular_one_after_fullscreen() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let style = || unsafe { GetWindowLongW(game.0, GWL_STYLE) } as u32;
+    let before = style();
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    assert_ne!(style(), before);
+    device.reset(&mut windowed(300, 200, game.0));
+    assert_eq!(style(), before | WS_VISIBLE);
+    assert_eq!(window_rect(game.0), (0, 0, 800, 600));
+
+    // The same if nothing but real fullscreen works
+    device.reset(&mut params);
+    d3d.will_return(&[INVALID_CALL; 4]);
+    assert_eq!(device.reset(&mut params), INVALID_CALL);
+    assert_eq!(style(), before | WS_VISIBLE);
 }
 
 /// Many games change the resolution by creating the device anew

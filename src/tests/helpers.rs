@@ -13,8 +13,10 @@ use crate::steam::overlay_has_been_closed;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
+use std::cell::RefCell;
 use std::ptr::null;
 use std::ptr::null_mut;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
@@ -38,6 +40,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::RegisterClassA;
 use windows_sys::Win32::UI::WindowsAndMessaging::RegisterClassW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSA;
 use windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
@@ -139,12 +143,24 @@ pub fn window_rect(hwnd: HWND) -> (i32, i32, i32, i32) {
 
 type Message = (u32, WPARAM, LPARAM);
 
+/// A message, and what the game does whenever it gets that
+type Reaction = (u32, Rc<dyn Fn()>);
+
+thread_local! {
+    static REACTION: RefCell<Option<Reaction>> = const { RefCell::new(None) };
+}
+
 /// What the window procedures of the test windows got, by window
 static MESSAGES: Mutex<Vec<(usize, Message)>> = Mutex::new(Vec::new());
 
 fn write_down(hwnd: HWND, message: Message) {
     let mut messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
     messages.push((hwnd as usize, message));
+    drop(messages);
+    let reaction = REACTION.with_borrow(Clone::clone);
+    if let Some((_, react)) = reaction.filter(|(msg, _)| *msg == message.0) {
+        react();
+    }
 }
 
 unsafe extern "system" fn proc_a(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -157,7 +173,8 @@ unsafe extern "system" fn proc_w(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-/// A window of the game, 640x480 at first. Remembers the messages that reach its own procedure.
+/// A window of the game, 640x480 at first and hidden. Remembers the messages that reach its own
+/// procedure.
 pub struct GameWindow(pub HWND);
 
 impl GameWindow {
@@ -226,6 +243,15 @@ impl GameWindow {
         Self(hwnd)
     }
 
+    pub fn show(&self) {
+        unsafe { ShowWindow(self.0, SW_SHOW) };
+    }
+
+    /// Makes the game do this with every such message
+    pub fn will_react_to(&self, msg: u32, reaction: impl Fn() + 'static) {
+        REACTION.set(Some((msg, Rc::new(reaction))));
+    }
+
     /// What the game was told in messages of this kind, the last one first
     pub fn received(&self, msg: u32) -> Vec<(WPARAM, LPARAM)> {
         let messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -258,6 +284,7 @@ impl GameWindow {
 
 impl Drop for GameWindow {
     fn drop(&mut self) {
+        REACTION.set(None);
         // The handle may go to another window later, so its messages must not stay
         unsafe { DestroyWindow(self.0) };
         let mut messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);

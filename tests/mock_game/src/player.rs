@@ -1,7 +1,8 @@
 //! The mock game itself. It does what the arguments say, one by one, then draws frames until its
 //! window is closed.
 //!
-//! - `window=1024x768` creates the main window, `child` a window for the picture inside it;
+//! - `window=1024x768` creates the main window, with a title bar, `popup=1024x768` one without it;
+//! - `child` creates a window for the picture inside the main one;
 //! - `framed=1024x768` creates a regular window instead: the size is that of its client area, and
 //!   `client=1280x720` gives it another one;
 //! - `renderer` loads the renderer, and `d3d9.dll` together with it;
@@ -23,6 +24,8 @@
 //! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
 //!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;
 //! - `frames=30` draws some frames before the next step;
+//! - `look` asks Windows and Direct3D everything that a game may want to know about its screen and
+//!   its window, and writes the answers down;
 //! - `hurry` draws them as fast as `Present` lets the game, without a pause of its own;
 //! - `unload` is for the end: while its window is being destroyed, the game unloads the renderer, as
 //!   engines with plug-ins do. `d3d9.dll` goes together with it, unless somebody else needs it.
@@ -49,6 +52,7 @@ use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Gdi::BITSPIXEL;
 use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
 use windows::Win32::Graphics::Gdi::CDS_TYPE;
 use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
@@ -56,6 +60,17 @@ use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::DISP_CHANGE;
 use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
+use windows::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
+use windows::Win32::Graphics::Gdi::EnumDisplaySettingsA;
+use windows::Win32::Graphics::Gdi::GetDC;
+use windows::Win32::Graphics::Gdi::GetDeviceCaps;
+use windows::Win32::Graphics::Gdi::GetMonitorInfoA;
+use windows::Win32::Graphics::Gdi::HORZRES;
+use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
+use windows::Win32::Graphics::Gdi::MONITORINFO;
+use windows::Win32::Graphics::Gdi::MonitorFromWindow;
+use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::Graphics::Gdi::VERTRES;
 use windows::Win32::Media::timeGetTime;
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::System::LibraryLoader::GetProcAddress;
@@ -63,6 +78,7 @@ use windows::Win32::System::LibraryLoader::LoadLibraryA;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HRESULT;
 use windows::core::PCSTR;
+use windows::core::Result;
 use windows::core::s;
 
 /// A test that hangs should not leave the game behind. In milliseconds.
@@ -96,6 +112,7 @@ renderer! {
     fn adopt_habit(PCSTR) -> bool;
     fn change_mode(&DEVMODEA) -> i32;
     fn draw(i32, i32, i32) -> HRESULT;
+    fn look(HWND);
     fn release() -> u32;
     fn read_mouse(HWND, &mut POINT, &mut POINT);
     fn enable_hardware_cursor() -> HRESULT;
@@ -335,12 +352,12 @@ fn run(step: &str) -> String {
     let (name, value) = step.split_once('=').unwrap_or((step, ""));
     let result = |result: HRESULT| format!("{:#010x}", result.0);
     match name {
-        "window" | "framed" => {
+        "window" | "popup" | "framed" => {
             set_picture_size(size(value));
-            let window = if name == "window" {
-                create_window(None, WS_POPUP | WS_CAPTION, size(value))
-            } else {
-                create_window(None, WS_OVERLAPPEDWINDOW, with_frame(size(value)))
+            let window = match name {
+                "window" => create_window(None, WS_POPUP | WS_CAPTION, size(value)),
+                "popup" => create_window(None, WS_POPUP, size(value)),
+                _ => create_window(None, WS_OVERLAPPEDWINDOW, with_frame(size(value))),
             };
             MAIN_WINDOW.store(window.0 as usize, Relaxed);
             TARGET_WINDOW.store(window.0 as usize, Relaxed);
@@ -415,6 +432,10 @@ fn run(step: &str) -> String {
                 _ => panic!("unknown way to hide the cursor: {value}"),
             }
         },
+        "look" => {
+            look();
+            (renderer().look)(target_window());
+        }
         "frames" => {
             let count = value.parse().expect("not a number");
             return result((0..count).fold(HRESULT(0), |_, _| draw_frame()));
@@ -427,6 +448,63 @@ fn run(step: &str) -> String {
         }
     }
     "ok".to_string()
+}
+
+/// What Windows says about the screen, the window and the mouse. That of Direct3D is up to the
+/// renderer.
+fn look() {
+    let window = main_window();
+    let rect_of = |get: unsafe fn(HWND, *mut RECT) -> Result<()>, window| {
+        let mut rect = RECT::default();
+        unsafe { get(window, &mut rect) }.unwrap();
+        format!("{},{},{},{}", rect.left, rect.top, rect.right, rect.bottom)
+    };
+    unsafe {
+        let metrics = [
+            SM_CXSCREEN,
+            SM_CYSCREEN,
+            SM_CXFULLSCREEN,
+            SM_CYFULLSCREEN,
+            SM_CXMAXIMIZED,
+            SM_CXVIRTUALSCREEN,
+        ];
+        println!("sees metrics {:?}", metrics.map(|m| GetSystemMetrics(m)));
+        let mut mode = devmode("0x0");
+        let _ = EnumDisplaySettingsA(None, ENUM_CURRENT_SETTINGS, &mut mode);
+        println!("sees mode {}x{}", mode.dmPelsWidth, mode.dmPelsHeight);
+        let dc = GetDC(None);
+        let caps = [HORZRES, VERTRES, BITSPIXEL].map(|index| GetDeviceCaps(Some(dc), index));
+        println!("sees caps {caps:?}");
+        ReleaseDC(None, dc);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+        let _ = GetMonitorInfoA(monitor, &mut info);
+        println!("sees monitor {:?} {:?}", info.rcMonitor, info.rcWork);
+        println!(
+            "sees desktop {} window {} client {}",
+            rect_of(GetWindowRect, GetDesktopWindow()),
+            rect_of(GetWindowRect, window),
+            rect_of(GetClientRect, window)
+        );
+
+        // Windows reports success at once, but the cursor may get there a little later
+        let (mut there, mut info) = (POINT::default(), CURSORINFO::default());
+        info.cbSize = size_of::<CURSORINFO>() as u32;
+        let expected = POINT { x: 100, y: 200 };
+        let _ = SetCursorPos(expected.x, expected.y);
+        for _ in 0..50 {
+            let _ = GetCursorPos(&mut there);
+            let _ = GetCursorInfo(&mut info);
+            if [there, info.ptScreenPos] == [expected; 2] {
+                break;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        println!("sees cursor {there:?} {:?}", info.ptScreenPos);
+    }
 }
 
 /// How large the screen and the window are in the eyes of the game

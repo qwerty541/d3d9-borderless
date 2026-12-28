@@ -6,6 +6,7 @@
 //! So the real object stays as Direct3D has made it, and only the game gets to see this one.
 
 use crate::com::Object;
+use crate::d3d9::DisplayMode;
 use crate::d3d9::PresentParams;
 use crate::d3d9::direct3d;
 use crate::device;
@@ -50,6 +51,7 @@ unsafe impl Sync for Vtable {}
 static VTABLE: Vtable = {
     let mut methods = forward_all!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21);
     methods[direct3d::query_interface::INDEX] = query_interface as *const ();
+    methods[direct3d::get_adapter_display_mode::INDEX] = get_adapter_display_mode as *const ();
     methods[direct3d::create_device::INDEX] = create_device as *const ();
     Vtable(methods)
 };
@@ -76,6 +78,19 @@ unsafe extern "system" fn query_interface(
     let hr = direct3d::query_interface(real, id, out);
     if hr >= 0 && *out == real {
         *out = this;
+    }
+    hr
+}
+
+unsafe extern "system" fn get_adapter_display_mode(
+    this: Object,
+    adapter: u32,
+    out: *mut DisplayMode,
+) -> HRESULT {
+    let real = real(this);
+    let hr = direct3d::get_adapter_display_mode(real, adapter, out);
+    if hr >= 0 {
+        device::show_mode(direct3d::get_adapter_monitor(real, adapter), out);
     }
     hr
 }

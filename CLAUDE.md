@@ -41,8 +41,8 @@ changes.
    Direct3D for a windowed device with a back buffer as large as the monitor.
 4. The game draws into a render target of the size that it has asked for. `Present` stretches the frame to its place
    between the black bars.
-5. Mouse messages and functions such as `GetCursorPos` and `GetClientRect` give the values that the game would see on a
-   real 1024x768 screen.
+5. Mouse messages and functions such as `GetCursorPos`, `GetClientRect` and `GetDisplayMode` give the values that the
+   game would see on a real 1024x768 screen.
 
 ## Module map
 
@@ -82,7 +82,9 @@ changes.
 - **Never take the game down.** A panic ends the process. If something can fail on the machine of a player, write a line
   to the log and go on in the next best way. The last resort is what the game would have done without the DLL.
 - **The game must not notice.** It finds its own values in the structures that it has passed, the last `Release` returns
-  zero, and `Present` leaves the state of the device as it was.
+  zero, `Present` leaves the state of the device as it was, and every function that tells something about the screen
+  gives the same answer. The case `a curious game` compares what it gets with and without the DLL: if you replace a
+  function or teach the DLL something new, add the question to the step `look`.
 - **The log is all that you will ever see.** Every decision that matters has a line. What happens again and again, such
   as clicks and frames, has a limit.
 - **A regular window belongs to the player.** Without `-d3d9-borderless` it stays as it is.
@@ -92,6 +94,13 @@ changes.
 You will not find this in the documentation of Microsoft or Valve. It has been measured on Windows and under Wine, or
 it comes from logs of players. If you need to know more, do not rely on your memory, [measure it](#experiments).
 
+- **A fullscreen device and its window:** `CreateDevice` and `Reset` make the window as large as the display mode, take
+  its frame away and show it if it is hidden. The game gets `WM_DISPLAYCHANGE` and `WM_WINDOWPOSCHANGED`, but never
+  `WM_SIZE` or `WM_MOVE`. A `Reset` to a window brings the frame back and leaves the window at (0, 0) and as large as it
+  is. Direct3D fills in the format, the size and the number of back buffers in the parameters if the game has left them
+  open, but not the window and the refresh rate: these are in the parameters of the swap chain. A windowed device leaves
+  its window alone.
+- Windows does not look at a size in `DEVMODE` that is not mentioned in `dmFields`, and reports success.
 - Direct3D of Windows keeps the vtable of a device **inside the device** and fills it anew whenever a state block is
   recorded. A replacement in there does not last, but the pointer to a table of ours does.
 - A pure device does answer `GetViewport` and `GetScissorRect`, which should not work according to the documentation.

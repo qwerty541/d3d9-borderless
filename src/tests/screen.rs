@@ -5,6 +5,7 @@ use crate::screen::*;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::primary_monitor;
 use crate::window;
 use crate::window::Role;
 use std::collections::BTreeSet;
@@ -14,27 +15,45 @@ use std::thread::sleep;
 use std::time::Duration;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::BITSPIXEL;
 use windows_sys::Win32::Graphics::Gdi::CDS_FULLSCREEN;
 use windows_sys::Win32::Graphics::Gdi::CDS_TEST;
+use windows_sys::Win32::Graphics::Gdi::DESKTOPHORZRES;
+use windows_sys::Win32::Graphics::Gdi::DESKTOPVERTRES;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
+use windows_sys::Win32::Graphics::Gdi::DM_BITSPERPEL;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
+use windows_sys::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
+use windows_sys::Win32::Graphics::Gdi::GetDC;
+use windows_sys::Win32::Graphics::Gdi::HMONITOR;
+use windows_sys::Win32::Graphics::Gdi::HORZRES;
+use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
+use windows_sys::Win32::Graphics::Gdi::VERTRES;
 use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRect;
+use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetMessagePos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXFULLSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYFULLSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_MOUSEPRESENT;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
-use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 use windows_sys::core::BOOL;
 
 fn mode_a(width: u32, height: u32) -> DEVMODEA {
@@ -57,23 +76,87 @@ fn mode_w(width: u32, height: u32) -> DEVMODEW {
     }
 }
 
-/// The size of the monitor: what the game asks for and what is really there
-fn screens() -> ((i32, i32), (i32, i32)) {
-    unsafe {
-        let game = (
-            get_system_metrics(SM_CXSCREEN),
-            get_system_metrics(SM_CYSCREEN),
-        );
-        let real = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        (game, real)
+/// How large the first monitor is for the game, by all the ways to ask Windows for that
+pub fn sizes_of_the_screen() -> Vec<(&'static str, (i32, i32))> {
+    let metrics = |cx, cy| unsafe { (get_system_metrics(cx), get_system_metrics(cy)) };
+    let caps = |w, h| unsafe {
+        let dc = GetDC(null_mut());
+        let size = (get_device_caps(dc, w as i32), get_device_caps(dc, h as i32));
+        ReleaseDC(null_mut(), dc);
+        size
+    };
+    type RectOf = unsafe extern "system" fn(HWND, *mut RECT) -> BOOL;
+    let desktop = |rect_of: RectOf| {
+        let mut rect = RECT::default();
+        assert_ne!(unsafe { rect_of(GetDesktopWindow(), &mut rect) }, 0);
+        (rect.right, rect.bottom)
+    };
+    type InfoOf = unsafe extern "system" fn(HMONITOR, *mut MONITORINFO) -> BOOL;
+    let monitor = |info_of: InfoOf| {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        assert_ne!(unsafe { info_of(primary_monitor().0, &mut info) }, 0);
+        (info.rcMonitor.right, info.rcMonitor.bottom)
+    };
+    macro_rules! current_mode {
+        ($function:ident, $empty:expr $(, $flags:expr)?) => {{
+            let mut mode = $empty;
+            let which = ENUM_CURRENT_SETTINGS;
+            assert_ne!(unsafe { $function(null(), which, &mut mode $(, $flags)?) }, 0);
+            (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32)
+        }};
     }
+    let (empty_a, empty_w) = (|| mode_a(0, 0), || mode_w(0, 0));
+    vec![
+        ("GetSystemMetrics", metrics(SM_CXSCREEN, SM_CYSCREEN)),
+        ("GetDeviceCaps", caps(HORZRES, VERTRES)),
+        (
+            "GetDeviceCaps, desktop",
+            caps(DESKTOPHORZRES, DESKTOPVERTRES),
+        ),
+        ("GetWindowRect of the desktop", desktop(get_window_rect)),
+        ("GetClientRect of the desktop", desktop(get_client_rect)),
+        ("GetMonitorInfoA", monitor(get_monitor_info_a)),
+        ("GetMonitorInfoW", monitor(get_monitor_info_w)),
+        (
+            "EnumDisplaySettingsA",
+            current_mode!(enum_display_settings_a, empty_a()),
+        ),
+        (
+            "EnumDisplaySettingsW",
+            current_mode!(enum_display_settings_w, empty_w()),
+        ),
+        (
+            "EnumDisplaySettingsExA",
+            current_mode!(enum_display_settings_ex_a, empty_a(), 0),
+        ),
+        (
+            "EnumDisplaySettingsExW",
+            current_mode!(enum_display_settings_ex_w, empty_w(), 0),
+        ),
+    ]
+}
+
+/// Whatever the game asks, the answer is this one
+#[track_caller]
+fn expect_screen(expected: (i32, i32)) {
+    for (function, size) in sizes_of_the_screen() {
+        assert_eq!(size, expected, "{function}");
+    }
+}
+
+/// What is really there
+fn desktop() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
 #[test]
 fn mode_changes_only_in_the_eyes_of_the_game() {
     let _guard = exclusive();
-    let (before, desktop) = screens();
-    assert_eq!(before, desktop);
+    let real = desktop();
+    expect_screen(real);
 
     for (function, size) in [("A", (800, 600)), ("W", (1024, 768)), ("ExA", (640, 480))] {
         let (w, h) = size;
@@ -87,17 +170,62 @@ fn mode_changes_only_in_the_eyes_of_the_game() {
         let size = (w as i32, h as i32);
         assert_eq!(result, DISP_CHANGE_SUCCESSFUL, "{function}");
         assert_eq!(screen::game_mode(), Some(size), "{function}");
-        assert_eq!(screens(), (size, desktop), "{function}");
+        expect_screen(size);
+        assert_eq!(desktop(), real, "{function}");
     }
 
     unsafe { change_display_settings_ex_w(null(), null(), null_mut(), 0, null()) };
     assert_eq!(screen::game_mode(), None);
-    assert_eq!(screens(), (desktop, desktop));
-    assert_eq!(
-        unsafe { get_system_metrics(SM_MOUSEPRESENT) },
-        unsafe { GetSystemMetrics(SM_MOUSEPRESENT) },
-        "other metrics are none of our business"
-    );
+    expect_screen(real);
+}
+
+/// The answers that are not about the size of the screen are none of our business
+#[test]
+fn everything_else_stays_as_it_is() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let ask = || unsafe {
+        let mut listed = mode_a(0, 0);
+        enum_display_settings_a(null(), 0, &mut listed);
+        let mut window = RECT::default();
+        get_window_rect(game.0, &mut window);
+        let dc = GetDC(null_mut());
+        let depth = get_device_caps(dc, BITSPIXEL as i32);
+        ReleaseDC(null_mut(), dc);
+        let mode = (listed.dmPelsWidth, listed.dmPelsHeight);
+        let mouse = get_system_metrics(SM_MOUSEPRESENT);
+        (mode, edges(window), depth, mouse)
+    };
+    let before = ask();
+    assert_eq!(before.1, (30, 40, 670, 520));
+    unsafe { change_display_settings_a(&mode_a(1024, 768), CDS_FULLSCREEN) };
+    assert_eq!(ask(), before);
+}
+
+/// The task bar is as high as before, and so is the title bar of a maximised window
+#[test]
+fn edges_of_the_screen_move_together() {
+    let _guard = exclusive();
+    let ask = || unsafe {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        get_monitor_info_a(primary_monitor().0, &mut info);
+        let (whole, work) = (info.rcMonitor, info.rcWork);
+        let (cx, cy) = (
+            get_system_metrics(SM_CXSCREEN),
+            get_system_metrics(SM_CYSCREEN),
+        );
+        (
+            (whole.right - work.right, whole.bottom - work.bottom),
+            [SM_CXFULLSCREEN, SM_CXMAXIMIZED].map(|index| cx - get_system_metrics(index)),
+            [SM_CYFULLSCREEN, SM_CYMAXIMIZED].map(|index| cy - get_system_metrics(index)),
+        )
+    };
+    let before = ask();
+    unsafe { change_display_settings_a(&mode_a(1024, 768), CDS_FULLSCREEN) };
+    assert_eq!(ask(), before);
 }
 
 /// A game tries the modes one by one before it picks one
@@ -111,13 +239,19 @@ fn testing_a_mode_does_not_count() {
     assert_eq!(screen::game_mode(), Some((1024, 768)));
 }
 
-/// Without a size it is only about the refresh rate or the colour depth
+/// Without a size it is only about the refresh rate or the colour depth. A size that is not among the
+/// fields does not count.
 #[test]
 fn mode_without_a_size_keeps_the_last_one() {
     let _guard = exclusive();
+    let depth = DEVMODEA {
+        dmFields: DM_BITSPERPEL,
+        ..mode_a(800, 600)
+    };
     unsafe {
         change_display_settings_a(&mode_a(1024, 768), CDS_FULLSCREEN);
         change_display_settings_a(&mode_a(0, 0), CDS_FULLSCREEN);
+        change_display_settings_a(&depth, CDS_FULLSCREEN);
     }
     assert_eq!(screen::game_mode(), Some((1024, 768)));
 }
@@ -156,13 +290,10 @@ fn regular_window_keeps_its_frame_in_the_eyes_of_the_game() {
             get_window_long_w(game.0, GWL_EXSTYLE),
         ]
     };
+    game.show();
     let before = styles();
     game.enter_as(Role::Window, (1024, 768));
-    let visible = WS_VISIBLE as i32;
-    assert_eq!(
-        styles(),
-        [before[0] | visible, before[1] | visible, before[2]]
-    );
+    assert_eq!(styles(), before);
 
     let (mut client, mut outer, mut expected) = Default::default();
     unsafe {
@@ -234,10 +365,39 @@ fn cursor_moves_in_game_coordinates() {
     );
     unsafe { SetCursorPos(left, middle) };
     expect(get_cursor_pos, (0, 384));
+    unsafe extern "system" fn by_info(point: *mut POINT) -> BOOL {
+        let mut info = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        let ok = get_cursor_info(&mut info);
+        *point = info.ptScreenPos;
+        ok
+    }
+    expect(by_info, (0, 384));
 
     unsafe { set_cursor_pos(100, 200) };
     let there = view.to_screen(POINT { x: 100, y: 200 });
     expect(GetCursorPos, (there.x, there.y));
+}
+
+/// Where the cursor was when the last message came
+#[test]
+fn messages_come_from_a_point_on_the_game_screen() {
+    let _guard = exclusive();
+    let place = |packed: u32| {
+        let p = window::unpack(packed as LPARAM);
+        (p.x, p.y)
+    };
+    let real = place(unsafe { GetMessagePos() });
+    assert_eq!(place(unsafe { get_message_pos() }), real);
+    let view = GameWindow::new().enter((1024, 768));
+    let expected = view.to_game(POINT {
+        x: real.0,
+        y: real.1,
+    });
+    let got = place(unsafe { get_message_pos() });
+    assert_eq!(got, (expected.x, expected.y));
 }
 
 /// The rectangle is in game coordinates, and on the monitor it would lock the cursor in a corner

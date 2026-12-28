@@ -46,6 +46,16 @@ pub struct Viewport {
     pub max_z: f32,
 }
 
+/// D3DDISPLAYMODE
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DisplayMode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+    pub format: u32,
+}
+
 /// D3DSURFACE_DESC
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -61,6 +71,7 @@ pub struct SurfaceDesc {
 }
 
 pub const FORMAT_UNKNOWN: u32 = 0;
+pub const A8R8G8B8: u32 = 21;
 pub const MULTISAMPLE_NONE: u32 = 0;
 pub const SWAP_EFFECT_DISCARD: u32 = 1;
 /// Flags of `PresentParams`
@@ -75,6 +86,9 @@ pub const FILTER_NONE: u32 = 0;
 pub const FILTER_LINEAR: u32 = 2;
 /// D3DRS_ZENABLE
 pub const Z_ENABLE: u32 = 7;
+
+/// D3DERR_INVALIDCALL
+pub const INVALID_CALL: HRESULT = 0x8876_086c_u32 as HRESULT;
 
 /// An error, if that is what the method has returned
 pub fn check(result: HRESULT) -> Result<(), HRESULT> {
@@ -120,6 +134,7 @@ pub mod direct3d {
 
     methods! {
         0 query_interface(id: *const c_void, out: *mut Object) -> HRESULT;
+        8 get_adapter_display_mode(adapter: u32, out: *mut DisplayMode) -> HRESULT;
         15 get_adapter_monitor(adapter: u32) -> HMONITOR;
         16 create_device(adapter: u32, kind: i32, focus: HWND, flags: u32, params: *mut PresentParams, out: *mut Object) -> HRESULT;
     }
@@ -139,6 +154,7 @@ pub mod device {
 
     methods! {
         6 get_direct3d(out: *mut Object) -> HRESULT;
+        8 get_display_mode(chain: u32, out: *mut DisplayMode) -> HRESULT;
         11 set_cursor_position(x: i32, y: i32, flags: u32);
         14 get_swap_chain(index: u32, out: *mut Object) -> HRESULT;
         16 reset(params: *mut PresentParams) -> HRESULT;
@@ -146,6 +162,8 @@ pub mod device {
         18 get_back_buffer(chain: u32, index: u32, kind: i32, out: *mut Object) -> HRESULT;
         28 create_render_target(width: u32, height: u32, format: u32, multisample: u32, quality: u32, lockable: BOOL, out: *mut Object, shared: *mut c_void) -> HRESULT;
         29 create_depth_stencil(width: u32, height: u32, format: u32, multisample: u32, quality: u32, discard: BOOL, out: *mut Object, shared: *mut c_void) -> HRESULT;
+        32 get_render_target_data(from: Object, to: Object) -> HRESULT;
+        33 get_front_buffer_data(chain: u32, to: Object) -> HRESULT;
         34 stretch_rect(from: Object, from_area: *const RECT, to: Object, to_area: *const RECT, filter: u32) -> HRESULT;
         35 color_fill(surface: Object, area: *const RECT, color: u32) -> HRESULT;
         37 set_render_target(index: u32, surface: Object) -> HRESULT;
@@ -169,7 +187,9 @@ pub mod swap_chain {
 
     methods! {
         3 present(from: *const c_void, to: *const c_void, window: HWND, dirty: *const c_void, flags: u32) -> HRESULT;
+        4 get_front_buffer_data(to: Object) -> HRESULT;
         5 get_back_buffer(index: u32, kind: i32, out: *mut Object) -> HRESULT;
+        7 get_display_mode(out: *mut DisplayMode) -> HRESULT;
         9 get_parameters(params: *mut PresentParams) -> HRESULT;
     }
 }

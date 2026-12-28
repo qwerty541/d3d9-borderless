@@ -14,13 +14,18 @@ use crate::window;
 use crate::window::Role;
 use crate::window::fit;
 use crate::window::pack;
+use std::ptr::null;
 use std::ptr::null_mut;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc;
 use std::thread;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
+use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
+use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows_sys::Win32::Graphics::Gdi::FillRect;
 use windows_sys::Win32::Graphics::Gdi::GetDC;
 use windows_sys::Win32::Graphics::Gdi::GetPixel;
@@ -152,6 +157,7 @@ fn canvas_is_as_large_as_the_picture_and_lets_the_mouse_through() {
 fn canvas_is_there_only_if_the_bars_would_be_lost() {
     let _guard = exclusive();
     let game = GameWindow::new();
+    game.show();
     let is_visible = |view: window::View| unsafe { IsWindowVisible(view.canvas) } != 0;
     let first = game.enter_stretched(SQUARE);
     assert!(is_visible(first));
@@ -178,6 +184,7 @@ fn canvas_is_there_only_if_the_bars_would_be_lost() {
 fn background_does_not_cover_the_picture() {
     let _guard = exclusive();
     let game = GameWindow::new();
+    game.show();
     let color_after_erasing = || unsafe {
         let dc = GetDC(game.0);
         let whole = rect(0, 0, 400, 400);
@@ -336,6 +343,53 @@ fn game_is_told_its_own_resolution() {
     assert_eq!(told(WM_SIZE), (SIZE_MINIMIZED as usize, 0));
 }
 
+/// Windows tells all windows about a new mode, whether there is a device already or not
+#[test]
+fn every_window_hears_about_a_new_mode() {
+    let _guard = exclusive();
+    let (first, second) = (GameWindow::new(), GameWindow::unicode());
+    let mode = |width, height| DEVMODEA {
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+        dmPelsWidth: width,
+        dmPelsHeight: height,
+        ..Default::default()
+    };
+    // The third one changes nothing
+    for (width, height) in [(640, 480), (800, 600), (800, 600)] {
+        unsafe { screen::change_display_settings_a(&mode(width, height), 0) };
+    }
+    unsafe { screen::change_display_settings_a(null(), 0) };
+    let monitor = primary_monitor().1;
+    let expected = [
+        (32, pack(monitor.right, monitor.bottom)),
+        (32, pack(800, 600)),
+        (32, pack(640, 480)),
+    ];
+    for game in [&first, &second] {
+        assert_eq!(game.received(WM_DISPLAYCHANGE), expected);
+    }
+}
+
+/// The desktop may get its own mode back while the game believes in another one, and Windows tells the
+/// truth to everybody
+#[test]
+fn game_does_not_hear_about_the_mode_of_the_desktop() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let truth = (32, pack(1920, 1080));
+    let tell = || unsafe { SendMessageA(game.0, WM_DISPLAYCHANGE, truth.0, truth.1) };
+    game.enter((800, 600));
+    unsafe { screen::set_device_mode(Some((800, 600))) };
+    tell();
+    assert_eq!(game.received(WM_DISPLAYCHANGE), [(32, pack(800, 600))]);
+
+    unsafe { window::leave() };
+    unsafe { screen::set_device_mode(None) };
+    let before = game.received(WM_DISPLAYCHANGE).len();
+    tell();
+    assert_eq!(game.received(WM_DISPLAYCHANGE).len(), before + 1);
+}
+
 /// The real window is always as large as the monitor, so Windows has nothing to report when the
 /// game goes from one resolution to another. The game still waits for the usual messages.
 #[test]
@@ -347,6 +401,7 @@ fn new_mode_and_size_are_reported_as_windows_would() {
     let before = sizes();
 
     let mode = DEVMODEA {
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
         dmPelsWidth: 1280,
         dmPelsHeight: 720,
         ..Default::default()
@@ -383,6 +438,106 @@ fn game_cannot_move_resize_or_frame_the_window() {
         let style = GetWindowLongW(game.0, GWL_STYLE) as u32;
         assert_eq!(style & (WS_THICKFRAME | WS_SYSMENU), 0);
         assert_ne!(style & WS_CLIPCHILDREN, 0);
+    }
+}
+
+/// Every message about the look of the window that has come so far, with the number of times
+fn heard(game: &GameWindow) -> Vec<(u32, usize)> {
+    [
+        WM_STYLECHANGING,
+        WM_STYLECHANGED,
+        WM_WINDOWPOSCHANGING,
+        WM_WINDOWPOSCHANGED,
+        WM_NCCALCSIZE,
+        WM_ERASEBKGND,
+        WM_MOVE,
+        WM_SIZE,
+    ]
+    .map(|msg| (msg, game.received(msg).len()))
+    .to_vec()
+}
+
+/// A windowed device does nothing to the window, so there is nothing for the game to hear
+#[test]
+fn game_does_not_hear_of_our_changes() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let child = GameWindow::child_of(&game);
+    let before = [heard(&game), heard(&child)];
+    for role in [Role::Screen, Role::Window] {
+        child.enter_as(role, (1024, 768));
+        child.enter_as(role, (800, 600));
+        unsafe { window::leave() };
+    }
+    assert_eq!([heard(&game), heard(&child)], before);
+
+    // What the game does itself is another matter
+    unsafe { SetWindowPos(game.0, null_mut(), 0, 0, 300, 200, SWP_NOZORDER) };
+    assert_ne!(heard(&game), before[0]);
+}
+
+/// Only a fullscreen device shows a window that the game has hidden. The game still has to hear when
+/// its window appears.
+#[test]
+fn hidden_window_stays_hidden() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let is_visible = || unsafe { IsWindowVisible(game.0) } != 0;
+    for role in [Role::Screen, Role::Window] {
+        game.enter_as(role, (1024, 768));
+        assert!(!is_visible(), "{role:?}");
+    }
+    game.show();
+    assert_eq!(game.received(WM_SHOWWINDOW), [(1, 0)]);
+    let (_, monitor) = primary_monitor();
+    assert_eq!(window_rect(game.0), edges(monitor));
+
+    unsafe { ShowWindow(game.0, SW_HIDE) };
+    game.enter_as(Role::Fullscreen, (1024, 768));
+    assert!(is_visible());
+}
+
+/// The window looks as the game has left it, and is where it would be without us
+#[test]
+fn window_gets_its_frame_back() {
+    let _guard = exclusive();
+    let (frame_x, frame_y) = frame_size(WS_OVERLAPPEDWINDOW as i32);
+    for (role, size) in [
+        // Direct3D makes the window as large as the screen, together with the frame
+        (Role::Fullscreen, (800, 600)),
+        (Role::Screen, (800, 600)),
+        // A regular window has this size without the frame
+        (Role::Window, (800 + frame_x, 600 + frame_y)),
+    ] {
+        let game = GameWindow::new();
+        let child = GameWindow::child_of(&game);
+        game.show();
+        let styles =
+            || [GWL_STYLE, GWL_EXSTYLE].map(|index| unsafe { GetWindowLongW(game.0, index) });
+        let before = styles();
+        child.enter_as(role, (800, 600));
+        assert_ne!(styles(), before, "{role:?}");
+        unsafe { window::leave() };
+        assert_eq!(styles(), before, "{role:?}");
+        assert_eq!(window_rect(game.0), (0, 0, size.0, size.1), "{role:?}");
+        assert_eq!(window::client_size(child.0), (800, 600), "{role:?}");
+
+        // The game changes its mind meanwhile
+        child.enter_as(role, (800, 600));
+        let popup = (WS_POPUP | WS_VISIBLE) as i32;
+        unsafe {
+            SetWindowLongA(game.0, GWL_STYLE, popup);
+            SetWindowPos(game.0, null_mut(), 10, 20, 400, 300, SWP_NOZORDER);
+            window::leave();
+        }
+        let ours = WS_CLIPSIBLINGS as i32;
+        assert_eq!(styles()[0] & !ours, popup, "{role:?}");
+        assert_eq!(window_rect(game.0), (10, 20, 410, 320), "{role:?}");
+
+        // That was for this time only
+        child.enter_as(role, (640, 480));
+        unsafe { window::leave() };
+        assert_eq!(window_rect(game.0), (0, 0, 640, 480), "{role:?}");
     }
 }
 
@@ -489,4 +644,30 @@ fn destroyed_window_is_forgotten() {
     assert!(window::subclassed(hwnd).is_some());
     drop(game);
     assert!(window::subclassed(hwnd).is_none());
+    // The cursor of the next window would be in the wrong place
+    assert!(window::current().is_none());
+}
+
+/// A game may look whether its window is still topmost, and put it there again if it is not
+#[test]
+fn game_that_insists_on_a_topmost_window_does_not_hang() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter((1024, 768));
+    let hwnd = game.0 as usize;
+    let insist = move || unsafe {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let ex_style = GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) as u32;
+        // Without the limit it would never come back
+        if ex_style & WS_EX_TOPMOST == 0 && COUNT.fetch_add(1, Relaxed) < 50 {
+            let flags = SWP_NOMOVE | SWP_NOSIZE;
+            SetWindowPos(hwnd as HWND, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+    };
+    game.will_react_to(WM_WINDOWPOSCHANGED, insist);
+    insist();
+    let changes = game.received(WM_WINDOWPOSCHANGED).len();
+    assert!(changes < 5, "{changes} changes instead of one");
+    let ex_style = unsafe { GetWindowLongW(game.0, GWL_EXSTYLE) } as u32;
+    assert_eq!(ex_style & WS_EX_TOPMOST, 0);
 }

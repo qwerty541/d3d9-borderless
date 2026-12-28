@@ -6,10 +6,12 @@
 //! frame is copied from there to its place between the black bars.
 
 use crate::com::Object;
+use crate::d3d9::A8R8G8B8;
 use crate::d3d9::DISCARD_DEPTH_STENCIL;
 use crate::d3d9::FILTER_LINEAR;
 use crate::d3d9::FILTER_NONE;
 use crate::d3d9::FORMAT_UNKNOWN;
+use crate::d3d9::INVALID_CALL;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::MULTISAMPLE_NONE;
 use crate::d3d9::PresentParams;
@@ -59,6 +61,12 @@ unsafe fn real(device: Object) -> Result<Object, HRESULT> {
         device::get_back_buffer(device, 0, 0, 0, &mut found)
     }))?;
     Ok(found)
+}
+
+unsafe fn size(surface: Object) -> (u32, u32) {
+    let mut desc = SurfaceDesc::default();
+    surface::get_desc(surface, &mut desc);
+    (desc.width, desc.height)
 }
 
 #[derive(Clone, Copy)]
@@ -154,9 +162,7 @@ impl BackBuffer {
     }
 
     pub unsafe fn size(&self) -> (u32, u32) {
-        let mut desc = SurfaceDesc::default();
-        surface::get_desc(self.target, &mut desc);
-        (desc.width, desc.height)
+        size(self.target)
     }
 
     /// One more reference to the surface that the game draws into
@@ -191,6 +197,39 @@ impl BackBuffer {
             &view.picture_in_window(),
             FILTER_LINEAR,
         ))
+    }
+
+    /// Copies the last frame into a surface in the memory of the game, as `GetFrontBufferData` does
+    /// with the whole screen. Fails if this is not what the surface has been made for.
+    pub unsafe fn read(&self, device: Object, to: Object) -> Result<(), HRESULT> {
+        let (width, height) = self.size();
+        if size(to) != (width, height) {
+            return Err(INVALID_CALL);
+        }
+        let from = if self.resolved.is_null() {
+            self.target
+        } else {
+            self.resolved
+        };
+        // The format of the frame may be another one, and only this method converts it
+        let (whole, shared) = (null(), null_mut());
+        let mut converted = null_mut();
+        check(device::create_render_target(
+            device,
+            width,
+            height,
+            A8R8G8B8,
+            MULTISAMPLE_NONE,
+            0,
+            0,
+            &mut converted,
+            shared,
+        ))?;
+        let copied = device::stretch_rect(device, from, whole, converted, whole, FILTER_NONE);
+        let result = check(copied)
+            .and_then(|()| check(device::get_render_target_data(device, converted, to)));
+        unknown::release(converted);
+        result
     }
 
     /// Lets `present` show the frame, with the real back buffer in place, as every program that
