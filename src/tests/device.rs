@@ -12,6 +12,7 @@ use crate::d3d9::INTERVAL_TWO;
 use crate::d3d9::INVALID_CALL;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
+use crate::d3d9::SWAP_EFFECT_DISCARD;
 use crate::d3d9::device as methods;
 use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
@@ -64,6 +65,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
 
 const R5G6B5: u32 = 23;
 const D24S8: u32 = 75;
+const SWAP_EFFECT_COPY: u32 = 3;
 
 /// A frame of a device that is left alone
 const AS_IT_IS: Frame = Frame {
@@ -153,6 +155,8 @@ fn device_for_the_whole_screen_is_recognized() {
         (fullscreen(1024, 768, no_window), None, Some((1024, 768))),
         (fullscreen(640, 480, no_window), mode, Some((640, 480))),
         (fullscreen(0, 0, no_window), mode, None),
+        (fullscreen(1024, 0, no_window), mode, None),
+        (fullscreen(0, 768, no_window), mode, None),
         // A windowed device needs a display mode of the same size
         (windowed(1024, 768, no_window), mode, mode),
         (windowed(1024, 768, no_window), None, None),
@@ -318,6 +322,7 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     params.format = R5G6B5;
     params.flags = LOCKABLE_BACK_BUFFER;
     params.back_buffers = 2;
+    (params.multisample_quality, params.swap_effect) = (1, SWAP_EFFECT_COPY);
     let device = d3d.create_device(game.0, &mut params).unwrap();
 
     let back_buffer = device.back_buffer(0).unwrap();
@@ -337,6 +342,8 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
     // The real one does not need any of this
     let got = d3d.requests()[0];
     assert_eq!((got.format, got.auto_depth_stencil, got.flags), (0, 0, 0));
+    let expected = (0, SWAP_EFFECT_DISCARD);
+    assert_eq!((got.multisample_quality, got.swap_effect), expected);
 
     // Another one after a reset. A windowed device may leave the format to Direct3D.
     request_mode(640, 480);
@@ -737,6 +744,19 @@ fn window_gets_the_whole_screen_if_the_player_wants_that() {
     assert_eq!((now.game, now.role), ((1024, 768), Role::Window));
 }
 
+/// What a game or a library needs for itself is hardly ever as large as a picture
+#[test]
+fn tiny_window_does_not_get_the_whole_screen() {
+    let _guard = exclusive();
+    EXPAND_WINDOWS.store(true, Relaxed);
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    for (w, h, expected) in [(319, 600, false), (600, 199, false), (320, 200, true)] {
+        let device = d3d.create_device(game.0, &mut windowed(w, h, game.0));
+        assert_eq!(window::current().is_some(), expected, "{w}x{h}");
+        drop(device);
+    }
+}
+
 #[test]
 fn only_one_window_gets_the_whole_screen() {
     let _guard = exclusive();
@@ -1052,7 +1072,7 @@ fn bars_are_black_even_if_a_frame_comes_late() {
     // A square picture leaves bars on every monitor
     let mut params = fullscreen(600, 600, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
-    let on_the_bar = unsafe {
+    let on_the_bar_after_a_second = || unsafe {
         let dc = GetDC(game.0);
         let whole = RECT {
             right: 400,
@@ -1061,7 +1081,6 @@ fn bars_are_black_even_if_a_frame_comes_late() {
         };
         FillRect(dc, &whole, GetStockObject(WHITE_BRUSH));
         assert_eq!(GetPixel(dc, 5, 5), 0xffffff);
-        // One second
         for _ in 0..60 {
             device.present();
         }
@@ -1069,7 +1088,9 @@ fn bars_are_black_even_if_a_frame_comes_late() {
         ReleaseDC(game.0, dc);
         color
     };
-    assert_eq!(on_the_bar, 0);
+    assert_eq!(on_the_bar_after_a_second(), 0);
+    // Later on there are no such frames any more, and nobody has to paint
+    assert_eq!(on_the_bar_after_a_second(), 0xffffff);
 }
 
 #[test]
@@ -1078,8 +1099,10 @@ fn bars_that_the_game_draws_are_recognized() {
     for ((x, y, w, h), game, expected) in [
         ((160, 0, 960, 720), hd, true),
         ((240, 0, 1440, 1080), full_hd, true),
-        // 5:4
+        // 5:4, and the same without the last pixel
         ((285, 0, 1350, 1080), full_hd, true),
+        ((285, 0, 1349, 1080), full_hd, true),
+        ((286, 0, 1348, 1080), full_hd, false),
         // The size is rounded, and the bars differ by one pixel
         ((171, 0, 1024, 768), (1366, 768), true),
         ((106, 0, 1067, 800), (1280, 800), true),

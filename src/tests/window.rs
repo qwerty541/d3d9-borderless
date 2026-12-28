@@ -135,6 +135,22 @@ fn whatever_the_point_is_the_game_finds_it_on_its_screen() {
     });
 }
 
+/// Not to its edge, where a tiny movement of the mouse would lead to the next one
+#[test]
+fn cursor_gets_into_the_middle_of_a_game_pixel() {
+    for (game, pixel, expected) in [
+        // 3x3 pixels of the monitor for each of the game, then 2x2 and 4x4
+        ((640, 360), (0, 0), (1, 1)),
+        ((640, 360), (320, 100), (961, 301)),
+        ((960, 540), (1, 2), (2, 4)),
+        ((480, 270), (1, 2), (5, 9)),
+    ] {
+        let view = view(rect(0, 0, 1920, 1080), game);
+        let (x, y) = pixel;
+        assert_eq!(point(view.to_screen(POINT { x, y })), expected);
+    }
+}
+
 #[test]
 fn points_outside_the_picture_map_to_its_edges() {
     let view = view(rect(0, 0, 1920, 1080), (1024, 768));
