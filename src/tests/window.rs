@@ -231,20 +231,31 @@ fn window_covers_the_monitor_without_a_frame() {
     assert_eq!((client.right, client.bottom), (w, h));
 }
 
+/// A frame consists of several parts, and the extended style has some of them. Whatever else is in
+/// there is up to the game.
 #[test]
 fn every_kind_of_frame_goes_and_comes_back() {
     let _guard = exclusive();
     let game = GameWindow::new();
     let ex_style = || unsafe { GetWindowLongW(game.0, GWL_EXSTYLE) } as u32;
+    let set = |ex: u32| unsafe { SetWindowLongW(game.0, GWL_EXSTYLE, ex as i32) };
     let frame = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
-    unsafe { SetWindowLongW(game.0, GWL_EXSTYLE, (ex_style() | frame) as i32) };
+    set(ex_style() | frame | WS_EX_ACCEPTFILES);
     let before = ex_style();
     assert_eq!(before & frame, frame);
 
     game.enter((1024, 768));
-    assert_eq!(ex_style() & (frame | WS_EX_WINDOWEDGE), 0);
+    assert_eq!(ex_style(), WS_EX_ACCEPTFILES);
     unsafe { window::leave() };
     assert_eq!(ex_style(), before);
+
+    // The game wants another one meanwhile
+    game.enter((1024, 768));
+    set(WS_EX_CLIENTEDGE | WS_EX_NOPARENTNOTIFY);
+    assert_eq!(ex_style(), WS_EX_NOPARENTNOTIFY);
+    unsafe { window::leave() };
+    let after = ex_style() & !WS_EX_WINDOWEDGE;
+    assert_eq!(after, WS_EX_CLIENTEDGE | WS_EX_NOPARENTNOTIFY);
 }
 
 /// It covers the bars as well

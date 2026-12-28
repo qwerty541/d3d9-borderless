@@ -955,11 +955,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         }
         // Attempts to bring the frame back. WS_CLIPCHILDREN keeps the black background from
         // painting over the canvas
-        WM_STYLECHANGING if wp as i32 == GWL_STYLE => {
-            let style = &mut *(lp as *mut STYLESTRUCT);
-            style.styleNew |= WS_CLIPCHILDREN;
+        WM_STYLECHANGING => {
+            let new = &mut (*(lp as *mut STYLESTRUCT)).styleNew;
+            let is_style = wp as i32 == GWL_STYLE;
+            if is_style {
+                *new |= WS_CLIPCHILDREN;
+            }
             if hwnd == view.root {
-                style.styleNew &= !FRAME;
+                *new &= if is_style { !FRAME } else { !FRAME_EX };
             }
         }
         WM_ERASEBKGND => {
