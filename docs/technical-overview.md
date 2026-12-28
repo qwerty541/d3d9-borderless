@@ -609,6 +609,11 @@ goes on drawing.
 
 - **Unit tests** (`src/tests/`) call the functions one by one. They create real windows, and `fake_d3d.rs` plays the
   part of Direct3D: it writes down how it is called, and insists on the rules that are easy to break.
+- **A game that does whatever comes to its mind** is one of the unit tests (`any_game.rs`). It creates, resets and
+  releases devices, changes the display mode, resizes and hides its window, loads something on another thread and so on,
+  in a random order, with an overlay or without, and Direct3D may refuse. After each step it has to find the screen, the
+  window and the device that it has asked for.
+- **Mutation tests** change the code of the DLL in small ways, to see whether the unit tests notice.
 - **The integration test** (`scripts/integration_test.py`) starts a mock game (`tests/mock_game/`) that goes fullscreen
   in every way described above, with real devices. Another program looks at the desktop from outside: display mode,
   colors of pixels, results of clicks. The game itself checks on every frame that the back buffer is what it has asked
