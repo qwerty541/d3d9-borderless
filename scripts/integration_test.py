@@ -33,6 +33,7 @@ Exits 0 if every case passes, non-zero otherwise.
 """
 
 import contextlib
+import itertools
 import os
 import re
 import shutil
@@ -361,7 +362,12 @@ def check_picture(case, game, desktop, size, bar=0, check_clip=True):
         expect_click(case, game, desktop, square, *on_monitor(x, y), (x, y))
 
 
+ANY_MODE = object()
+
+
 def check_modes(case, game, desktop, expected):
+    if expected is ANY_MODE:
+        return
     # The system takes back what a program has done to the mode shortly after the program is gone
     wait_until(lambda: desktop.ask("mode") == expected[-1])
     modes = desktop.ask("modes").split()
@@ -697,6 +703,30 @@ class Test:
             if game.find(r"message size .*")[-1].group() != "message size 1280x720":
                 fail(f"[{case}] the game does not know its new size", game.output())
 
+    def test_what_is_different(self):
+        """The game asks Windows and Direct3D everything that it can, once without the DLL and once with
+        it. It must not notice the difference."""
+        for case, steps in (
+            ("a curious game", "framed=700x500 renderer"
+             " device=fullscreen:1024x768 frames=3 look reset=fullscreen:800x600 frames=3 look"
+             " reset=windowed:640x480 frames=3 look reset=fullscreen:1024x768 frames=3 look"),
+            ("a curious game that changes the mode", "popup=1024x768 renderer mode=1024x768"
+             " device=windowed:0x0 frames=3 look mode=800x600 resize=800x600"
+             " reset=windowed:800x600 frames=3 look"),
+        ):
+            if not self.wanted(case):
+                continue
+            def answers(game):
+                return [found.group() for found in game.find(r"(step|sees|message) .*")]
+
+            with self.game(case + " without the DLL", steps, modes=ANY_MODE, names=()) as game:
+                real = answers(game)
+            with self.game(case, steps) as game:
+                for one, other in itertools.zip_longest(real, answers(game), fillvalue="nothing"):
+                    if one != other:
+                        fail(f"[{case}] it is `{other}`, but without the DLL `{one}`",
+                             game.output())
+
     def test_unloading(self):
         """An engine unloads its plug-ins while its window is being destroyed, and `d3d9.dll` would go
         together with the renderer. But the window still has our window procedure. Windows may hide
@@ -813,6 +843,7 @@ def main():
             test.test_second_name_and_a_fix()
             test.test_what_the_game_believes()
             test.test_what_a_window_believes()
+            test.test_what_is_different()
             test.test_unloading()
             test.test_speed()
             test.test_state_blocks()

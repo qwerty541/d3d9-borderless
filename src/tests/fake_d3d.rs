@@ -9,7 +9,10 @@
 
 use crate::com::Object;
 use crate::d3d9;
+use crate::d3d9::A8R8G8B8;
+use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
+use crate::d3d9::INVALID_CALL;
 use crate::d3d9::MULTISAMPLE_NONE;
 use crate::d3d9::PresentParams;
 use crate::d3d9::SurfaceDesc;
@@ -20,6 +23,7 @@ use crate::tests::helpers::edges;
 use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
+use crate::window;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::Write;
@@ -43,7 +47,6 @@ use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
 
-pub const INVALID_CALL: HRESULT = 0x8876_086C_u32 as HRESULT;
 const NOT_FOUND: HRESULT = 0x8876_0866_u32 as HRESULT;
 
 /// The format of the desktop
@@ -74,6 +77,8 @@ pub enum Call {
     CreateRenderTarget(u32, BOOL),
     /// From one surface to another, into this part of it
     StretchRect(Object, Object, Option<Edges>),
+    /// From this render target into the memory
+    GetRenderTargetData(Object),
     /// With the number of references that are left
     ReleaseDevice(u32),
     /// Not a call of Direct3D: somebody waits for the monitor
@@ -164,6 +169,7 @@ enum Kind {
 
 struct State {
     direct3d: Object,
+    focus: HWND,
     params: PresentParams,
     chain: Object,
     back_buffer: Object,
@@ -182,6 +188,7 @@ const DEVICE: Methods = &[
     (1, add_ref as *const ()),
     (2, release as *const ()),
     (6, get_direct3d as *const ()),
+    (8, get_display_mode as *const ()),
     (11, set_cursor_position as *const ()),
     (14, get_swap_chain as *const ()),
     (16, reset as *const ()),
@@ -189,6 +196,8 @@ const DEVICE: Methods = &[
     (18, get_back_buffer as *const ()),
     (28, create_render_target as *const ()),
     (29, create_depth_stencil as *const ()),
+    (32, get_render_target_data as *const ()),
+    (33, get_front_buffer_data as *const ()),
     (34, stretch_rect as *const ()),
     (35, color_fill as *const ()),
     (37, set_render_target as *const ()),
@@ -210,6 +219,7 @@ fn methods_of(kind: &Kind) -> Methods {
         Kind::Direct3D => &[
             (0, query_interface as *const ()),
             (2, release as *const ()),
+            (8, get_adapter_display_mode as *const ()),
             (10, check_device_format as *const ()),
             (15, get_adapter_monitor as *const ()),
             (16, create_device as *const ()),
@@ -219,7 +229,9 @@ fn methods_of(kind: &Kind) -> Methods {
             (1, add_ref as *const ()),
             (2, release as *const ()),
             (3, chain_present as *const ()),
+            (4, chain_get_front_buffer_data as *const ()),
             (5, chain_get_back_buffer as *const ()),
+            (7, chain_get_display_mode as *const ()),
             (9, chain_get_parameters as *const ()),
         ],
         Kind::Surface(_) => &[
@@ -362,11 +374,33 @@ unsafe extern "system" fn get_adapter_monitor(_: Object, _: u32) -> HMONITOR {
     primary_monitor().0
 }
 
+unsafe extern "system" fn get_adapter_display_mode(
+    _: Object,
+    _: u32,
+    out: *mut DisplayMode,
+) -> HRESULT {
+    let (width, height) = monitor_size();
+    *out = DisplayMode {
+        width,
+        height,
+        refresh_rate: 60,
+        format: X8R8G8B8,
+    };
+    0
+}
+
+/// No device in these tests is a fullscreen one, unless nothing else works. So the monitor is what it
+/// has always been.
+fn monitor_size() -> (u32, u32) {
+    let monitor = primary_monitor().1;
+    (monitor.right as u32, monitor.bottom as u32)
+}
+
 unsafe extern "system" fn create_device(
     this: Object,
     _: u32,
     _: i32,
-    _: HWND,
+    focus: HWND,
     _: u32,
     params: *mut PresentParams,
     out: *mut Object,
@@ -376,6 +410,7 @@ unsafe extern "system" fn create_device(
     if hr >= 0 {
         let device = State {
             direct3d: this,
+            focus,
             params: *params,
             chain: null_mut(),
             back_buffer: null_mut(),
@@ -398,8 +433,17 @@ unsafe extern "system" fn create_device(
 /// How a device is after CreateDevice and Reset
 unsafe fn begin(device: Object, params: *mut PresentParams) {
     // Direct3D tells the program what it has got
+    let window = window::target(state(device).focus, (*params).window);
+    if ((*params).width, (*params).height) == (0, 0) {
+        let (width, height) = window::client_size(window);
+        ((*params).width, (*params).height) = (width as u32, height as u32);
+    }
+    if (*params).format == FORMAT_UNKNOWN {
+        (*params).format = X8R8G8B8;
+    }
     (*params).back_buffers = (*params).back_buffers.max(1);
-    let params = *params;
+    // Only the swap chain tells which window it is
+    let params = PresentParams { window, ..*params };
     let surface = |format| {
         let desc = SurfaceDesc {
             format,
@@ -413,10 +457,7 @@ unsafe fn begin(device: Object, params: *mut PresentParams) {
     };
     let state = state(device);
     state.params = params;
-    state.back_buffer = surface(match params.format {
-        FORMAT_UNKNOWN => X8R8G8B8,
-        format => format,
-    });
+    state.back_buffer = surface(params.format);
     state.targets = [null_mut(); 4];
     set_render_target(device, 0, state.back_buffer);
     let has_depth = params.auto_depth_stencil != 0;
@@ -432,6 +473,11 @@ unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESUL
     *out = state(this).direct3d;
     add_ref(*out);
     0
+}
+
+unsafe extern "system" fn get_display_mode(this: Object, _: u32, out: *mut DisplayMode) -> HRESULT {
+    // Direct3D of Wine does it by way of the vtable, too
+    call!(swap_chain::get_display_mode(state(this).chain, out))
 }
 
 unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, _: u32) {
@@ -588,6 +634,26 @@ unsafe extern "system" fn stretch_rect(
     0
 }
 
+/// Copies nothing but surfaces that are alike, except that one of them is in the memory
+unsafe extern "system" fn get_render_target_data(
+    this: Object,
+    from: Object,
+    to: Object,
+) -> HRESULT {
+    let ([from_desc, to_desc], none) = ([from, to].map(desc_of), MULTISAMPLE_NONE);
+    let look = |d: SurfaceDesc| (d.width, d.height, d.format);
+    if look(from_desc) != look(to_desc) || from_desc.multisample != none {
+        return INVALID_CALL;
+    }
+    write_down(this, Call::GetRenderTargetData(from));
+    0
+}
+
+unsafe extern "system" fn get_front_buffer_data(this: Object, _: u32, to: Object) -> HRESULT {
+    // Direct3D of Wine does it by way of the vtable, too
+    call!(swap_chain::get_front_buffer_data(state(this).chain, to))
+}
+
 unsafe extern "system" fn color_fill(
     _: Object,
     surface: Object,
@@ -713,6 +779,19 @@ unsafe extern "system" fn chain_present(
     0
 }
 
+/// A windowed device copies what is on the monitor, and all of it
+unsafe extern "system" fn chain_get_front_buffer_data(_: Object, to: Object) -> HRESULT {
+    let desc = desc_of(to);
+    if (desc.width, desc.height) != monitor_size() {
+        return INVALID_CALL;
+    }
+    0
+}
+
+unsafe extern "system" fn chain_get_display_mode(this: Object, out: *mut DisplayMode) -> HRESULT {
+    get_adapter_display_mode(this, 0, out)
+}
+
 unsafe extern "system" fn chain_get_back_buffer(
     this: Object,
     index: u32,
@@ -785,6 +864,20 @@ impl Direct3D {
     /// How many times the real object still has to be released
     pub fn references(&self) -> u32 {
         references(self.real)
+    }
+
+    /// The display mode of the first monitor
+    pub fn display_mode(&self) -> (u32, u32) {
+        let mut mode = DisplayMode::default();
+        let get = || unsafe {
+            call!(direct3d::get_adapter_display_mode(
+                self.object,
+                0,
+                &mut mode
+            ))
+        };
+        assert_eq!({ get }(), 0);
+        (mode.width, mode.height)
     }
 
     pub fn create_device(
@@ -908,17 +1001,59 @@ impl Device {
         Ok(found)
     }
 
-    /// The back buffer that the game gets from the swap chain, and its size as the chain tells it
-    pub fn back_buffer_of_chain(&self) -> (Object, (u32, u32)) {
+    /// The back buffer that the game gets from the swap chain
+    pub fn back_buffer_of_chain(&self) -> Object {
         let mut found = null_mut();
-        let mut params = unsafe { std::mem::zeroed::<PresentParams>() };
         self.with_chain(|chain| unsafe {
             let hr = call!(swap_chain::get_back_buffer(chain, 0, 0, &mut found));
             assert_eq!(hr, 0);
             call!(unknown::release(found));
+        });
+        found
+    }
+
+    /// What the swap chain tells about itself
+    pub fn parameters_of_chain(&self) -> PresentParams {
+        let mut params = unsafe { std::mem::zeroed::<PresentParams>() };
+        self.with_chain(|chain| unsafe {
             assert_eq!(call!(swap_chain::get_parameters(chain, &mut params)), 0);
         });
-        (found, (params.width, params.height))
+        params
+    }
+
+    /// The display mode as the device tells it, and then its swap chain
+    pub fn display_modes(&self) -> [(u32, u32); 2] {
+        let [mut of_device, mut of_chain] = [DisplayMode::default(); 2];
+        unsafe {
+            let hr = call!(device::get_display_mode(self.0, 0, &mut of_device));
+            assert_eq!(hr, 0);
+        }
+        self.with_chain(|chain| unsafe {
+            let hr = call!(swap_chain::get_display_mode(chain, &mut of_chain));
+            assert_eq!(hr, 0);
+        });
+        [of_device, of_chain].map(|mode| (mode.width, mode.height))
+    }
+
+    /// A picture of the screen, as games take it for their saves. The game creates a surface of this
+    /// size and gets the picture from the device, or from the swap chain.
+    pub fn take_a_picture(&self, (width, height): (u32, u32), by_chain: bool) -> HRESULT {
+        let desc = SurfaceDesc {
+            format: A8R8G8B8,
+            width,
+            height,
+            ..Default::default()
+        };
+        let surface = new_object(self.0, false, Kind::Surface(desc));
+        let hr = if by_chain {
+            self.with_chain(|chain| unsafe {
+                call!(swap_chain::get_front_buffer_data(chain, surface))
+            })
+        } else {
+            unsafe { call!(device::get_front_buffer_data(self.0, 0, surface)) }
+        };
+        unsafe { call!(unknown::release(surface)) };
+        hr
     }
 
     /// Everything about the device that `Present` must not change: the render targets, the depth

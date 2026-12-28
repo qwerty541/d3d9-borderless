@@ -10,6 +10,7 @@ use crate::clock::Clock;
 use crate::com;
 use crate::com::Object;
 use crate::d3d9::DISCARD_DEPTH_STENCIL;
+use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INTERVAL_DEFAULT;
 use crate::d3d9::INTERVAL_IMMEDIATE;
@@ -69,6 +70,13 @@ struct Device {
     hidden: u32,
 }
 
+impl Device {
+    /// The window that the frames go to, as far as the game knows
+    fn window(&self) -> HWND {
+        window::target(self.focus as HWND, self.asked.window)
+    }
+}
+
 static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
 
 /// The device whose frames go to the borderless window, or zero
@@ -104,11 +112,18 @@ fn update(object: Object, change: impl Fn(&mut Device)) {
         .for_each(change);
 }
 
-fn forget(object: Object) {
+/// Returns whether the device has drawn into the borderless window
+fn forget(object: Object) -> bool {
     let object = object as usize;
     DEVICES.lock().unwrap().retain(|d| d.object != object);
-    // The window stays as it is: most likely the game is about to create the next device
-    let _ = OWNER.compare_exchange(object, 0, Relaxed, Relaxed);
+    let owner = OWNER.compare_exchange(object, 0, Relaxed, Relaxed);
+    owner.is_ok()
+}
+
+/// Whether this device, or the one that comes after the last one, decides what becomes of the screen
+fn has_a_say(object: usize) -> bool {
+    let owner = OWNER.load(Relaxed);
+    owner == 0 || owner == object
 }
 
 /// The size of the screen to emulate, if the device is meant to cover the whole screen. Not every
@@ -143,7 +158,7 @@ fn is_large((w, h): (i32, i32)) -> bool {
 unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
     let asked = &device.asked;
     let mode = screen::game_mode();
-    let target = window::target(device.focus as HWND, asked.window);
+    let target = device.window();
     let view = window::current().filter(|view| view.manages(target));
     // The borderless window is as large as the monitor, but the game does not know that
     let window = || match (view, mode) {
@@ -171,8 +186,8 @@ unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
 }
 
 unsafe fn enter(device: &Device, game: (i32, i32), role: Role, stretched: bool) -> Option<View> {
-    let target = window::target(device.focus as HWND, device.asked.window);
-    window::enter(target, device.monitor as HMONITOR, game, role, stretched)
+    let monitor = device.monitor as HMONITOR;
+    window::enter(device.window(), monitor, game, role, stretched)
 }
 
 /// The parameters of a windowed device with a back buffer of this size, for a game that has asked for
@@ -210,6 +225,8 @@ fn windowed_for_us(asked: PresentParams, size: (i32, i32), window: HWND) -> Pres
 struct Way {
     /// Whether they go to the borderless window
     borderless: bool,
+    /// The display mode that the device has brought along, in the eyes of the game
+    mode: Option<(i32, i32)>,
     back_buffer: Option<BackBuffer>,
     clock: Option<Clock>,
 }
@@ -245,8 +262,7 @@ unsafe fn with_borderless(
     let Some((game, role)) = game_screen(device) else {
         // A regular window. Only the device that draws into the borderless window, or the one that
         // comes after it, may turn that window back into a regular one.
-        let owner = OWNER.load(Relaxed);
-        if owner == 0 || owner == device.object {
+        if has_a_say(device.object) {
             crate::log!("a regular window, left alone (see {OPTION} in the README)");
             OWNER.store(0, Relaxed);
             window::leave();
@@ -282,11 +298,16 @@ unsafe fn with_borderless(
         *params = PresentParams {
             width: game.0 as u32,
             height: game.1 as u32,
+            format: match asked.format {
+                FORMAT_UNKNOWN => ours.format,
+                format => format,
+            },
             back_buffers: ours.back_buffers,
             ..asked
         };
         Way {
             borderless: true,
+            mode: (role == Role::Fullscreen).then_some(game),
             back_buffer,
             clock,
         }
@@ -392,16 +413,25 @@ pub unsafe fn create(
         Err(hr) => return hr,
     };
     device.object = *out as usize;
+    device.asked.format = (*params).format;
     device.back_buffer = way.back_buffer;
     device.clock = way.clock;
     device.chain = replace_chain_methods(*out, &way);
     // The game has got one reference
     device.hidden = references(*out) - 1;
     remember(device);
+    take_the_screen(&device, &way);
+    0
+}
+
+/// The device is ready. Direct3D would have changed the display mode by now, or changed it back.
+unsafe fn take_the_screen(device: &Device, way: &Way) {
     if way.borderless {
         OWNER.store(device.object, Relaxed);
     }
-    0
+    if has_a_say(device.object) {
+        screen::set_device_mode(way.mode);
+    }
 }
 
 /// Gives a back buffer of its own to the game if there is a view
@@ -425,6 +455,7 @@ unsafe fn replace_methods(device: Object) {
         &[
             (unknown::release::INDEX, release as *const ()),
             (real::get_direct3d::INDEX, get_direct3d as *const ()),
+            (real::get_display_mode::INDEX, get_display_mode as *const ()),
             (
                 real::set_cursor_position::INDEX,
                 set_cursor_position as *const (),
@@ -432,16 +463,20 @@ unsafe fn replace_methods(device: Object) {
             (real::reset::INDEX, reset as *const ()),
             (real::present::INDEX, present as *const ()),
             (real::get_back_buffer::INDEX, get_back_buffer as *const ()),
+            (
+                real::get_front_buffer_data::INDEX,
+                get_front_buffer_data as *const (),
+            ),
             (real::set_viewport::INDEX, set_viewport as *const ()),
         ],
     );
 }
 
-/// A game can also get to the back buffer by way of the swap chain. Returns the chain if that
-/// matters, otherwise zero.
+/// A game can also get to the screen by way of the swap chain. Returns the chain if that matters,
+/// otherwise zero.
 unsafe fn replace_chain_methods(device: Object, way: &Way) -> usize {
     let mut chain = null_mut();
-    if way.back_buffer.is_none() || real::get_swap_chain(device, 0, &mut chain) < 0 {
+    if !way.borderless || real::get_swap_chain(device, 0, &mut chain) < 0 {
         return 0;
     }
     com::replace(
@@ -450,8 +485,16 @@ unsafe fn replace_chain_methods(device: Object, way: &Way) -> usize {
         &[
             (real_chain::present::INDEX, chain_present as *const ()),
             (
+                real_chain::get_front_buffer_data::INDEX,
+                chain_get_front_buffer_data as *const (),
+            ),
+            (
                 real_chain::get_back_buffer::INDEX,
                 chain_get_back_buffer as *const (),
+            ),
+            (
+                real_chain::get_display_mode::INDEX,
+                chain_get_display_mode as *const (),
             ),
             (
                 real_chain::get_parameters::INDEX,
@@ -474,16 +517,26 @@ unsafe extern "system" fn release(this: Object) -> u32 {
             // The game is done with the device. An overlay waits for the moment when nobody but
             // itself holds the device, and has to see it with its own eyes.
             unknown::add_ref(this);
-            forget(this);
+            let had_the_screen = forget(this);
             back_buffer.release(this);
-            unknown::release(this)
+            let left = unknown::release(this);
+            leave_the_screen(had_the_screen);
+            left
         }
         None => {
             if left == 0 {
-                forget(this);
+                leave_the_screen(forget(this));
             }
             left
         }
+    }
+}
+
+/// The display mode ends with its device. The window stays as it is: most likely the game is about
+/// to create the next one.
+unsafe fn leave_the_screen(had_it: bool) {
+    if had_it {
+        screen::set_device_mode(None);
     }
 }
 
@@ -514,6 +567,11 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
             back_buffer.release(this);
         }
         with_borderless("Reset", &device, params, &|p, view| {
+            // A message may have made the game call `Reset` once more meanwhile
+            if let Some(back_buffer) = find(this).and_then(|device| device.back_buffer) {
+                back_buffer.release(this);
+                update(this, |d| d.back_buffer = None);
+            }
             check(real::reset(this, p))?;
             own_back_buffer(this, view, &device.asked)
         })
@@ -523,18 +581,42 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
         Err(hr) => return hr,
     };
     let chain = replace_chain_methods(this, &way);
+    let format = (*params).format;
     update(this, |d| {
+        d.asked.format = format;
         (d.back_buffer, d.chain, d.clock) = (way.back_buffer, chain, way.clock)
     });
-    if way.borderless {
-        OWNER.store(device.object, Relaxed);
-    }
+    take_the_screen(&device, &way);
     0
+}
+
+/// Puts the display mode that the game believes in into the place of the real one
+pub unsafe fn show_mode(monitor: HMONITOR, mode: *mut DisplayMode) {
+    if let Some((width, height)) = screen::visible_size_of(monitor) {
+        ((*mode).width, (*mode).height) = (width as u32, height as u32);
+    }
+}
+
+unsafe extern "system" fn get_display_mode(
+    this: Object,
+    chain: u32,
+    out: *mut DisplayMode,
+) -> HRESULT {
+    let hr = real::get_display_mode(this, chain, out);
+    if let (0.., Some(device)) = (hr, known_to_game(find(this))) {
+        show_mode(device.monitor as HMONITOR, out);
+    }
+    hr
+}
+
+/// The device, if it is the game that wants to know something about it
+fn known_to_game(device: Option<Device>) -> Option<Device> {
+    device.filter(|_| !back_buffer::is_behind_the_scenes())
 }
 
 /// What the game has to find instead of the real back buffer
 fn in_place_of_real(device: Option<Device>) -> Option<(BackBuffer, PresentParams)> {
-    let device = device.filter(|_| !back_buffer::is_behind_the_scenes())?;
+    let device = known_to_game(device)?;
     Some((device.back_buffer?, device.asked))
 }
 
@@ -551,6 +633,16 @@ unsafe extern "system" fn get_back_buffer(
             0
         }
         _ => real::get_back_buffer(this, chain, index, kind, out),
+    }
+}
+
+/// What is on the screen of the game. The real method copies the whole monitor, and it does not take
+/// a surface of another size.
+unsafe extern "system" fn get_front_buffer_data(this: Object, chain: u32, to: Object) -> HRESULT {
+    let ours = in_place_of_real(find(this)).filter(|_| chain == 0);
+    match ours.map(|(back_buffer, _)| back_buffer.read(this, to)) {
+        Some(Ok(())) => 0,
+        _ => real::get_front_buffer_data(this, chain, to),
     }
 }
 
@@ -575,18 +667,40 @@ unsafe extern "system" fn chain_get_back_buffer(
     }
 }
 
+unsafe extern "system" fn chain_get_front_buffer_data(this: Object, to: Object) -> HRESULT {
+    let device = device_of(this);
+    let ours = in_place_of_real(device).zip(device);
+    match ours.map(|((back_buffer, _), device)| back_buffer.read(device.object as Object, to)) {
+        Some(Ok(())) => 0,
+        _ => real_chain::get_front_buffer_data(this, to),
+    }
+}
+
+unsafe extern "system" fn chain_get_display_mode(this: Object, out: *mut DisplayMode) -> HRESULT {
+    let hr = real_chain::get_display_mode(this, out);
+    if let (0.., Some(device)) = (hr, known_to_game(device_of(this))) {
+        show_mode(device.monitor as HMONITOR, out);
+    }
+    hr
+}
+
 unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentParams) -> HRESULT {
-    let result = real_chain::get_parameters(this, out);
-    if let (0.., Some((back_buffer, asked))) = (result, in_place_of_real(device_of(this))) {
-        let (width, height) = back_buffer.size();
+    let hr = real_chain::get_parameters(this, out);
+    if let (0.., Some(device)) = (hr, known_to_game(device_of(this))) {
+        let real = *out;
+        let (width, height) = match device.back_buffer {
+            Some(back_buffer) => back_buffer.size(),
+            None => (real.width, real.height),
+        };
         *out = PresentParams {
             width,
             height,
-            back_buffers: (*out).back_buffers,
-            ..asked
+            back_buffers: real.back_buffers,
+            window: device.window(),
+            ..device.asked
         };
     }
-    result
+    hr
 }
 
 /// The borderless window, if `device` draws into it

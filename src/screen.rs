@@ -1,4 +1,4 @@
-//! The user32 functions as the game sees them: display mode, screen size and mouse position.
+//! The functions of Windows as the game sees them: display mode, screen size and mouse position.
 
 use crate::cursor;
 use crate::iat;
@@ -11,18 +11,29 @@ use std::ptr::null;
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
+use windows_sys::Win32::Graphics::Gdi::HDC;
+use windows_sys::Win32::Graphics::Gdi::HMONITOR;
+use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::System::LibraryLoader;
 use windows_sys::Win32::UI::WindowsAndMessaging as user32;
+use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXFULLSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXVIRTUALSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYFULLSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYSCREEN;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CYVIRTUALSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
 use windows_sys::core::BOOL;
@@ -39,8 +50,16 @@ pub fn hooks() -> Vec<Hook> {
             c"ChangeDisplaySettingsW" => change_display_settings_w,
             c"ChangeDisplaySettingsExA" => change_display_settings_ex_a,
             c"ChangeDisplaySettingsExW" => change_display_settings_ex_w,
+            c"EnumDisplaySettingsA" => enum_display_settings_a,
+            c"EnumDisplaySettingsW" => enum_display_settings_w,
+            c"EnumDisplaySettingsExA" => enum_display_settings_ex_a,
+            c"EnumDisplaySettingsExW" => enum_display_settings_ex_w,
             c"GetSystemMetrics" => get_system_metrics,
+            c"GetMonitorInfoA" => get_monitor_info_a,
+            c"GetMonitorInfoW" => get_monitor_info_w,
             c"GetCursorPos" => get_cursor_pos,
+            c"GetCursorInfo" => get_cursor_info,
+            c"GetMessagePos" => get_message_pos,
             c"SetCursorPos" => set_cursor_pos,
             c"ClipCursor" => clip_cursor,
             c"ShowCursor" => cursor::show_cursor,
@@ -53,6 +72,8 @@ pub fn hooks() -> Vec<Hook> {
             c"GetWindowRect" => get_window_rect,
             c"GetWindowLongA" => get_window_long_a,
             c"GetWindowLongW" => get_window_long_w;
+        c"gdi32.dll":
+            c"GetDeviceCaps" => get_device_caps;
         c"kernel32.dll":
             c"LoadLibraryA" => load_library_a,
             c"LoadLibraryW" => load_library_w,
@@ -67,11 +88,42 @@ pub fn hooks() -> Vec<Hook> {
 /// The mode that the game believes to be current, if it is not the one of the desktop
 static GAME_MODE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
-/// The display mode as the game knows it, if it is not the one of the desktop. Either the game
-/// asked for this mode, or the monitor was switched to it before this DLL was loaded.
+/// The mode that a fullscreen device has brought along, as long as there is one
+static DEVICE_MODE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+/// The mode that a windowed device has to be as large as to cover the whole screen, if it is not the
+/// one of the desktop. Either the game asked for this mode, or the monitor was switched to it before
+/// this DLL was loaded.
 pub fn game_mode() -> Option<(i32, i32)> {
     let known = *GAME_MODE.lock().unwrap();
     known.or_else(switched_mode)
+}
+
+/// The display mode in the eyes of the game, if it is not the one of the desktop
+pub fn visible_mode() -> Option<(i32, i32)> {
+    let of_device = *DEVICE_MODE.lock().unwrap();
+    of_device.or_else(|| *GAME_MODE.lock().unwrap())
+}
+
+/// A fullscreen device changes the display mode for as long as it is there
+pub unsafe fn set_device_mode(mode: Option<(i32, i32)>) {
+    believe(|| *DEVICE_MODE.lock().unwrap() = mode);
+}
+
+/// Changes what the game believes about the display mode. Its windows get to know that.
+unsafe fn believe(change: impl FnOnce()) {
+    let size = || {
+        (
+            get_system_metrics(SM_CXSCREEN),
+            get_system_metrics(SM_CYSCREEN),
+        )
+    };
+    let before = size();
+    change();
+    let now = size();
+    if now != before {
+        window::tell_mode(now);
+    }
 }
 
 /// The current mode of the monitor, if it differs from the one saved in the system
@@ -100,7 +152,7 @@ pub unsafe fn restore_desktop_mode() {
 }
 
 /// Reports success without touching the monitor
-fn pretend(function: &str, mode: Option<(u32, u32)>, flags: u32) -> i32 {
+unsafe fn pretend(function: &str, mode: Option<(u32, u32)>, flags: u32) -> i32 {
     match mode {
         Some((w, h)) => crate::log!("{function}: {w}x{h} requested (flags {flags:#x}), ignored"),
         None => crate::log!("{function}: original mode requested, nothing to restore"),
@@ -111,28 +163,37 @@ fn pretend(function: &str, mode: Option<(u32, u32)>, flags: u32) -> i32 {
         mode => mode.map(|(w, h)| (w as i32, h as i32)),
     };
     if flags & Gdi::CDS_TEST == 0 {
-        *GAME_MODE.lock().unwrap() = mode;
-        if let Some(size) = mode {
-            unsafe { window::change_mode(size) };
-        }
+        believe(|| {
+            *DEVICE_MODE.lock().unwrap() = None;
+            *GAME_MODE.lock().unwrap() = mode;
+            if let Some(size) = mode {
+                window::change_mode(size);
+            }
+        });
     }
     DISP_CHANGE_SUCCESSFUL
 }
 
-unsafe fn size_a(mode: *const DEVMODEA) -> Option<(u32, u32)> {
-    mode.as_ref().map(|m| (m.dmPelsWidth, m.dmPelsHeight))
-}
-
-unsafe fn size_w(mode: *const DEVMODEW) -> Option<(u32, u32)> {
-    mode.as_ref().map(|m| (m.dmPelsWidth, m.dmPelsHeight))
+/// The size that a mode asks for. Windows does not look at a value that is not mentioned in the fields.
+macro_rules! size {
+    ($mode:expr) => {
+        $mode.as_ref().map(|mode| {
+            let has = |field| mode.dmFields & field != 0;
+            if has(Gdi::DM_PELSWIDTH) && has(Gdi::DM_PELSHEIGHT) {
+                (mode.dmPelsWidth, mode.dmPelsHeight)
+            } else {
+                (0, 0)
+            }
+        })
+    };
 }
 
 pub unsafe extern "system" fn change_display_settings_a(mode: *const DEVMODEA, flags: u32) -> i32 {
-    pretend("ChangeDisplaySettingsA", size_a(mode), flags)
+    pretend("ChangeDisplaySettingsA", size!(mode), flags)
 }
 
 pub unsafe extern "system" fn change_display_settings_w(mode: *const DEVMODEW, flags: u32) -> i32 {
-    pretend("ChangeDisplaySettingsW", size_w(mode), flags)
+    pretend("ChangeDisplaySettingsW", size!(mode), flags)
 }
 
 pub unsafe extern "system" fn change_display_settings_ex_a(
@@ -142,7 +203,7 @@ pub unsafe extern "system" fn change_display_settings_ex_a(
     flags: u32,
     _: *const c_void,
 ) -> i32 {
-    pretend("ChangeDisplaySettingsExA", size_a(mode), flags)
+    pretend("ChangeDisplaySettingsExA", size!(mode), flags)
 }
 
 pub unsafe extern "system" fn change_display_settings_ex_w(
@@ -152,15 +213,135 @@ pub unsafe extern "system" fn change_display_settings_ex_w(
     flags: u32,
     _: *const c_void,
 ) -> i32 {
-    pretend("ChangeDisplaySettingsExW", size_w(mode), flags)
+    pretend("ChangeDisplaySettingsExW", size!(mode), flags)
+}
+
+/// The size of a monitor in the eyes of the game, if it is not the real one. There can be more than
+/// one monitor, and this one has its upper left corner here.
+fn visible_size((left, top): (i32, i32)) -> Option<(i32, i32)> {
+    let switched = window::current().map_or((0, 0), |view| (view.monitor.left, view.monitor.top));
+    visible_mode().filter(|_| switched == (left, top))
+}
+
+/// The same for a monitor that is known by its handle
+pub fn visible_size_of(monitor: HMONITOR) -> Option<(i32, i32)> {
+    let rect = window::monitor_rect(monitor)?;
+    visible_size((rect.left, rect.top))
+}
+
+/// Makes the rectangle of a monitor as large as the game believes the monitor to be
+fn shrink(monitor: &mut RECT) {
+    if let Some((w, h)) = visible_size((monitor.left, monitor.top)) {
+        (monitor.right, monitor.bottom) = (monitor.left + w, monitor.top + h);
+    }
+}
+
+/// The same for the current mode of a monitor
+macro_rules! patch_current_mode {
+    ($ok:expr, $which:ident, $mode:ident) => {{
+        let ok = $ok;
+        if ok != 0 && $which == Gdi::ENUM_CURRENT_SETTINGS {
+            let mode = &mut *$mode;
+            let corner = mode.Anonymous1.Anonymous2.dmPosition;
+            if let Some((w, h)) = visible_size((corner.x, corner.y)) {
+                (mode.dmPelsWidth, mode.dmPelsHeight) = (w as u32, h as u32);
+            }
+        }
+        ok
+    }};
+}
+
+pub unsafe extern "system" fn enum_display_settings_a(
+    device: *const u8,
+    which: u32,
+    mode: *mut DEVMODEA,
+) -> BOOL {
+    patch_current_mode!(Gdi::EnumDisplaySettingsA(device, which, mode), which, mode)
+}
+
+pub unsafe extern "system" fn enum_display_settings_w(
+    device: *const u16,
+    which: u32,
+    mode: *mut DEVMODEW,
+) -> BOOL {
+    patch_current_mode!(Gdi::EnumDisplaySettingsW(device, which, mode), which, mode)
+}
+
+pub unsafe extern "system" fn enum_display_settings_ex_a(
+    device: *const u8,
+    which: u32,
+    mode: *mut DEVMODEA,
+    flags: u32,
+) -> BOOL {
+    let ok = Gdi::EnumDisplaySettingsExA(device, which, mode, flags);
+    patch_current_mode!(ok, which, mode)
+}
+
+pub unsafe extern "system" fn enum_display_settings_ex_w(
+    device: *const u16,
+    which: u32,
+    mode: *mut DEVMODEW,
+    flags: u32,
+) -> BOOL {
+    let ok = Gdi::EnumDisplaySettingsExW(device, which, mode, flags);
+    patch_current_mode!(ok, which, mode)
 }
 
 pub unsafe extern "system" fn get_system_metrics(index: SYSTEM_METRICS_INDEX) -> i32 {
-    let mode = *GAME_MODE.lock().unwrap();
-    match (index, mode) {
-        (SM_CXSCREEN, Some((w, _))) => w,
-        (SM_CYSCREEN, Some((_, h))) => h,
-        _ => user32::GetSystemMetrics(index),
+    let real = user32::GetSystemMetrics(index);
+    let Some((w, h)) = visible_size((0, 0)) else {
+        return real;
+    };
+    match index {
+        // All of them end at the edge of the screen, or as far from it as they do on the desktop
+        SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXMAXIMIZED | SM_CXVIRTUALSCREEN => {
+            real + w - user32::GetSystemMetrics(SM_CXSCREEN)
+        }
+        SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYMAXIMIZED | SM_CYVIRTUALSCREEN => {
+            real + h - user32::GetSystemMetrics(SM_CYSCREEN)
+        }
+        _ => real,
+    }
+}
+
+pub unsafe extern "system" fn get_monitor_info_a(
+    monitor: HMONITOR,
+    info: *mut MONITORINFO,
+) -> BOOL {
+    show_monitor(Gdi::GetMonitorInfoA(monitor, info), info)
+}
+
+pub unsafe extern "system" fn get_monitor_info_w(
+    monitor: HMONITOR,
+    info: *mut MONITORINFO,
+) -> BOOL {
+    show_monitor(Gdi::GetMonitorInfoW(monitor, info), info)
+}
+
+unsafe fn show_monitor(ok: BOOL, info: *mut MONITORINFO) -> BOOL {
+    if ok != 0 {
+        let (whole, work) = (&mut (*info).rcMonitor, &mut (*info).rcWork);
+        let (right, bottom) = (whole.right, whole.bottom);
+        shrink(whole);
+        // The task bar remains where it is, at the edge
+        work.right += whole.right - right;
+        work.bottom += whole.bottom - bottom;
+    }
+    ok
+}
+
+pub unsafe extern "system" fn get_device_caps(dc: HDC, index: i32) -> i32 {
+    let real = Gdi::GetDeviceCaps(dc, index);
+    let size = match index as u32 {
+        Gdi::HORZRES | Gdi::DESKTOPHORZRES => SM_CXSCREEN,
+        Gdi::VERTRES | Gdi::DESKTOPVERTRES => SM_CYSCREEN,
+        _ => return real,
+    };
+    // A printer has a size as well, but another one
+    if real == user32::GetSystemMetrics(size) {
+        get_system_metrics(size)
+    } else {
+        real
     }
 }
 
@@ -172,6 +353,23 @@ pub unsafe extern "system" fn get_cursor_pos(point: *mut POINT) -> BOOL {
         *point = view.to_game(*point);
     }
     ok
+}
+
+pub unsafe extern "system" fn get_cursor_info(info: *mut CURSORINFO) -> BOOL {
+    let ok = user32::GetCursorInfo(info);
+    if let (true, Some(view)) = (ok != 0, window::current()) {
+        (*info).ptScreenPos = view.to_game((*info).ptScreenPos);
+    }
+    ok
+}
+
+/// Where the cursor was at the time of the last message
+pub unsafe extern "system" fn get_message_pos() -> u32 {
+    let packed = user32::GetMessagePos();
+    window::current().map_or(packed, |view| {
+        let p = view.to_game(window::unpack(packed as LPARAM));
+        window::pack(p.x, p.y) as u32
+    })
 }
 
 pub unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> BOOL {
@@ -220,7 +418,7 @@ pub unsafe extern "system" fn get_client_rect(hwnd: HWND, rect: *mut RECT) -> BO
             *rect = window::whole(view.game);
             1
         }
-        _ => user32::GetClientRect(hwnd, rect),
+        _ => show_desktop(hwnd, user32::GetClientRect(hwnd, rect), rect),
     }
 }
 
@@ -230,8 +428,16 @@ pub unsafe extern "system" fn get_window_rect(hwnd: HWND, rect: *mut RECT) -> BO
             *rect = window::window_rect(view, hwnd);
             1
         }
-        _ => user32::GetWindowRect(hwnd, rect),
+        _ => show_desktop(hwnd, user32::GetWindowRect(hwnd, rect), rect),
     }
+}
+
+/// The desktop is a window as well, and many games ask it for the size of the screen
+unsafe fn show_desktop(hwnd: HWND, ok: BOOL, rect: *mut RECT) -> BOOL {
+    if ok != 0 && hwnd == user32::GetDesktopWindow() {
+        shrink(&mut *rect);
+    }
+    ok
 }
 
 pub unsafe extern "system" fn get_window_long_a(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> i32 {

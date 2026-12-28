@@ -13,6 +13,7 @@
 use crate::cursor;
 use crate::screen;
 use crate::steam;
+use std::cell::Cell;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -38,7 +39,9 @@ use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::BOOL;
 use windows_sys::core::w;
 
 /// What the borderless window is in the eyes of the game
@@ -84,6 +87,40 @@ static BARS_TO_CLEAN: AtomicU32 = AtomicU32::new(0);
 
 /// Whether there has been a frame since the windows were arranged
 static PICTURE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Whether it is this DLL that changes a window of the game now
+    // It is `const` already, but clippy does not see that on this target
+    #[allow(clippy::missing_const_for_thread_local)]
+    static OUR_CHANGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a message is about the place, the size or the look of a window
+fn is_about_look(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_STYLECHANGING
+            | WM_STYLECHANGED
+            | WM_WINDOWPOSCHANGING
+            | WM_WINDOWPOSCHANGED
+            | WM_GETMINMAXINFO
+            | WM_NCCALCSIZE
+            | WM_NCPAINT
+            | WM_ERASEBKGND
+            | WM_SHOWWINDOW
+            | WM_MOVE
+            | WM_SIZE
+    )
+}
+
+/// Changes a window without a message to the game. Direct3D does the same for a fullscreen device:
+/// there are games that would answer with one more `Reset`, in the middle of the first one.
+fn unnoticed<R>(change: impl FnOnce() -> R) -> R {
+    let before = OUR_CHANGE.replace(true);
+    let result = change();
+    OUR_CHANGE.set(before);
+    result
+}
 
 /// The current state. Returns a copy so that no lock is held during Windows calls: they may
 /// synchronously re-enter our own window procedure.
@@ -298,8 +335,18 @@ pub fn client_size(hwnd: HWND) -> (i32, i32) {
     (rect.right, rect.bottom)
 }
 
-/// Makes the game window borderless. With `stretched`, Direct3D is going to stretch the frames by
-/// itself.
+/// Where the monitor is
+pub fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe { GetMonitorInfoW(monitor, &mut info) } != 0;
+    ok.then_some(info.rcMonitor)
+}
+
+/// Makes the game window borderless, whether it has been so before or not. With `stretched`, Direct3D
+/// is going to stretch the frames by itself.
 pub unsafe fn enter(
     target: HWND,
     monitor: HMONITOR,
@@ -310,16 +357,13 @@ pub unsafe fn enter(
     if IsWindow(target) == 0 {
         return None;
     }
+    let root = GetAncestor(target, GA_ROOT);
+    for hwnd in [root, target] {
+        subclass(hwnd);
+    }
     screen::restore_desktop_mode();
 
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(monitor, &mut info) == 0 {
-        return None;
-    }
-    let root = GetAncestor(target, GA_ROOT);
+    let monitor = monitor_rect(monitor)?;
     let before = current().filter(|view| view.target == target);
     let mut view = View {
         root,
@@ -329,19 +373,26 @@ pub unsafe fn enter(
         arranged: before.is_some_and(|view| view.arranged),
         role,
         game,
-        monitor: info.rcMonitor,
-        picture: fit(info.rcMonitor, game),
+        monitor,
+        picture: fit(monitor, game),
         area: whole(game),
     };
     // Such a game does not need another back buffer than its own, at least for now
     view.stretched |= view.monitor_size() == game;
     *VIEW.write().unwrap() = Some(view);
 
-    subclass(root);
-    subclass(target);
-    if !ask_to_arrange(root, role == Role::Fullscreen) {
+    for hwnd in [root, target] {
+        update(hwnd, |s| {
+            s.place = Place::default();
+            if role == Role::Fullscreen {
+                // Direct3D resizes the window of such a device without a word to the game
+                s.told = game;
+            }
+        });
+    }
+    if !ask(root, Request::Arrange) {
         crate::log!("window {root:p} does not respond");
-        leave();
+        forget_view();
         return None;
     }
     let view = current()?;
@@ -361,13 +412,24 @@ pub unsafe fn enter(
     Some(view)
 }
 
+/// What the window procedure can be asked for
+#[derive(Clone, Copy)]
+enum Request {
+    /// To put the windows into their places for the current view
+    Arrange,
+    /// To make a regular window out of the borderless one
+    GiveBack,
+}
+
 /// Windows should be rearranged by the thread that created them, so ask the window procedure to do
-/// it. A thread that is busy for too long does not do it. With `tell`, the game gets to know its new
-/// size, too.
-unsafe fn ask_to_arrange(root: HWND, tell: bool) -> bool {
-    let message = arrange_message();
+/// it. A thread that is busy for too long does not do it.
+unsafe fn ask(root: HWND, request: Request) -> bool {
+    send(root, our_message(), request as usize, 0)
+}
+
+unsafe fn send(root: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> bool {
     let (flags, timeout) = (SMTO_NORMAL, 3000);
-    SendMessageTimeoutW(root, message, tell as usize, 0, flags, timeout, null_mut()) != 0
+    SendMessageTimeoutW(root, message, wp, lp, flags, timeout, null_mut()) != 0
 }
 
 /// Gives the picture another size
@@ -377,7 +439,7 @@ unsafe fn resize(mut view: View, game: (i32, i32), role: Role) {
     view.picture = fit(view.monitor, game);
     view.area = whole(game);
     *VIEW.write().unwrap() = Some(view);
-    ask_to_arrange(view.root, false);
+    ask(view.root, Request::Arrange);
 }
 
 /// The game has changed the display mode. Its window fills the screen, so it has a new size too.
@@ -386,33 +448,66 @@ pub unsafe fn change_mode(game: (i32, i32)) {
         return;
     };
     resize(view, game, Role::Screen);
-    // Windows tells every window about a new mode before ChangeDisplaySettings returns
-    let (colors, size, flags) = (32, pack(game.0, game.1), SMTO_NORMAL);
-    SendMessageTimeoutW(
-        view.root,
-        WM_DISPLAYCHANGE,
-        colors,
-        size,
-        flags,
-        3000,
-        null_mut(),
-    );
 }
 
-/// The game switched to a regular window on its own: stop interfering
-pub unsafe fn leave() {
-    let old = VIEW.write().unwrap().take();
-    if let Some(view) = old {
-        ClipCursor(null());
-        ShowWindow(view.canvas, SW_HIDE);
+/// Windows tells every window about a new mode before the function that has changed it returns. These
+/// are the windows of one thread, because others may belong to an overlay.
+pub unsafe fn tell_mode(mode: (i32, i32)) {
+    unsafe extern "system" fn tell(hwnd: HWND, size: LPARAM) -> BOOL {
+        let colors = 32;
+        send(hwnd, WM_DISPLAYCHANGE, colors, size);
+        1
     }
+    let thread = match current() {
+        Some(view) => GetWindowThreadProcessId(view.root, null_mut()),
+        None => GetCurrentThreadId(),
+    };
+    EnumThreadWindows(thread, Some(tell), pack(mode.0, mode.1));
+}
+
+/// The game goes on in a regular window
+pub unsafe fn leave() {
+    if let Some(view) = current() {
+        ask(view.root, Request::GiveBack);
+        forget_view();
+    }
+}
+
+unsafe fn forget_view() {
+    *VIEW.write().unwrap() = None;
+    ClipCursor(null());
 }
 
 const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU;
 const FRAME_EX: u32 = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE;
+/// Everything that is different in the style of a borderless window
+const OUR_STYLE: u32 = FRAME | WS_POPUP | WS_CLIPCHILDREN;
 
-/// Runs on the thread that owns the windows, see `ask_to_arrange`
-unsafe fn arrange(view: View, tell: bool) {
+/// Runs on the thread that owns the windows, see `ask`
+unsafe fn arrange(view: View) {
+    let canvas = unnoticed(|| {
+        arrange_windows(&view);
+        arrange_canvas(&view)
+    });
+    if let Some(view) = VIEW.write().unwrap().as_mut() {
+        view.canvas = canvas;
+        view.arranged = true;
+    }
+    PICTURE_SHOWN.store(false, Relaxed);
+    if !view.arranged && IsWindowVisible(view.root) != 0 {
+        SetForegroundWindow(view.root);
+    }
+    if cursor::is_unwanted() {
+        // Windows would ask for it only when the mouse moves
+        SetCursor(null_mut());
+    }
+    InvalidateRect(view.root, null(), 1);
+    // By the second time every frame from before is through
+    BARS_TO_CLEAN.store(if canvas.is_null() { 0 } else { 2 }, Relaxed);
+    view.confine_cursor();
+}
+
+unsafe fn arrange_windows(view: &View) {
     let (m, (w, h)) = (view.monitor, view.monitor_size());
     // A window that is in place already does not have to be moved, and must not look as if the game
     // were moving it
@@ -422,19 +517,22 @@ unsafe fn arrange(view: View, tell: bool) {
         } else {
             0
         };
-        SWP_FRAMECHANGED | SWP_SHOWWINDOW | place
+        // A hidden window is up to the game, unless the device is a fullscreen one: then Direct3D
+        // shows it
+        let show = if view.role == Role::Fullscreen {
+            SWP_SHOWWINDOW
+        } else {
+            0
+        };
+        // The game has to know when its window gets active, so this is not the time for that
+        SWP_FRAMECHANGED | SWP_NOACTIVATE | show | place
     };
 
-    // These changes are not for the game to know
-    let wanted = subclassed(view.root).map(|s| s.wanted);
     let style = GetWindowLongW(view.root, GWL_STYLE) as u32;
     let style = (style & !FRAME) | WS_POPUP | WS_CLIPCHILDREN;
     SetWindowLongW(view.root, GWL_STYLE, style as i32);
     let ex = GetWindowLongW(view.root, GWL_EXSTYLE) as u32;
     SetWindowLongW(view.root, GWL_EXSTYLE, (ex & !FRAME_EX) as i32);
-    if let Some(wanted) = wanted {
-        update(view.root, |s| s.wanted = wanted);
-    }
     SetWindowPos(
         view.root,
         HWND_NOTOPMOST,
@@ -452,28 +550,38 @@ unsafe fn arrange(view: View, tell: bool) {
         SetWindowPos(child, HWND_TOP, 0, 0, w, h, flags(child));
         child = GetAncestor(child, GA_PARENT);
     }
+}
 
-    let canvas = arrange_canvas(&view);
-    if let Some(view) = VIEW.write().unwrap().as_mut() {
-        view.canvas = canvas;
-        view.arranged = true;
-    }
-    PICTURE_SHOWN.store(false, Relaxed);
-    if !view.arranged {
-        SetForegroundWindow(view.root);
-    }
-    if cursor::is_unwanted() {
-        // Windows would ask for it only when the mouse moves
-        SetCursor(null_mut());
-    }
-    InvalidateRect(view.root, null(), 1);
-    // By the second time every frame from before is through
-    BARS_TO_CLEAN.store(if canvas.is_null() { 0 } else { 2 }, Relaxed);
-    view.confine_cursor();
-    if tell {
-        tell_size(view.root, view.game);
-        tell_size(view.target, view.game);
-    }
+/// Makes a regular window again, as Direct3D does it when a device leaves fullscreen: with the frame
+/// that the game has given to it, and as large as the screen of the game has been. Runs on the
+/// thread that owns the windows, see `ask`.
+unsafe fn give_back(view: View) {
+    let Some(window) = subclassed(view.root) else {
+        return;
+    };
+    let now = |index| GetWindowLongW(view.root, index) as u32;
+    let style = (now(GWL_STYLE) & !OUR_STYLE) | (window.wanted.0 & OUR_STYLE);
+    let ex = (now(GWL_EXSTYLE) & !FRAME_EX) | (window.wanted.1 & FRAME_EX);
+    let whole = window_rect(view, view.root);
+    let size = (whole.right - whole.left, whole.bottom - whole.top);
+    let (x, y) = window
+        .place
+        .corner
+        .unwrap_or((view.monitor.left, view.monitor.top));
+    let (w, h) = window.place.size.unwrap_or(size);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    unnoticed(|| {
+        ShowWindow(view.canvas, SW_HIDE);
+        let mut child = view.target;
+        while child != view.root && !child.is_null() {
+            let (w, h) = view.game;
+            SetWindowPos(child, null_mut(), 0, 0, w, h, flags);
+            child = GetAncestor(child, GA_PARENT);
+        }
+        SetWindowLongW(view.root, GWL_STYLE, style as i32);
+        SetWindowLongW(view.root, GWL_EXSTYLE, ex as i32);
+        SetWindowPos(view.root, null_mut(), x, y, w, h, flags | SWP_FRAMECHANGED);
+    });
 }
 
 /// Puts the canvas where the picture should be. Returns null if there is no need for one.
@@ -526,6 +634,13 @@ fn edges(r: &RECT) -> (i32, i32, i32, i32) {
     (r.left, r.top, r.right, r.bottom)
 }
 
+/// Where the game wants to have a window that is borderless now
+#[derive(Clone, Copy, Default)]
+struct Place {
+    corner: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+}
+
 /// A window of the game with our window procedure in front of its own
 #[derive(Clone, Copy)]
 pub struct Subclassed {
@@ -537,6 +652,8 @@ pub struct Subclassed {
     told: (i32, i32),
     /// The style and the extended style that the game has given to the window
     wanted: (u32, u32),
+    /// Where the game has moved the window meanwhile
+    place: Place,
     /// The cursor that the game has given to the window class
     cursor: u32,
 }
@@ -580,9 +697,8 @@ pub fn window_rect(view: View, hwnd: HWND) -> RECT {
 
 /// The style of a regular window as the game has set it. What is not about the frame is `real`.
 pub fn style(view: View, hwnd: HWND, real: u32) -> u32 {
-    let ours = FRAME | WS_POPUP | WS_CLIPCHILDREN;
     match subclassed(hwnd).filter(|_| view.role == Role::Window && hwnd == view.root) {
-        Some(s) => (real & !ours) | (s.wanted.0 & ours),
+        Some(s) => (real & !OUR_STYLE) | (s.wanted.0 & OUR_STYLE),
         None => real,
     }
 }
@@ -638,6 +754,7 @@ unsafe fn subclass(hwnd: HWND) {
             GetWindowLongW(hwnd, GWL_STYLE) as u32,
             GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
         ),
+        place: Place::default(),
         cursor: GetClassLongW(hwnd, GCL_HCURSOR),
     });
     if unicode {
@@ -666,9 +783,10 @@ pub unsafe fn put_class_cursors_back() -> bool {
     changed
 }
 
-fn arrange_message() -> u32 {
+/// The message with a `Request`
+fn our_message() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("D3D9BorderlessArrange")) })
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("D3D9BorderlessRequest")) })
 }
 
 /// The first few clicks are logged to show whether the coordinates are mapped correctly
@@ -691,9 +809,29 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
     if msg == WM_NCDESTROY {
         // The handle may be reused by another window, so forget it
         let result = pass(lp);
-        let mut list = SUBCLASSED.lock().unwrap();
-        list.retain(|s| s.hwnd != hwnd as usize);
+        SUBCLASSED
+            .lock()
+            .unwrap()
+            .retain(|s| s.hwnd != hwnd as usize);
+        if current().is_some_and(|view| view.manages(hwnd)) {
+            forget_view();
+        }
         return result;
+    }
+    if OUR_CHANGE.get() && is_about_look(msg) {
+        return match msg {
+            WM_ERASEBKGND => {
+                paint_black(hwnd, wp as HDC);
+                1
+            }
+            _ if window.unicode => DefWindowProcW(hwnd, msg, wp, lp),
+            _ => DefWindowProcA(hwnd, msg, wp, lp),
+        };
+    }
+    // The desktop gets its mode back while the game goes on believing in another one
+    let is_truth = |(w, h)| lp != pack(w, h);
+    if msg == WM_DISPLAYCHANGE && screen::visible_mode().is_some_and(is_truth) {
+        return 0;
     }
     if msg == WM_STYLECHANGING {
         let new = (*(lp as *const STYLESTRUCT)).styleNew;
@@ -705,8 +843,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
     let Some(view) = current() else {
         return pass(lp);
     };
-    if msg == arrange_message() {
-        arrange(view, wp != 0);
+    if msg == our_message() {
+        if wp == Request::Arrange as usize {
+            arrange(view);
+        } else {
+            give_back(view);
+        }
         return 1;
     }
 
@@ -714,10 +856,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         // Mouse coordinates in messages. If the overlay of Steam is behind this procedure, it needs
         // the real ones.
         WM_MOUSEFIRST..=WM_MOUSELAST if !steam::overlay_is_open() => {
-            let mut p = POINT {
-                x: lp as i16 as i32,
-                y: (lp >> 16) as i16 as i32,
-            };
+            let mut p = unpack(lp);
             if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL {
                 ClientToScreen(hwnd, &mut p);
             }
@@ -767,6 +906,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
                     // Nothing is going to change, but the game expects a new size
                     tell_size(hwnd, current().unwrap_or(view).game);
                 }
+                update(hwnd, |s| {
+                    if pos.flags & SWP_NOMOVE == 0 {
+                        s.place.corner = Some((pos.x, pos.y));
+                    }
+                    if pos.flags & SWP_NOSIZE == 0 {
+                        s.place.size = Some((pos.cx, pos.cy));
+                    }
+                });
                 (pos.x, pos.y) = if hwnd == view.root {
                     (m.left, m.top)
                 } else {
@@ -777,12 +924,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
             return result;
         }
         // Attempts to make the window topmost, which would keep it over every other program.
-        // Windows does not let the message above prevent that, so it is undone here.
+        // Windows does not let the message above prevent that, so it is undone here. A game that
+        // noticed it could insist, and the two of us would never come to an end.
         WM_WINDOWPOSCHANGED if hwnd == view.root => {
             let result = pass(lp);
             if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
                 let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                unnoticed(|| SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags));
             }
             return result;
         }
@@ -814,4 +962,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
 /// Two coordinates in one message parameter
 pub fn pack(x: i32, y: i32) -> LPARAM {
     (((y as u16 as u32) << 16) | x as u16 as u32) as LPARAM
+}
+
+pub fn unpack(packed: LPARAM) -> POINT {
+    POINT {
+        x: packed as i16 as i32,
+        y: (packed >> 16) as i16 as i32,
+    }
 }

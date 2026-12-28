@@ -1,8 +1,8 @@
 //! The Direct3D object that the game gets, and the real one behind it.
 
+use crate::d3d9::INVALID_CALL;
 use crate::tests::device::fullscreen;
 use crate::tests::fake_d3d::Direct3D;
-use crate::tests::fake_d3d::INVALID_CALL;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::method;

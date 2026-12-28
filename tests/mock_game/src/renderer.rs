@@ -384,6 +384,83 @@ extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
     })
 }
 
+/// Writes down what Direct3D says about the screen and the device, to see whether that is what the
+/// game would find on a real 1024x768 screen
+#[unsafe(no_mangle)]
+extern "system" fn look(window: HWND) {
+    let result = with_renderer(|renderer| {
+        let device = renderer.device();
+        let (mut mode, mut chain_mode, mut chain_params) = Default::default();
+        let mut adapter_mode = D3DDISPLAYMODE::default();
+        unsafe {
+            let direct3d = &renderer.direct3d;
+            direct3d.GetAdapterDisplayMode(D3DADAPTER_DEFAULT, &mut adapter_mode)?;
+            device.GetDisplayMode(0, &mut mode)?;
+            let chain = device.GetSwapChain(0)?;
+            chain.GetDisplayMode(&mut chain_mode)?;
+            chain.GetPresentParameters(&mut chain_params)?;
+        }
+        let size = |mode: D3DDISPLAYMODE| format!("{}x{}", mode.Width, mode.Height);
+        println!(
+            "sees modes {} {} {}",
+            size(adapter_mode),
+            size(mode),
+            size(chain_mode)
+        );
+        println!("sees params {}", describe(&renderer.params, window));
+        println!("sees chain {}", describe(&chain_params, window));
+        println!("sees references {}", references(device));
+
+        // A picture of the screen, as games take it for their saves. The surface is as large as the
+        // display mode.
+        let mut surface = None;
+        let (mut locked, right) = (Default::default(), mode.Width as usize - 1);
+        let color = unsafe {
+            device.CreateOffscreenPlainSurface(
+                mode.Width,
+                mode.Height,
+                D3DFMT_A8R8G8B8,
+                D3DPOOL_SYSTEMMEM,
+                &mut surface,
+                null_mut(),
+            )?;
+            let surface = surface.expect("a surface");
+            device.GetFrontBufferData(0, &surface)?;
+            surface.LockRect(&mut locked, null(), D3DLOCK_READONLY as u32)?;
+            let color = *locked.pBits.cast::<u32>().add(right);
+            surface.UnlockRect()?;
+            color & 0xffffff
+        };
+        // Other windows may be in the picture if the device is a windowed one
+        if !renderer.params.Windowed.as_bool() {
+            println!("sees a pixel of the screen {color:06x}");
+        }
+        Ok(())
+    });
+    println!("sees everything: {:#010x}", result.0);
+}
+
+fn describe(params: &D3DPRESENT_PARAMETERS, window: HWND) -> String {
+    format!(
+        "{}x{} format {} back buffers {} windowed {} in its window {}",
+        params.BackBufferWidth,
+        params.BackBufferHeight,
+        params.BackBufferFormat.0,
+        params.BackBufferCount,
+        params.Windowed.0,
+        params.hDeviceWindow == window
+    )
+}
+
+/// How many references to the device there are, for somebody who calls its methods
+fn references(device: &IDirect3DDevice9) -> u32 {
+    let methods = &device.vtable().base__;
+    unsafe {
+        (methods.AddRef)(device.as_raw());
+        (methods.Release)(device.as_raw())
+    }
+}
+
 /// Draws a rectangle in the middle of the depth buffer
 unsafe fn draw_rectangle(device: &IDirect3DDevice9, area: RECT, color: u32) -> Result<()> {
     #[repr(C)]
