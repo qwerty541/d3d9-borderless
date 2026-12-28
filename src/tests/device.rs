@@ -428,6 +428,36 @@ fn fullscreen_device_brings_its_display_mode_along() {
     assert_eq!(told(), modes.map(|(w, h)| pack(w, h)));
 }
 
+/// The mode belongs to a fullscreen device, and there is none any more
+#[test]
+fn display_mode_does_not_outlive_the_device() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let create = || {
+        let device = d3d.create_device(game.0, &mut fullscreen(800, 600, game.0));
+        expect_screen(&d3d, device.as_ref().ok(), (800, 600));
+        device.unwrap()
+    };
+    // The window has become a regular one before Direct3D has refused the rest
+    for (mut params, refusals) in [
+        (windowed(300, 200, game.0), 1),
+        (fullscreen(640, 480, game.0), 4),
+    ] {
+        let device = create();
+        d3d.will_return(&vec![INVALID_CALL; refusals]);
+        assert_eq!(device.reset(&mut params), INVALID_CALL);
+        expect_screen(&d3d, None, desktop());
+    }
+
+    // An overlay may hold a device for longer than the game
+    d3d.will_refuse(methods::create_render_target::INDEX);
+    d3d.will_meet_an_overlay();
+    let device = create();
+    device.present();
+    assert_eq!(device.release(), (1, 1));
+    expect_screen(&d3d, None, desktop());
+}
+
 /// A device in the resolution of the monitor has nothing to change
 #[test]
 fn mode_of_the_monitor_is_not_worth_a_message() {
@@ -994,23 +1024,27 @@ fn slow_game_does_not_get_faster() {
 
 #[test]
 fn display_mode_can_be_requested_after_the_device() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = windowed(1024, 768, game.0);
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    assert!(window::current().is_none());
+    for present in [Device::present, Device::present_by_chain] {
+        let _guard = exclusive();
+        let (game, d3d) = (GameWindow::new(), Direct3D::new());
+        let mut params = windowed(1024, 768, game.0);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert!(window::current().is_none());
 
-    request_mode(1024, 768);
-    // Noticed within half a second
-    for _ in 0..30 {
-        device.present();
+        request_mode(1024, 768);
+        expect_screen(&d3d, Some(&device), (1024, 768));
+        // Noticed within half a second
+        for _ in 0..30 {
+            present(&device);
+        }
+        // The back buffer remains what it is until the next Reset
+        let view = window::current().expect("no borderless window");
+        assert!(view.stretched);
+        assert_eq!(present(&device), borderless());
+        let back_buffer = device.back_buffer(0).unwrap();
+        assert_eq!(describe(back_buffer).0, (1024, 768));
+        assert_eq!(device.parameters_of_chain().windowed, 1);
     }
-    // The back buffer remains what it is until the next Reset
-    let view = window::current().expect("no borderless window");
-    assert!(view.stretched);
-    assert_eq!(device.present(), borderless());
-    let back_buffer = device.back_buffer(0).unwrap();
-    assert_eq!(describe(back_buffer).0, (1024, 768));
 }
 
 /// A frame that was on its way to the window can land on the bars after they have been painted. This
