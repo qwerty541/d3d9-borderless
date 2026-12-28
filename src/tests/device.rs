@@ -1191,7 +1191,9 @@ fn cursor_is_free_with_the_next_frame_after_the_overlay_has_opened() {
         return;
     }
     let limits = edges(window::current().unwrap().cursor_rect());
-    for is_open in [false, true, false, true, false] {
+    // Every 30th frame is a special one
+    for frame in 0..40 {
+        let is_open = frame % 2 == 1;
         set_overlay_of_steam(is_open);
         device.present();
         let mut clip = RECT::default();
