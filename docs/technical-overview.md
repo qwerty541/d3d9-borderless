@@ -184,7 +184,7 @@ The methods are found by their indices from `d3d9.h`:
 | `IDirect3DDevice9::GetFrontBufferData` | 33 | To take the picture of the screen that the game expects |
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
-| `IDirect3DDevice9::AddRef`, `Release` | 1, 2 | To know whose [references](#the-back-buffer) there are, and when the game is done with a device |
+| `IDirect3DDevice9::Release` | 2 | To notice when a device is about to end, see [references](#the-back-buffer) |
 | `IDirect3DSwapChain9::Present`, `GetFrontBufferData`, `GetBackBuffer`, `GetDisplayMode`, `GetPresentParameters` | 3, 4, 5, 7, 9 | The same for games that use the swap chain of the device |
 
 ### Overlays
@@ -192,8 +192,8 @@ The methods are found by their indices from `d3d9.h`:
 This DLL is not always alone. Steam and other programs put an overlay into the game to draw over its picture, and
 Windows itself may step in for the sake of compatibility. They need the same functions as this DLL. An overlay puts a
 jump to its own code at the beginning of `Direct3DCreate9`, looks into the vtable of the object that comes out, and does
-the same with the `CreateDevice` that it finds there, then with `Reset` and `Present` of the device. For each of them it
-remembers one original.
+the same with the `CreateDevice` that it finds there, then with `Reset`, `Present` and `Release` of the device. For each
+of them it remembers one original.
 
 The first versions of this DLL put their own `CreateDevice` into the vtable that all the objects share. Somebody like
 that found the real method there for the first object and ours for the next one, took both for originals and remembered
@@ -227,7 +227,7 @@ it writes another address into the export table of the `d3d9.dll` that the game 
 the same reason the DLL does not use `GetProcAddress` to find the real functions. It reads the export table by itself.
 
 The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
-GameOverlayRenderer.dll first` if one of them is in front of Direct3D.
+GameOverlayRenderer.dll first` or `Present, Reset, Release go to …` if one of them is in front of Direct3D.
 
 ### The overlay of Steam
 
@@ -356,16 +356,25 @@ Some games take a picture of the screen, for a saved game for example. `GetFront
 the display mode, and in a window that would be the whole monitor. So the game gets a copy of its own last frame.
 
 **References.** Everything that belongs to a device holds a reference to it, and the device ends with the last one. The
-game does not know about our surfaces and expects the last `Release` to return zero. So the DLL keeps an account of the
-references that have come without the game. When nothing else is left, the game is done with the device, and the
-surfaces go. An overlay waits for that moment too, and it has to be the last one: it sees the same count as in any other
-game.
+game does not know about our surfaces and expects its last `Release` to return zero. Overlays do not know about them
+either. They have objects of their own and give them back as soon as nobody else holds the device. So nobody may count
+our references: the DLL gives them back while the surfaces are still there, and from then on the count is what it would
+be without this DLL.
 
-Direct3D calls `AddRef` and `Release` of the device whenever an object comes or goes, and it does so by way of the
-vtable. So the DLL sees each of these calls, on the thread that has caused it. While the DLL is busy, or an overlay is,
-which draws during `Present`, they are not the business of the game. At the same time another thread of the game may
-load its textures, and those are. The DLL once compared the counts before and after `Present` instead: such a game lost
-its back buffer sooner or later, because the DLL believed that it was done.
+In return, the surfaces have to go before the device does. The DLL sees every `Release` of the device, because Direct3D
+calls it by way of the vtable, too, whenever an object of the device goes. If it is the last one, the surfaces go first.
+An overlay may also give back its objects in the middle of the last `Release` of the game, and the device would end
+right after that. When the DLL sees the first of them, it holds the device until the call has come back, and looks
+again. Should a device ever end without a warning, because two threads have given back the last two references at the
+same moment, its surfaces are left alone. They take up some memory until the game ends, and nothing else happens.
+
+The DLL never asks whose a reference is, because others may count in ways that nobody expects. It once kept an account
+of the references that came and went while an overlay was at work, and version 0.2.0 was almost released like that. The
+overlay of Steam seems to look at the count whenever somebody gives a reference back: it takes one more by way of the
+vtable, and gives it back in another way, so the account got one too many each time. And Direct3D of Windows holds the
+device for a moment whenever a program gives back one of its objects, even if the object stays. The game had only looked
+at its back buffer twice, and the DLL believed that it was done with the device and took everything away from it. The
+picture was in the upper left corner of the monitor from then on, as small as the game had drawn it.
 
 A `Reset` works only if every such surface is gone, so they are released before and created again after it.
 
@@ -625,8 +634,9 @@ goes on drawing.
   in every way described above, with real devices. Another program looks at the desktop from outside: display mode,
   colors of pixels, results of clicks. The game itself checks on every frame that the back buffer is what it has asked
   for and that `Present` has not changed anything. The same game is also run without the DLL, to prove that the test can
-  see a mode change, and with an overlay of its own (`overlay.rs`), which replaces the methods in every way described
-  above and leaves an arrow behind, which that of Steam might do.
+  see a mode change, and with an overlay of its own (`overlay.rs`). This one replaces the methods in every way described
+  above, counts references as that of Steam seems to do, and leaves an arrow behind, which that of Steam might do. In
+  the end the script compares the log with what the game has done to its devices.
 
 Both run on Windows, and under Wine on Linux. The [guide for contributors](../CONTRIBUTING.md#testing) has the commands.
 

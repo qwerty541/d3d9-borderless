@@ -65,7 +65,8 @@ of some old programs.
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse, and whether the cursor of Windows is visible |
 | `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
-| `CreateDevice goes to … first` | One of these modules is between the game and Direct3D, as an overlay has to be |
+| `CreateDevice goes to … first`, `Present, Reset, Release go to … first` | One of these modules is between the game and Direct3D, as an overlay has to be |
+| `the device is gone` | The game is done with its Direct3D device. It ends now, or creates another one in the next lines |
 
 If videos are small and in the upper left corner, the game draws them without Direct3D. This is not supported yet, see
 the [limitations](docs/technical-overview.md#limitations).

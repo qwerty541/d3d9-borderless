@@ -7,6 +7,7 @@
 use crate::back_buffer;
 use crate::back_buffer::BackBuffer;
 use crate::back_buffer::behind_the_scenes;
+use crate::back_buffer::references;
 use crate::clock::Clock;
 use crate::com;
 use crate::com::Object;
@@ -36,6 +37,7 @@ use crate::steam;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::null;
 use std::ptr::null_mut;
@@ -72,10 +74,6 @@ struct Device {
     chain: usize,
     /// What the game has to wait for after a frame, because `Present` does not do that
     clock: Option<Clock>,
-    /// How many references to the device are not from the game, but from our surfaces and from
-    /// overlays. Never more than there are, not even for a moment, or the device could end while the
-    /// game is still using it.
-    hidden: u32,
 }
 
 impl Device {
@@ -126,7 +124,7 @@ fn remember(device: Device) {
 }
 
 /// Changes what is known about the device
-fn update(object: Object, change: impl Fn(&mut Device)) {
+fn update(object: Object, change: impl FnMut(&mut Device)) {
     let mut devices = DEVICES.lock().unwrap();
     devices
         .iter_mut()
@@ -369,17 +367,20 @@ fn not_now(name: &str) -> Result<Way, HRESULT> {
     Err(DEVICE_LOST)
 }
 
-/// The number of references to the device
-unsafe fn references(device: Object) -> u32 {
-    unknown::add_ref(device);
-    unknown::release(device)
-}
-
-/// Writes down who is in front of a method of Direct3D, if anybody is
-unsafe fn log_go_between(name: &str, object: Object, method: usize) {
-    let module = iat::runs_in(com::original(object, method));
-    if !module.eq_ignore_ascii_case("d3d9.dll") {
-        crate::log!("{name} goes to {module} first");
+/// Writes down who is in front of these methods of Direct3D, if anybody is
+unsafe fn log_go_between(object: Object, methods: &[(&str, usize)]) {
+    let mut found: Vec<(String, Vec<&str>)> = Vec::new();
+    for &(name, method) in methods {
+        let module = iat::runs_in(com::original(object, method));
+        match found.iter_mut().find(|(known, _)| *known == module) {
+            Some((_, names)) => names.push(name),
+            None => found.push((module, vec![name])),
+        }
+    }
+    found.retain(|(module, _)| !module.eq_ignore_ascii_case("d3d9.dll"));
+    for (module, names) in found {
+        let go = if names.len() == 1 { "goes" } else { "go" };
+        crate::log!("{} {go} to {module} first", names.join(", "));
     }
 }
 
@@ -407,12 +408,11 @@ pub unsafe fn create(
         in_disguise: false,
         chain: 0,
         clock: None,
-        hidden: 0,
     };
     iat::patch_game_modules();
     iat::log_foreign_modules();
     steam::find_overlay();
-    log_go_between("CreateDevice", d3d, direct3d::create_device::INDEX);
+    log_go_between(d3d, &[("CreateDevice", direct3d::create_device::INDEX)]);
 
     let result = with_borderless("CreateDevice", &device, params, &|p, view| {
         check(direct3d::create_device(
@@ -436,8 +436,6 @@ pub unsafe fn create(
     device.in_disguise = way.borderless;
     device.clock = way.clock;
     device.chain = replace_chain_methods(*out);
-    // The game has got one reference
-    device.hidden = references(*out) - 1;
     remember(device);
     take_the_screen(&device, &way);
     0
@@ -476,12 +474,18 @@ unsafe fn own_back_buffer(
 unsafe fn replace_methods(device: Object) {
     // There may have been another one at this address
     forget(device);
-    log_go_between("Present", device, real::present::INDEX);
+    log_go_between(
+        device,
+        &[
+            ("Present", real::present::INDEX),
+            ("Reset", real::reset::INDEX),
+            ("Release", unknown::release::INDEX),
+        ],
+    );
     com::replace(
         device,
         real::METHODS,
         &[
-            (unknown::add_ref::INDEX, add_ref as *const ()),
             (unknown::release::INDEX, release as *const ()),
             (real::get_direct3d::INDEX, get_direct3d as *const ()),
             (real::get_display_mode::INDEX, get_display_mode as *const ()),
@@ -505,7 +509,7 @@ unsafe fn replace_methods(device: Object) {
 /// none.
 unsafe fn replace_chain_methods(device: Object) -> usize {
     let mut chain = null_mut();
-    if behind_the_scenes(|| real::get_swap_chain(device, 0, &mut chain)) < 0 {
+    if real::get_swap_chain(device, 0, &mut chain) < 0 {
         return 0;
     }
     com::replace(
@@ -532,64 +536,107 @@ unsafe fn replace_chain_methods(device: Object) -> usize {
         ],
     );
     // It stays where it is: it belongs to the device
-    behind_the_scenes(|| unknown::release(chain));
+    unknown::release(chain);
     chain as usize
 }
 
-// Everything that belongs to a device holds a reference to it, and Direct3D counts these references
-// by way of the vtable. So all of them come through the next two methods, on the thread of whoever
-// creates an object or gives it back.
+/// A `Release` of a device that has not come back yet
+#[derive(Clone, Copy)]
+struct Releasing {
+    device: usize,
+    /// Nobody else holds the device any more
+    is_last: bool,
+    hold: Hold,
+}
 
-unsafe extern "system" fn add_ref(this: Object) -> u32 {
-    let now = unknown::add_ref(this);
-    if back_buffer::is_behind_the_scenes() {
-        update(this, |d| d.hidden += 1);
-        return now;
+/// Whether we hold the device ourselves until a `Release` has come back
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    NotYet,
+    Now,
+    /// This is the call that gives our own reference back
+    NotAgain,
+}
+
+thread_local! {
+    /// What this thread is in the middle of
+    // It is `const` already, but clippy does not see that on this target
+    #[allow(clippy::missing_const_for_thread_local)]
+    static RELEASING: Cell<Option<Releasing>> = const { Cell::new(None) };
+}
+
+/// Direct3D ends a device with its last reference, and the surfaces of ours have to go before that.
+/// Nobody else knows about them, see `BackBuffer`, so this is not about who the others are and how
+/// they count: the last reference is the last one.
+///
+/// Everything that belongs to a device holds a reference to it, and Direct3D gives that one back by
+/// way of the vtable, so it comes through here as well.
+///
+/// The last reference of the game may not be the last one of all. An overlay notices it, though, and
+/// gives back what it has in the middle of this call. That comes through here, too, and from then on
+/// we hold the device ourselves. Otherwise it could end before we know.
+unsafe extern "system" fn release(this: Object) -> u32 {
+    let outer = RELEASING.get().filter(|call| call.device == this as usize);
+    if outer.is_some_and(|outer| outer.is_last) {
+        return unknown::release(this);
     }
-    match find(this) {
-        Some(device) if device.back_buffer.is_some() => now.saturating_sub(device.hidden),
-        _ => now,
+    let (mut left, hold) = give_back(this, Hold::NotYet);
+    if hold == Hold::Now {
+        (left, _) = give_back(this, Hold::NotAgain);
+    }
+    match outer {
+        _ if left == 0 => end(this),
+        Some(outer) if outer.hold == Hold::NotYet => {
+            unknown::add_ref(this);
+            let hold = Hold::Now;
+            RELEASING.set(Some(Releasing { hold, ..outer }));
+        }
+        // Our reference is nobody's business
+        Some(outer) if outer.hold == Hold::Now => left -= 1,
+        _ => {}
+    }
+    left
+}
+
+/// Gives back one reference. Returns how many are left, and whether we hold the device by now.
+unsafe fn give_back(device: Object, hold: Hold) -> (u32, Hold) {
+    let is_last = references(device) == 1;
+    if is_last {
+        free_back_buffer(device);
+    }
+    let outer = RELEASING.replace(Some(Releasing {
+        device: device as usize,
+        is_last,
+        hold,
+    }));
+    let left = unknown::release(device);
+    let call = RELEASING.replace(outer);
+    (left, call.map_or(hold, |call| call.hold))
+}
+
+/// Nobody is going to use the back buffer any more
+unsafe fn free_back_buffer(device: Object) {
+    let mut back_buffer = None;
+    update(device, |d| back_buffer = d.back_buffer.take());
+    if let Some(back_buffer) = back_buffer {
+        back_buffer.release(device);
     }
 }
 
-unsafe extern "system" fn release(this: Object) -> u32 {
-    if back_buffer::is_behind_the_scenes() {
-        // An overlay that counts the references has to get the truth
-        update(this, |d| d.hidden = d.hidden.saturating_sub(1));
-        let left = unknown::release(this);
-        if left == 0 {
-            leave_the_screen(forget(this));
-        }
-        return left;
+/// The device is gone
+unsafe fn end(device: Object) {
+    if let Some(known) = find(device) {
+        crate::log!(
+            "the device is gone{}",
+            if known.back_buffer.is_some() {
+                // They must not be touched any more: they would look for the device
+                ", but not the surfaces that the game has had for a back buffer"
+            } else {
+                ""
+            }
+        );
+        leave_the_screen(forget(device));
     }
-    // Other threads may be at work, so this is the lower one of two numbers
-    let hidden = || find(this).map_or(0, |device| device.hidden);
-    let before = hidden();
-    // Overlays may give their objects back at the same time
-    let left = behind_the_scenes(|| unknown::release(this));
-    let hidden = before.min(hidden());
-    let back_buffer = find(this).and_then(|device| device.back_buffer);
-    if left > hidden {
-        return if back_buffer.is_some() {
-            left - hidden
-        } else {
-            left
-        };
-    }
-    // The game is done with the device
-    let had_the_screen = forget(this);
-    let left = match back_buffer {
-        Some(back_buffer) => {
-            // An overlay waits for the moment when nobody but itself holds the device, and has to see
-            // it with its own eyes
-            unknown::add_ref(this);
-            back_buffer.release(this);
-            unknown::release(this)
-        }
-        None => left,
-    };
-    leave_the_screen(had_the_screen);
-    left
 }
 
 /// The display mode ends with its device. The window stays as it is: most likely the game is about
@@ -611,6 +658,7 @@ unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESUL
 
 unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRESULT {
     let Some(old) = find(this) else {
+        crate::log!("Reset: a device that should be gone");
         return real::reset(this, params);
     };
     let device = Device {
@@ -622,14 +670,9 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
         clock: None,
         ..old
     };
-    update(this, |d| {
-        *d = Device {
-            hidden: d.hidden,
-            ..device
-        }
-    });
+    remember(device);
     if let Some(back_buffer) = old.back_buffer {
-        behind_the_scenes(|| back_buffer.release(this));
+        back_buffer.release(this);
     }
     let result = with_borderless("Reset", &device, params, &|p, view| {
         behind_the_scenes(|| {

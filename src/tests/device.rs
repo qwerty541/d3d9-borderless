@@ -27,8 +27,11 @@ use crate::tests::fake_d3d::Call;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::Frame;
+use crate::tests::fake_d3d::Habit;
+use crate::tests::fake_d3d::STORY;
 use crate::tests::fake_d3d::X8R8G8B8;
 use crate::tests::fake_d3d::describe;
+use crate::tests::fake_d3d::lock;
 use crate::tests::fake_d3d::viewport;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
@@ -466,12 +469,12 @@ fn display_mode_does_not_outlive_the_device() {
         expect_screen(&d3d, None, desktop());
     }
 
-    // An overlay may hold a device for longer than the game
+    // An overlay holds the device, too, until it sees that the game is done
     d3d.will_refuse(methods::create_render_target::INDEX);
-    d3d.will_meet_an_overlay();
+    d3d.will_meet_an_overlay(Habit::LooksAfter);
     let device = create();
     device.present();
-    assert_eq!(device.release(), (1, 1));
+    assert_eq!(device.release(), (0, 0));
     expect_screen(&d3d, None, desktop());
 }
 
@@ -614,35 +617,111 @@ fn device_ends_when_the_game_gives_it_back() {
     assert_eq!(device.release(), (0, 0));
 }
 
-/// How many references have been left after the last `Release`, in truth
-fn references_left(d3d: &Direct3D) -> u32 {
-    let left = d3d.calls(|_, call| match call {
-        Call::ReleaseDevice(left) => Some(left),
-        _ => None,
-    });
-    *left.last().unwrap()
+/// Runs a test with everybody who may count the references to a device: Direct3D of Windows and that
+/// of Wine, each of them without an overlay and with one of every kind
+fn in_any_company(test: impl Fn(&Direct3D, Option<Habit>)) {
+    let _guard = exclusive();
+    for windows in [false, true] {
+        for overlay in [
+            None,
+            Some(Habit::CountsBefore),
+            Some(Habit::LooksAfter),
+            Some(Habit::CountsAfter),
+        ] {
+            let d3d = Direct3D::new();
+            if windows {
+                d3d.is_that_of_windows();
+            }
+            if let Some(habit) = overlay {
+                d3d.will_meet_an_overlay(habit);
+            }
+            *lock(&STORY) = format!("the overlay {overlay:?}, windows: {windows}");
+            test(&d3d, overlay);
+        }
+    }
+    lock(&STORY).clear();
 }
 
-/// Overlays create objects, too, and give them back as soon as nobody else holds the device
+/// The game gets many things from the device and gives them back, and the DLL must not mistake that
+/// for the end of the device. It once kept an account of the references that did not belong to the
+/// game, and the overlay of Steam made it wrong: it takes one by way of the vtable, to see how many
+/// there are, but gives it back in another way.
+#[test]
+fn device_stays_until_the_game_is_done() {
+    in_any_company(|d3d, overlay| {
+        let game = GameWindow::new();
+        let mut params = fullscreen(800, 600, game.0);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        for _ in 0..3 {
+            for _ in 0..10 {
+                device.look_at_surfaces();
+            }
+            let back_buffer = device.back_buffer(0).unwrap();
+            assert_eq!(describe(back_buffer).0, (800, 600), "{overlay:?}");
+            assert_eq!(device.present(), borderless());
+            assert_eq!(device.reset(&mut params), 0);
+            let got = *d3d.requests().last().unwrap();
+            assert_eq!((got.width as i32, got.height as i32), desktop());
+        }
+        assert_eq!(device.release(), (0, 0));
+    });
+}
+
+/// Overlays create objects, too, and give them back as soon as nobody else holds the device. Our own
+/// surfaces must not be in the way of that, but have to go before the device does. The stand-in for
+/// Direct3D looks after that.
 #[test]
 fn overlay_can_see_that_the_game_is_done() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    d3d.will_meet_an_overlay();
     // From a regular window to a borderless one and back, and the end can come at any time
     let sizes: &[&[(u32, u32)]] = &[&[(800, 600)], &[(300, 200), (800, 600)], &[(800, 600); 2]];
-    for sizes in sizes {
-        let device = d3d.create_device(game.0, &mut windowed(300, 200, game.0));
-        let device = device.unwrap();
-        device.present();
-        for &(w, h) in *sizes {
-            assert_eq!(device.reset(&mut fullscreen(w, h, game.0)), 0);
+    in_any_company(|d3d, overlay| {
+        let game = GameWindow::new();
+        for sizes in sizes {
+            if let Some(habit) = overlay {
+                d3d.will_meet_an_overlay(habit);
+            }
+            let device = d3d.create_device(game.0, &mut windowed(300, 200, game.0));
+            let device = device.unwrap();
             device.present();
-            device.present();
+            for &(w, h) in *sizes {
+                assert_eq!(device.reset(&mut fullscreen(w, h, game.0)), 0);
+                device.present();
+                device.present();
+            }
+            assert_eq!(device.release(), (0, 0), "{overlay:?}");
+            expect_screen(d3d, None, desktop());
         }
-        assert_eq!(device.release(), (1, 1));
-        assert_eq!(references_left(&d3d), 1);
-        d3d.will_meet_an_overlay();
+    });
+}
+
+/// Nobody has seen a device without a swap chain yet, but that is no reason to crash
+#[test]
+fn device_can_do_without_a_swap_chain() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    d3d.will_refuse(methods::get_swap_chain::INDEX);
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    assert_eq!(device.reset(&mut params), 0);
+    assert_eq!(device.present(), borderless());
+    assert_eq!(device.release(), (0, 0));
+}
+
+/// Some overlays never give anything back, and the device does not end. The next one has to get along
+/// with that.
+#[test]
+fn next_device_takes_over_from_one_that_stays() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    for _ in 0..3 {
+        d3d.will_meet_an_overlay(Habit::Careless);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert_eq!(device.present(), borderless());
+        assert_eq!(device.reset(&mut params), 0);
+        assert_eq!(device.present(), borderless());
+        let left = Habit::Careless.references();
+        assert_eq!(device.release(), (left, left));
     }
 }
 
@@ -650,28 +729,31 @@ fn overlay_can_see_that_the_game_is_done() {
 /// to the game, and must not be mistaken for something of an overlay: the device would end too early.
 #[test]
 fn objects_of_other_threads_belong_to_the_game() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    d3d.will_meet_an_overlay();
-    d3d.will_load_on_another_thread();
-    let mut params = fullscreen(800, 600, game.0);
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    assert_eq!(device.count_references(), (2, 1));
-    for frame in 1..=5 {
-        device.present();
-        assert_eq!(device.count_references(), (frame + 2, frame + 1));
-    }
-    assert_eq!(d3d.unload(), 5);
-    assert_eq!(device.count_references(), (2, 1));
-    let back_buffer = device.back_buffer(0).unwrap();
-    assert_eq!(describe(back_buffer).0, (800, 600));
+    in_any_company(|d3d, overlay| {
+        let game = GameWindow::new();
+        d3d.will_load_on_another_thread();
+        let mut params = fullscreen(800, 600, game.0);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert_eq!(device.count_references(), (2, 1));
+        // The game sees the overlay as well, as it would without this DLL
+        let others = 1 + overlay.map_or(0, Habit::references);
+        for frame in 1..=5 {
+            device.present();
+            let all = others + frame;
+            assert_eq!(device.count_references(), (all + 1, all));
+        }
+        assert_eq!(d3d.unload(), 5);
+        assert_eq!(device.count_references(), (others + 1, others));
+        let back_buffer = device.back_buffer(0).unwrap();
+        assert_eq!(describe(back_buffer).0, (800, 600));
 
-    // The last object of the game may go after the device. Then the overlay is on its own.
-    d3d.will_load_on_another_thread();
-    device.present();
-    assert_eq!(device.release().0, 1);
-    d3d.unload();
-    assert_eq!(references_left(&d3d), 1);
+        // The last object of the game may go after the device
+        d3d.will_load_on_another_thread();
+        device.present();
+        assert_eq!(device.release(), (others, others));
+        assert_eq!((devices_released(d3d), d3d.unload()), (0, 1));
+        assert_eq!(devices_released(d3d), 1);
+    });
 }
 
 /// Direct3D of Windows brings back its own methods whenever a state block is recorded

@@ -42,8 +42,7 @@ thread_local! {
 
 /// Whether the real back buffer has to be found, and not that of the game. It is so for this DLL, for
 /// overlays, which draw while a frame is on its way to the monitor, and for Direct3D itself: its
-/// methods may call each other. References to the device that come and go meanwhile do not belong to
-/// the game either.
+/// methods may call each other.
 pub fn is_behind_the_scenes() -> bool {
     BEHIND_THE_SCENES.get()
 }
@@ -71,6 +70,19 @@ unsafe fn size(surface: Object) -> (u32, u32) {
     (desc.width, desc.height)
 }
 
+/// The number of references to the device
+pub unsafe fn references(device: Object) -> u32 {
+    unknown::add_ref(device);
+    unknown::release(device)
+}
+
+/// The surfaces that make up the back buffer.
+///
+/// Each of them holds a reference to the device, as everything does that belongs to it. But the game
+/// may want to know how many references there are, and overlays give their own objects back when they
+/// see that nobody else holds the device any more. So these references are given back while the
+/// surfaces are still there. Everybody counts what there would be without this DLL, and nobody has to
+/// guess whose references these are. In return the surfaces have to go before the device does.
 #[derive(Clone, Copy)]
 pub struct BackBuffer {
     /// What the game draws into
@@ -79,6 +91,8 @@ pub struct BackBuffer {
     resolved: Object,
     /// The depth buffer that the game wants to come along with the device
     depth: Object,
+    /// How many references to the device have been given back for the surfaces
+    given_back: u32,
 }
 
 // The game uses the device, and so this, from one thread at a time
@@ -95,14 +109,30 @@ impl BackBuffer {
             target: null_mut(),
             resolved: null_mut(),
             depth: null_mut(),
+            given_back: 0,
         };
         let real = real(device)?;
+        let before = references(device);
         let result = new.fill(device, real, view, asked);
+        if result.is_ok() {
+            // One for each surface. Not every Direct3D has to do it like that of Windows, and another
+            // thread may create something meanwhile, but it must never be more than there are.
+            let more = references(device).saturating_sub(before);
+            new.given_back = more.min(new.surfaces().count() as u32);
+            for _ in 0..new.given_back {
+                unknown::release(device);
+            }
+        }
         unknown::release(real);
         if result.is_err() {
             new.release(device);
         }
         result.map(|()| new)
+    }
+
+    fn surfaces(&self) -> impl Iterator<Item = Object> + use<> {
+        let all = [self.depth, self.resolved, self.target];
+        all.into_iter().filter(|surface| !surface.is_null())
     }
 
     unsafe fn fill(
@@ -265,10 +295,12 @@ impl BackBuffer {
             device::set_depth_stencil(device, null_mut());
             unknown::release(real);
         }
-        for object in [self.depth, self.resolved, self.target] {
-            if !object.is_null() {
-                unknown::release(object);
-            }
+        // Every surface is going to give its reference back
+        for _ in 0..self.given_back {
+            unknown::add_ref(device);
+        }
+        for surface in self.surfaces() {
+            unknown::release(surface);
         }
     }
 }

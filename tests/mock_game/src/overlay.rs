@@ -9,8 +9,13 @@
 //! Like the counter of frames of a real one, a small white rectangle is always there, near the upper
 //! right corner of the back buffer. Shift+Tab opens and closes the overlay: a white line at the left
 //! edge is all that there is to see.
+//!
+//! What it creates for that holds the device, so it has to notice when nobody else does any more. An
+//! overlay with jumps counts the references whenever somebody gives one back. It holds the device
+//! itself, too, and not only by its pictures. Another one just looks at what is left.
 
 use std::ffi::c_void;
+use std::mem::forget;
 use std::mem::transmute;
 use std::ptr::copy_nonoverlapping;
 use std::ptr::null;
@@ -63,25 +68,43 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 
 const WHITE: u32 = 0xffffffff;
 
-/// A picture for the overlay, with the device that it belongs to. It holds a reference to the device.
-struct Picture {
+/// Pictures for the overlay, with the device that they belong to. Each holds a reference to the device.
+struct Pictures {
     device: usize,
-    surface: IDirect3DSurface9,
+    surfaces: Vec<IDirect3DSurface9>,
 }
 
+/// How many there are
+const COUNT: usize = 2;
+
 // Everything is called from the thread that draws
-unsafe impl Send for Picture {}
+unsafe impl Send for Pictures {}
 
-static PICTURE: Mutex<Option<Picture>> = Mutex::new(None);
+static PICTURES: Mutex<Option<Pictures>> = Mutex::new(None);
 
-/// Forgets the picture, if it belongs to this device
-fn drop_picture(device: Object) {
-    let picture = PICTURE
+/// Forgets the pictures, if they belong to this device
+unsafe fn give_back(device: Object) {
+    let pictures = PICTURES
         .lock()
         .unwrap()
-        .take_if(|picture| picture.device == device as usize);
+        .take_if(|pictures| pictures.device == device as usize);
+    let holds_device = pictures.is_some() && JUMPS.load(Relaxed);
     // Not while the lock is held: this leads to `release`
-    drop(picture);
+    drop(pictures);
+    if holds_device {
+        unsafe { original_release(device) };
+    }
+}
+
+/// How many references to this device belong to the overlay
+fn own_references(device: Object) -> u32 {
+    // The lock is taken while the pictures are being created
+    match PICTURES.try_lock().as_deref() {
+        Ok(Some(pictures)) if pictures.device == device as usize => {
+            pictures.surfaces.len() as u32 + u32::from(JUMPS.load(Relaxed))
+        }
+        _ => 0,
+    }
 }
 
 /// `jmp` and a distance
@@ -213,26 +236,38 @@ unsafe extern "system" fn create_device(
 unsafe extern "system" fn reset(this: Object, params: Params) -> i32 {
     type Method = unsafe extern "system" fn(Object, Params) -> i32;
     let ours = reset as *const () as usize;
-    // Otherwise there would be no reset
-    drop_picture(this);
-    unsafe { RESET.with_original(ours, |f| transmute::<usize, Method>(f)(this, params)) }
+    unsafe {
+        // Otherwise there would be no reset
+        give_back(this);
+        RESET.with_original(ours, |f| transmute::<usize, Method>(f)(this, params))
+    }
+}
+
+type CountMethod = unsafe extern "system" fn(Object) -> u32;
+
+/// Past the overlay itself
+unsafe fn original_release(this: Object) -> u32 {
+    let ours = release as *const () as usize;
+    unsafe { RELEASE.with_original(ours, |f| transmute::<usize, CountMethod>(f)(this)) }
 }
 
 /// The last program that lets go of the device takes it for gone, but the overlay still has its
-/// picture.
+/// pictures.
 unsafe extern "system" fn release(this: Object) -> u32 {
-    type Method = unsafe extern "system" fn(Object) -> u32;
-    let ours = release as *const () as usize;
+    let own = own_references(this);
     unsafe {
-        let left = RELEASE.with_original(ours, |f| transmute::<usize, Method>(f)(this));
-        let has_picture = |picture: &Picture| picture.device == this as usize;
-        // The lock is taken while the picture is being created
-        let only_ours = left == 1
-            && PICTURE
-                .try_lock()
-                .is_ok_and(|picture| picture.as_ref().is_some_and(has_picture));
-        if only_ours {
-            drop_picture(this);
+        if JUMPS.load(Relaxed) {
+            // That of Steam seems to do it like this: it takes a reference as any program does, but
+            // gives it back without coming here again
+            transmute::<usize, CountMethod>(*(*this).add(1))(this);
+            if original_release(this) == own + 1 && own > 0 {
+                give_back(this);
+            }
+            return original_release(this);
+        }
+        let left = original_release(this);
+        if left == own && own > 0 {
+            give_back(this);
             return 0;
         }
         left
@@ -244,26 +279,27 @@ unsafe fn draw_overlay(this: Object) -> Result<()> {
     unsafe {
         let raw = this.cast::<c_void>();
         let device = IDirect3DDevice9::from_raw_borrowed(&raw).expect("no device");
-        let mut picture = PICTURE.lock().unwrap();
-        if picture.is_none() {
-            let mut surface = None;
-            device.CreateOffscreenPlainSurface(
-                8,
-                8,
-                D3DFMT_X8R8G8B8,
-                D3DPOOL_DEFAULT,
-                &mut surface,
-                null_mut(),
-            )?;
-            *picture = surface.map(|surface| Picture {
+        let mut pictures = PICTURES.lock().unwrap();
+        if pictures.is_none() {
+            let mut surfaces = Vec::new();
+            for _ in 0..COUNT {
+                let mut surface = None;
+                let (format, pool, shared) = (D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, null_mut());
+                device.CreateOffscreenPlainSurface(8, 8, format, pool, &mut surface, shared)?;
+                surfaces.extend(surface);
+            }
+            *pictures = Some(Pictures {
                 device: this as usize,
-                surface,
+                surfaces,
             });
+            if JUMPS.load(Relaxed) {
+                forget(device.clone());
+            }
         }
-        if let Some(picture) = picture.as_ref() {
-            device.ColorFill(&picture.surface, null(), WHITE)?;
+        for surface in pictures.iter().flat_map(|pictures| &pictures.surfaces) {
+            device.ColorFill(surface, null(), WHITE)?;
         }
-        drop(picture);
+        drop(pictures);
 
         let back_buffer = device.GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO)?;
         let mut desc = Default::default();
