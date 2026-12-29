@@ -6,6 +6,7 @@
 //! There is also one change in the export table of `d3d9.dll`, see `replace_export`.
 
 use crate::winmm;
+use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_void;
@@ -13,8 +14,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::Mutex;
+use std::sync::Once;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::FreeLibrary;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_DATA_DIRECTORY;
@@ -32,6 +35,7 @@ use windows_sys::Win32::System::Memory::VirtualProtect;
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+use windows_sys::Win32::System::SystemServices::IMAGE_DOS_SIGNATURE;
 use windows_sys::Win32::System::SystemServices::IMAGE_EXPORT_DIRECTORY;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -111,30 +115,36 @@ pub unsafe fn exported(base: *mut u8, name: &CStr) -> usize {
 }
 
 /// Gives another address to a function that a module exports, for those who look for it from now on.
-/// Returns whether there is such a function.
+/// Returns whether that has worked.
 pub unsafe fn replace_export(base: *mut u8, name: &CStr, function: usize) -> bool {
     let place = exports(base).find(|export| export.0 == name);
-    if let Some((_, place)) = place {
-        write_pointer(place, function.wrapping_sub(base as usize));
-    }
-    place.is_some()
+    place.is_some_and(|(_, place)| write_pointer(place, function.wrapping_sub(base as usize)))
+}
+
+/// The headers of a loaded module. A program with a copy protection may have wiped them.
+unsafe fn headers<'a>(base: *const u8) -> Option<&'a IMAGE_NT_HEADERS32> {
+    let dos = (base as *const IMAGE_DOS_HEADER).as_ref()?;
+    let nt = base.offset(dos.e_lfanew as isize) as *const IMAGE_NT_HEADERS32;
+    (dos.e_magic == IMAGE_DOS_SIGNATURE).then(|| &*nt)
 }
 
 /// Where a table of a loaded module is
-unsafe fn directory(base: *mut u8, index: u16) -> IMAGE_DATA_DIRECTORY {
-    if base.is_null() {
-        return Default::default();
-    }
-    let dos = &*(base as *const IMAGE_DOS_HEADER);
-    let nt = &*(base.offset(dos.e_lfanew as isize) as *const IMAGE_NT_HEADERS32);
-    nt.OptionalHeader.DataDirectory[index as usize]
+unsafe fn directory(base: *const u8, index: u16) -> IMAGE_DATA_DIRECTORY {
+    let nt = headers(base);
+    nt.map_or_else(Default::default, |nt| {
+        nt.OptionalHeader.DataDirectory[index as usize]
+    })
 }
 
 /// Replacement for a function that the game looked up with `GetProcAddress`
 pub fn replacement_for(address: usize) -> Option<usize> {
+    // There may be a game that looks for a function whenever it needs it
+    static LOGGED: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
     let hooks = &SETUP.get()?.hooks;
     let (hook, _) = hooks.iter().find(|(_, original)| *original == address)?;
-    crate::log!("GetProcAddress: {}", hook.name.to_string_lossy());
+    if LOGGED.lock().unwrap().insert(address) {
+        crate::log!("GetProcAddress: {}", hook.name.to_string_lossy());
+    }
     Some(hook.replacement)
 }
 
@@ -153,15 +163,14 @@ pub fn hold<R>(module: HMODULE, run: impl FnOnce() -> R) -> Option<R> {
 /// Everything that is loaded into the process
 pub fn modules() -> impl Iterator<Item = HMODULE> {
     let mut modules: [HMODULE; 512] = [null_mut(); 512];
-    let mut bytes = 0;
-    unsafe {
-        K32EnumProcessModules(
-            GetCurrentProcess(),
-            modules.as_mut_ptr(),
-            size_of_val(&modules) as u32,
-            &mut bytes,
-        )
-    };
+    let (mut bytes, size) = (0, size_of_val(&modules) as u32);
+    // It may fail if another thread loads or unloads something in the middle of it
+    for _ in 0..10 {
+        let (process, list) = (unsafe { GetCurrentProcess() }, modules.as_mut_ptr());
+        if unsafe { K32EnumProcessModules(process, list, size, &mut bytes) } != 0 {
+            break;
+        }
+    }
     modules
         .into_iter()
         .take(bytes as usize / size_of::<HMODULE>())
@@ -256,22 +265,25 @@ pub unsafe fn runs_in(function: usize) -> String {
 pub fn module_path(module: HMODULE) -> PathBuf {
     let mut buf = [0u16; 1024];
     let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    with_long_names(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+    usual_path(&String::from_utf16_lossy(&buf[..len]))
 }
 
-/// Old installers write paths like `C:\PROGRA~1\GAME~1` into shortcuts and into the registry. Such a
+/// The same path as Windows shows it to people. Launchers may start a game by way of `\\?\C:\Games`, and
+/// old installers write paths like `C:\PROGRA~1\GAME~1` into shortcuts and into the registry. Such a
 /// path does not look like that of the folder of the game, although it may be the same.
-pub fn with_long_names(path: PathBuf) -> PathBuf {
-    let short = path.to_string_lossy();
-    if !short.contains('~') {
-        return path;
+pub fn usual_path(path: &str) -> PathBuf {
+    let is_drive = |path: &&str| path.as_bytes().get(1) == Some(&b':');
+    let path = path.strip_prefix(r"\\?\").filter(is_drive).unwrap_or(path);
+    let as_it_is = PathBuf::from(path);
+    if !path.contains('~') {
+        return as_it_is;
     }
-    let short = short.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let short = path.encode_utf16().chain([0]).collect::<Vec<_>>();
     let mut buf = [0u16; 1024];
     let size = buf.len() as u32;
     let len = unsafe { GetLongPathNameW(short.as_ptr(), buf.as_mut_ptr(), size) };
     if len == 0 || len > size {
-        return path;
+        return as_it_is;
     }
     PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))
 }
@@ -290,25 +302,28 @@ pub fn is_inside(path: &Path, dir: &Path) -> bool {
 /// Rewrites the import table of one loaded module. Returns the names of the replaced functions.
 pub unsafe fn patch_module(base: *mut u8, hooks: &[(Hook, usize)]) -> Vec<String> {
     let mut patched = Vec::new();
-    let directory = directory(base, IMAGE_DIRECTORY_ENTRY_IMPORT);
-    if directory.VirtualAddress == 0 {
+    let table = directory(base, IMAGE_DIRECTORY_ENTRY_IMPORT).VirtualAddress as usize;
+    let Some(nt) = headers(base).filter(|_| table != 0) else {
         return patched;
-    }
+    };
+    // Some linkers and packers leave nothing in the place of the names, or something that has no meaning.
+    // Windows does not look at what is outside of the module, either. An import by number is a value
+    // that is too large for a place in there.
+    let inside = nt.OptionalHeader.SizeOfHeaders as usize..nt.OptionalHeader.SizeOfImage as usize;
 
-    let mut desc = base.add(directory.VirtualAddress as usize) as *const IMAGE_IMPORT_DESCRIPTOR;
-    while (*desc).Name != 0 {
+    let mut desc = base.add(table) as *const IMAGE_IMPORT_DESCRIPTOR;
+    while (*desc).Name != 0 && (*desc).FirstThunk != 0 {
         let dll = CStr::from_ptr(base.add((*desc).Name as usize) as *const c_char);
-        let names_rva = (*desc).Anonymous.OriginalFirstThunk as usize;
+        let names = Some((*desc).Anonymous.OriginalFirstThunk as usize);
+        let names = names.filter(|names| inside.contains(names));
         let slots = base.add((*desc).FirstThunk as usize) as *mut usize;
 
         let mut i = 0;
         while *slots.add(i) != 0 {
             let slot = slots.add(i);
-            // The name is there only if the linker kept the name table and the import is not by
-            // ordinal
-            let name = (names_rva != 0)
-                .then(|| *(base.add(names_rva) as *const usize).add(i))
-                .filter(|entry| entry & 0x8000_0000 == 0)
+            let name = names
+                .map(|names| *(base.add(names) as *const usize).add(i))
+                .filter(|entry| inside.contains(entry))
                 .map(|entry| CStr::from_ptr(base.add(entry + 2) as *const c_char));
 
             for (hook, original) in hooks.iter().filter(|(hook, _)| same_name(hook.dll, dll)) {
@@ -316,8 +331,7 @@ pub unsafe fn patch_module(base: *mut u8, hooks: &[(Hook, usize)]) -> Vec<String
                     Some(name) => name == hook.name,
                     None => slot.read() == *original,
                 };
-                if found && *slot != hook.replacement {
-                    write_pointer(slot, hook.replacement);
+                if found && *slot != hook.replacement && write_pointer(slot, hook.replacement) {
                     patched.push(hook.name.to_string_lossy().into_owned());
                 }
             }
@@ -332,15 +346,22 @@ fn same_name(a: &CStr, b: &CStr) -> bool {
     a.to_bytes().eq_ignore_ascii_case(b.to_bytes())
 }
 
-/// Writes a pointer to read-only memory, such as an import table
-pub unsafe fn write_pointer(slot: *mut usize, value: usize) {
+/// Writes a pointer to read-only memory, such as an import table. Returns whether that has worked: a copy
+/// protection may forbid it, for example.
+pub unsafe fn write_pointer(slot: *mut usize, value: usize) -> bool {
     // The protection is for a whole page. Two threads that write there at the same time could take it
     // away from each other.
     static WRITING: Mutex<()> = Mutex::new(());
     let _turn = WRITING.lock().unwrap();
     let (page, size) = (slot as *const c_void, size_of::<usize>());
     let mut old = 0;
-    VirtualProtect(page, size, PAGE_EXECUTE_READWRITE, &mut old);
+    if VirtualProtect(page, size, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+        static LOGGED: Once = Once::new();
+        let error = GetLastError();
+        LOGGED.call_once(|| crate::log!("some functions cannot be replaced: error {error}"));
+        return false;
+    }
     *slot = value;
     VirtualProtect(page, size, old, &mut old);
+    true
 }
