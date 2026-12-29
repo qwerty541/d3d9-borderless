@@ -680,6 +680,18 @@ fn describe_screen() -> String {
     )
 }
 
+/// So many of them tell how fast the game is
+const ENOUGH_FRAMES: usize = 100;
+
+/// A machine that is busy with something else has slow frames, but the game is not a slow one if it has
+/// quick ones as well. So these are the times of most frames, and of a quarter of them.
+fn describe_speed(mut times: Vec<Duration>) -> String {
+    times.sort();
+    let ms = |place: usize| times[place].as_secs_f64() * 1000.0;
+    let (usual, quick) = (ms(times.len() / 2), ms(times.len() / 4));
+    format!("a frame takes {usual:.1} ms, and a quick one {quick:.1} ms")
+}
+
 fn main() {
     // Old games look at the clock like this, and that is why they need `winmm.dll`
     let start = unsafe { timeGetTime() };
@@ -698,11 +710,9 @@ fn main() {
         let begin = Instant::now();
         result = draw_frame();
         times.push(begin.elapsed());
-    }
-    // A machine that is busy with something else for a moment does not make the game a slow one
-    times.sort();
-    if let Some(usual) = times.get(times.len() / 2) {
-        println!("a frame takes {:.1} ms", usual.as_secs_f64() * 1000.0);
+        if times.len() == ENOUGH_FRAMES {
+            println!("{}", describe_speed(times.clone()));
+        }
     }
     println!(
         "drew {} frames, the last result is {:#010x}",

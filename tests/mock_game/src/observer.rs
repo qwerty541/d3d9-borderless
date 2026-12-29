@@ -8,6 +8,7 @@
 //! - `switch 1280x1024`: changes the mode, as another game in fullscreen does, `switch back`: brings
 //!   the old one back;
 //! - `pixel X Y`: the color of a point on the monitor, such as `ff0000`;
+//! - `window X Y`: which window is there, in case that something else gets in front of the game;
 //! - `cursor`: where the cursor is;
 //! - `visible`: whether it is visible. Without a mouse Windows does not show it before the first
 //!   `click`;
@@ -29,6 +30,7 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::thread::sleep;
 use std::time::Duration;
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
@@ -47,6 +49,10 @@ use windows::Win32::Graphics::Gdi::EnumDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::GetPixel;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::System::Threading::OpenProcess;
+use windows::Win32::System::Threading::PROCESS_NAME_WIN32;
+use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+use windows::Win32::System::Threading::QueryFullProcessImageNameA;
 use windows::Win32::UI::Input::KeyboardAndMouse::INPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::INPUT_0;
 use windows::Win32::UI::Input::KeyboardAndMouse::INPUT_KEYBOARD;
@@ -68,6 +74,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Error;
 use windows::core::PCSTR;
+use windows::core::PSTR;
 use windows::core::Result;
 use windows::core::s;
 
@@ -130,6 +137,38 @@ fn pixel(x: i32, y: i32) -> String {
         (color >> 8) as u8,
         (color >> 16) as u8
     )
+}
+
+/// The class, the title and the program of the window at this point, if there is any
+fn describe_window(x: i32, y: i32) -> String {
+    let mut process = 0;
+    let hwnd = unsafe {
+        let hwnd = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        GetWindowThreadProcessId(hwnd, Some(&mut process));
+        hwnd
+    };
+    if hwnd.is_invalid() {
+        return "nobody".to_string();
+    }
+    let class = text(|buf| unsafe { GetClassNameA(hwnd, buf) } as u32);
+    let title = text(|buf| unsafe { GetWindowTextA(hwnd, buf) } as u32);
+    let program = text(|buf| unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else {
+            return 0;
+        };
+        let (name, mut len) = (PSTR(buf.as_mut_ptr()), buf.len() as u32);
+        let result = QueryFullProcessImageNameA(process, PROCESS_NAME_WIN32, name, &mut len);
+        let _ = CloseHandle(process);
+        result.map_or(0, |()| len)
+    });
+    format!("{hwnd:?} of the class `{class}` with the title `{title}` from {program}")
+}
+
+/// A text that a function of Windows writes down. It returns the length.
+fn text(write: impl FnOnce(&mut [u8]) -> u32) -> String {
+    let mut buf = [0; 300];
+    let len = write(&mut buf) as usize;
+    String::from_utf8_lossy(&buf[..len]).replace(['\r', '\n'], " ")
 }
 
 fn send(inputs: &[INPUT]) {
@@ -334,6 +373,7 @@ fn main() {
             }
             "switch" => switch_mode(words[1]),
             "pixel" => Ok(pixel(number(1), number(2))),
+            "window" => Ok(describe_window(number(1), number(2))),
             "cursor" => cursor(),
             "visible" => is_cursor_visible(),
             "move" => move_cursor(number(1), number(2)),
