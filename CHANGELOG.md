@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The log has a line for the end of the game. If it is missing, the game has crashed or was ended by force.
+- The log has a last line for the end of the game, such as `game.exe has ended`. If it is missing, the game has crashed or was ended by force.
 
 ### Fixed
 
@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The DLL leaves the monitor alone if another program changes the display mode while the game is running, such as another game that you have switched to. It used to bring the old mode back, and took the screen away from that program. The window of the game fits the monitor again as soon as the mode has changed.
 - A game could crash at the start because of the DLL if the tables in its files are unusual, as those of old linkers and of some copy protections are. If there was an overlay as well, such as that of Steam, the two could go on calling each other forever.
 - The DLL works for a game in the root of a drive, too, such as `E:\game.exe`. It did not know there which modules belong to the game.
+- The log of a game stays if its launcher comes back when the game ends. The launcher began a new one if it is in the same folder and had loaded the DLL, too.
 - A game that covers several monitors at once could crash. It runs in regular fullscreen now, as without the DLL.
 - Games that do not want to wait while Direct3D is busy could get only half of their frames on the monitor.
 

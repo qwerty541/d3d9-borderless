@@ -685,8 +685,11 @@ resets the device. Then it draws black bars at the sides of its 4:3 picture, and
 "New game" is clicked. The game creates a device of 8x8 pixels with the desktop as the focus window, while the main one
 goes on drawing.
 
-Later versions write one more line in the end, `the game has ended`. Windows tells the DLL about that, but not if the
-game has crashed or was ended by force. Then the line is missing.
+Later versions write one more line in the end, `player.exe has ended`. Windows tells the DLL about that, but not if the
+game has crashed or was ended by force. Then the line is missing. The name is there because a launcher in the same
+folder may have loaded the DLL, too, and write to the same file. The lines of both stay if the second one starts within
+ten seconds after the last line of the first one: some launchers come back as soon as the game ends, and the log would
+only be about them otherwise.
 
 ## Tests
 

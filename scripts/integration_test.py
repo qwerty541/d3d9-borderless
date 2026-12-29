@@ -327,7 +327,7 @@ class Game:
         if not self.names:
             return
         log = self.log()
-        if not log.endswith("] the game has ended\n"):
+        if not log.endswith("] player.exe has ended\n"):
             fail(f"[{case}] the log ends too early", self.output())
         steps = [found[1] for found in self.find(r"step ([\w-]+)")]
         devices = sum(steps.count(name) for name in ("device", "tiny-device", "video"))
