@@ -39,6 +39,7 @@ use crate::owner::remember;
 use crate::owner::take_the_screen;
 use crate::owner::update;
 use crate::owner::view_of;
+use crate::pc;
 use crate::release::release;
 use crate::screen;
 use crate::screen::Mode;
@@ -353,6 +354,7 @@ pub unsafe fn create(
         clock: None,
     };
     iat::patch_game_modules();
+    pc::log_graphics_card(d3d, adapter);
     iat::log_foreign_modules();
     steam::find_overlay();
     log_go_between(d3d, &[("CreateDevice", direct3d::create_device::INDEX)]);

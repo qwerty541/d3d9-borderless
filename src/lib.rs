@@ -27,7 +27,8 @@
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
 //! - `winmm`: the second name of this DLL, which gets it into the game earlier;
-//! - `log`: the log file.
+//! - `log`: the log file;
+//! - `pc`: what the PC is like, for the log.
 //!
 //! `docs/technical-overview.md` explains how the parts work together.
 
@@ -51,6 +52,7 @@ mod log;
 mod messages;
 mod mouse;
 mod owner;
+mod pc;
 mod release;
 mod screen;
 mod steam;
@@ -120,6 +122,7 @@ unsafe fn begin(module: HMODULE) {
         exe.display(),
         if is_winmm { " as winmm.dll" } else { "" }
     );
+    log!("{}", pc::windows());
     let fixes = iat::compatibility_fixes();
     if !fixes.is_empty() {
         log!("Windows has fixes for this game: {}", fixes.join(", "));

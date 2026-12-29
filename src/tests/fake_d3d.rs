@@ -12,6 +12,7 @@
 use crate::com::Object;
 use crate::d3d9;
 use crate::d3d9::A8R8G8B8;
+use crate::d3d9::AdapterIdentifier;
 use crate::d3d9::DO_NOT_WAIT;
 use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
@@ -285,6 +286,7 @@ fn methods_of(kind: &Kind) -> Methods {
         Kind::Direct3D => &[
             (0, query_interface as *const ()),
             (2, release as *const ()),
+            (5, get_adapter_identifier as *const ()),
             (8, get_adapter_display_mode as *const ()),
             (10, check_device_format as *const ()),
             (15, get_adapter_monitor as *const ()),
@@ -530,6 +532,15 @@ unsafe extern "system" fn check_device_format(
 ) -> HRESULT {
     let arguments = [adapter, kind, adapter_format, usage, resource, format];
     write_down(this, Call::CheckDeviceFormat(arguments));
+    INVALID_CALL
+}
+
+unsafe extern "system" fn get_adapter_identifier(
+    _: Object,
+    _: u32,
+    _: u32,
+    _: *mut AdapterIdentifier,
+) -> HRESULT {
     INVALID_CALL
 }
 
