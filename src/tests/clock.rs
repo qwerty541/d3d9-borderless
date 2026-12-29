@@ -276,6 +276,9 @@ fn monitor_of_windows_is_a_clock() {
     let clock = (0..100).find_map(|_| {
         *KNOWN.lock().unwrap() = None;
         let clock = unsafe { Clock::of(primary_monitor().0) };
+        // Wine knows the refresh rate as well
+        let of_a_monitor = Duration::from_millis(2)..Duration::from_millis(50);
+        assert!(of_a_monitor.contains(&clock.period), "{:?}", clock.period);
         clock.tick.map(|_| clock)
     });
     assert_eq!(clock.is_some(), is_possible);

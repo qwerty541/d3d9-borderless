@@ -817,7 +817,7 @@ fn game_does_not_clip_the_cursor_of_a_borderless_window() {
 fn every_hook_is_for_an_existing_function() {
     let mut replacements = BTreeSet::new();
     for hook in screen::hooks() {
-        assert_ne!(hook.original(), 0, "{:?} in {:?}", hook.name, hook.dll);
+        assert_ne!(hook.original, 0, "{:?} in {:?}", hook.name, hook.dll);
         assert!(replacements.insert(hook.replacement), "{:?}", hook.name);
     }
     assert!(replacements.len() > 30, "only {}", replacements.len());
@@ -825,11 +825,7 @@ fn every_hook_is_for_an_existing_function() {
 
 /// The DLL as in a game that has nothing to patch. One function has a replacement.
 fn start() {
-    let hook = Hook {
-        dll: c"kernel32.dll",
-        name: c"Beep",
-        replacement: 0xBEEB,
-    };
+    let hook = Hook::new(c"kernel32.dll", c"Beep", 0xBEEB as *const ());
     iat::init(Path::new(r"C:\nowhere"), vec![hook]);
 }
 

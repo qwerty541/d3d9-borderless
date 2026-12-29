@@ -147,8 +147,9 @@ The folder is compared by its long name, because an old shortcut may start the g
 without the prefix `\\?\` that a launcher may use.
 
 An import is recognized by its name. If the module keeps no names or imports by number, the address in the table is
-compared with that of the real function. `GetProcAddress` is replaced as well, so a game that looks functions up by
-name gets the replacements too.
+compared with that of the real function. `Direct3DCreate9` has two of them: a module that Windows has connected with
+`d3d9.dll` before the DLL [changed the export table](#overlays) still has the other one. `GetProcAddress` is replaced as
+well, so a game that looks functions up by name gets the replacements too.
 
 Not every table is as tidy as those of a modern linker. The old linkers of Borland and the tools that pack or protect a
 program may leave anything in the place of the names. The loader of Windows ignores what leads out of the module, and

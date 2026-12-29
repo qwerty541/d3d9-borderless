@@ -60,7 +60,7 @@ use windows_sys::core::BOOL;
 pub fn hooks() -> Vec<Hook> {
     macro_rules! table {
         ($($dll:literal: $($name:literal => $new:path),+ $(,)?;)+) => {
-            vec![$($(Hook { dll: $dll, name: $name, replacement: $new as *const () as usize }),+),+]
+            vec![$($(Hook::new($dll, $name, $new as *const ())),+),+]
         };
     }
     table! {
