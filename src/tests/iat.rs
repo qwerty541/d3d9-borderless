@@ -11,7 +11,7 @@ use crate::iat::modules;
 use crate::iat::patch_module;
 use crate::iat::replace_export;
 use crate::iat::runs_in;
-use crate::iat::with_long_names;
+use crate::iat::usual_path;
 use crate::iat::write_pointer;
 use std::env;
 use std::ffi::CStr;
@@ -30,9 +30,11 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 use windows_sys::Win32::System::Memory::MEM_COMMIT;
+use windows_sys::Win32::System::Memory::MEM_RESERVE;
 use windows_sys::Win32::System::Memory::PAGE_READONLY;
 use windows_sys::Win32::System::Memory::VirtualAlloc;
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+use windows_sys::Win32::System::SystemServices::IMAGE_DOS_SIGNATURE;
 use windows_sys::Win32::System::SystemServices::IMAGE_EXPORT_DIRECTORY;
 use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
 use windows_sys::s;
@@ -60,8 +62,17 @@ impl Image {
             memory: vec![0; 2048],
             used: 1024,
         };
-        unsafe { (*(image.base() as *mut IMAGE_DOS_HEADER)).e_lfanew = 0x40 };
+        unsafe {
+            let dos = &mut *(image.base() as *mut IMAGE_DOS_HEADER);
+            (dos.e_magic, dos.e_lfanew) = (IMAGE_DOS_SIGNATURE, 0x40);
+            let header = &mut (*image.headers()).OptionalHeader;
+            (header.SizeOfHeaders, header.SizeOfImage) = (1024, 8192);
+        }
         image
+    }
+
+    fn headers(&mut self) -> *mut IMAGE_NT_HEADERS32 {
+        unsafe { self.base().add(0x40) as *mut IMAGE_NT_HEADERS32 }
     }
 
     fn base(&mut self) -> *mut u8 {
@@ -143,11 +154,14 @@ impl Image {
     }
 
     fn set_directory(&mut self, index: u16, address: u32) {
-        unsafe {
-            let nt = self.base().add(0x40) as *mut IMAGE_NT_HEADERS32;
-            let directories = &mut (*nt).OptionalHeader.DataDirectory;
-            directories[index as usize].VirtualAddress = address;
-        }
+        let header = unsafe { &mut (*self.headers()).OptionalHeader };
+        header.DataDirectory[index as usize].VirtualAddress = address;
+    }
+
+    fn import_table(&mut self) -> *mut IMAGE_IMPORT_DESCRIPTOR {
+        let header = unsafe { &(*self.headers()).OptionalHeader };
+        let table = header.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT as usize].VirtualAddress;
+        unsafe { self.base().add(table as usize) as *mut IMAGE_IMPORT_DESCRIPTOR }
     }
 
     fn values(&self, addresses: &[u32]) -> Vec<u32> {
@@ -235,6 +249,52 @@ fn module_without_imports_is_fine() {
     assert!(Image::new().patch().is_empty());
 }
 
+/// The linkers of Borland, for one, and those who pack or protect a program leave tables that only make
+/// sense to Windows, which goes by the addresses then
+#[test]
+fn strange_tables_do_no_harm() {
+    let imports: [(&str, &[(Import, usize)]); 2] = [
+        ("user32.dll", &[(Name("GetCursorPos"), 0x11)]),
+        ("kernel32.dll", &[(Name("LoadLibraryA"), 0x13)]),
+    ];
+    // The places of the names: in the headers, right behind the module, and nowhere near it
+    for names in [4, 8192, 0x7000_0000] {
+        let mut image = Image::new();
+        let slots = image.import(&imports, true);
+        let first = image.import_table();
+        unsafe { (*first).Anonymous.OriginalFirstThunk = names };
+        assert_eq!(image.patch(), ["GetCursorPos", "LoadLibraryA"]);
+        assert_eq!(image.values(&slots), [0xA1, 0xA3]);
+    }
+
+    // The same for a single name
+    for name in [4, 8192, 0x7000_0000] {
+        let mut image = Image::new();
+        let slots = image.import(&imports, true);
+        let names = unsafe { (*image.import_table()).Anonymous.OriginalFirstThunk };
+        image.memory[names as usize / 4] = name;
+        assert_eq!(image.patch(), ["GetCursorPos", "LoadLibraryA"]);
+        assert_eq!(image.values(&slots), [0xA1, 0xA3]);
+    }
+
+    // For Windows the table ends here, too
+    let mut image = Image::new();
+    let slots = image.import(&imports, true);
+    unsafe { (*image.import_table().add(1)).FirstThunk = 0 };
+    assert_eq!(image.patch(), ["GetCursorPos"]);
+    assert_eq!(image.values(&slots), [0xA1, 0x13]);
+
+    // Somebody has wiped the headers
+    let mut image = Image::new();
+    let slots = image.import(&imports, true);
+    unsafe {
+        let dos = &mut *(image.base() as *mut IMAGE_DOS_HEADER);
+        (dos.e_magic, dos.e_lfanew) = (0, 0x7000_0000);
+    }
+    assert!(image.patch().is_empty());
+    assert_eq!(image.values(&slots), [0x11, 0x13]);
+}
+
 /// The functions are in another order than their names, and one of them has none
 #[test]
 fn export_gets_another_address() {
@@ -309,12 +369,33 @@ fn short_names_mean_the_same_folder() {
     let mut buf = [0u16; 512];
     let len = unsafe { GetShortPathNameW(path.as_ptr(), buf.as_mut_ptr(), 512) } as usize;
     let short = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
-    let expected = with_long_names(long);
+    let usual = |path: &Path| usual_path(&path.to_string_lossy());
+    let expected = usual(&long);
     assert!(expected.ends_with("A folder of the game with a long name"));
-    assert_eq!(with_long_names(short.clone()), expected, "from {short:?}");
+    assert_eq!(usual(&short), expected, "from {short:?}");
 
     for path in [r"C:\nowhere\GAME~1", r"C:\nowhere\Some Game"] {
-        assert_eq!(with_long_names(path.into()), Path::new(path));
+        assert_eq!(usual_path(path), Path::new(path));
+    }
+}
+
+/// Windows does not touch such a path, so a program can have names that are too long or too strange
+#[test]
+fn prefix_of_a_path_means_the_same_folder() {
+    let own = module_path(null_mut());
+    let verbatim = fs::canonicalize(&own).unwrap();
+    let verbatim = verbatim.to_string_lossy();
+    assert!(verbatim.starts_with(r"\\?\"), "{verbatim}");
+    let text = |path: &Path| path.to_string_lossy().to_lowercase();
+    assert_eq!(text(&usual_path(&verbatim)), text(&own));
+
+    // Without the prefix nobody would find these
+    for path in [
+        r"\\?\Volume{0}\Games",
+        r"\\?\UNC\server\Games",
+        r"\\server\Games",
+    ] {
+        assert_eq!(usual_path(path), Path::new(path));
     }
 }
 
@@ -346,6 +427,18 @@ fn threads_can_write_into_the_same_page() {
     threads.into_iter().for_each(|t| t.join().unwrap());
     let values = unsafe { *(slots as *const [usize; 2]) };
     assert_eq!(values, [19_999; 2]);
+}
+
+/// This memory belongs to nobody
+#[test]
+fn place_that_cannot_be_changed_is_left_alone() {
+    unsafe {
+        let page = VirtualAlloc(null(), 4096, MEM_RESERVE, PAGE_READONLY);
+        assert!(!write_pointer(page as *mut usize, 1));
+        let page = VirtualAlloc(page, 4096, MEM_COMMIT, PAGE_READONLY);
+        assert!(write_pointer(page as *mut usize, 1));
+        assert_eq!(*(page as *const usize), 1);
+    }
 }
 
 #[test]

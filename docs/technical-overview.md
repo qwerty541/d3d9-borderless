@@ -51,7 +51,7 @@ file name is not on the list of [known DLLs](https://learn.microsoft.com/en-us/w
 which are always taken from the system. A file next to the `.exe` therefore gets loaded instead of the system one, even
 when the module that asks for it is a plug-in in a subfolder.
 
-The DLL has to look like the real one, so it exports the same functions. `Direct3DCreate9` is wrapped. The other ten go
+The DLL has to look like the real one, so it exports the same functions. `Direct3DCreate9` is wrapped. All others go
 straight to the system library, which is loaded by its full path (see `real()` in `lib.rs`).
 
 `DllMain` does as little as possible, because Windows holds the loader lock while it runs. It opens the log file, turns
@@ -143,11 +143,17 @@ Modules come and go, so the tables are patched
 - after every `LoadLibrary*` of the game, because engines load renderers and plug-ins at run time;
 - in `CreateDevice`, in case something was loaded in another way.
 
-The folder is compared by its long name, because an old shortcut may start the game from `C:\PROGRA~1\GAME~1`.
+The folder is compared by its long name, because an old shortcut may start the game from `C:\PROGRA~1\GAME~1`, and
+without the prefix `\\?\` that a launcher may use.
 
 An import is recognized by its name. If the module keeps no names or imports by number, the address in the table is
 compared with that of the real function. `GetProcAddress` is replaced as well, so a game that looks functions up by
 name gets the replacements too.
+
+Not every table is as tidy as those of a modern linker. The old linkers of Borland and the tools that pack or protect a
+program may leave anything in the place of the names. The loader of Windows ignores what leads out of the module, and
+the DLL has to do the same, or it would crash the game before the first instruction. It also leaves a module alone
+whose headers have been wiped, and an entry that cannot be written.
 
 | Function | What the game gets |
 | --- | --- |

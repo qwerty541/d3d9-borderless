@@ -93,6 +93,7 @@ of some old programs.
 | `ok, the device is windowed` | Direct3D has accepted the borderless window. The size of the back buffer is on the same line: it is that of the monitor, whatever the resolution of the game is |
 | `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
 | `a regular window, left alone` | The game runs in a window. The [option](#options) `-d3d9-borderless` lets that window cover the monitor |
+| `some functions cannot be replaced` | Something in the game, such as a copy protection, does not let the DLL do its work. The game may go on as if the DLL were not there |
 | `the device is lost for now` | Direct3D cannot draw at the moment, for example because another program changes the display mode. The game is going to try it again |
 | `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
 | `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse, and whether the cursor of Windows is visible |

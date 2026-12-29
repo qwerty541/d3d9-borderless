@@ -257,6 +257,9 @@ macro_rules! forward {
 forward! {
     Direct3DCreate9Ex(sdk: u32, out: *mut *mut c_void) -> HRESULT = c"Direct3DCreate9Ex";
     Direct3DShaderValidatorCreate9() -> *mut c_void = c"Direct3DShaderValidatorCreate9";
+    PSGPError(device: *mut c_void, error: u32, value: u32) -> () = c"PSGPError";
+    PSGPSampleTexture(device: *mut c_void, stage: u32, places: *const c_void, count: u32, colors: *mut c_void) -> () = c"PSGPSampleTexture";
+    DebugSetLevel() -> () = c"DebugSetLevel";
     DebugSetMute() -> () = c"DebugSetMute";
     D3DPERF_BeginEvent(color: u32, name: *const u16) -> i32 = c"D3DPERF_BeginEvent";
     D3DPERF_EndEvent() -> i32 = c"D3DPERF_EndEvent";

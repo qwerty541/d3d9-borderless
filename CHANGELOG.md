@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Games react to the mouse as soon as they should, even if the PC is very busy at the moment when they start. The DLL could take the monitor for one that it cannot wait for, and frames arrived one picture later until the next start.
 - The picture comes back after a video, if a game or one of its libraries plays the video with a Direct3D device of its own. From then on the picture used to be black, or it did not move any more.
+- A game could crash at the start because of the DLL if the tables in its files are unusual, as those of old linkers and of some copy protections are.
 
 ## v0.2.0 (29.12.2026)
 
