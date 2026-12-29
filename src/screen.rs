@@ -118,28 +118,57 @@ pub fn hooks() -> Vec<Hook> {
 
 // --- Display mode --------------------------------------------------------------------------------
 
+/// A display mode that the game has asked for
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mode {
+    pub size: (i32, i32),
+    /// The refresh rate, unless the game leaves it to Windows
+    pub rate: Option<u32>,
+}
+
+impl Mode {
+    /// Windows takes a rate of 0 or 1 for whatever the monitor likes best. Those below 50 are for films. A
+    /// game may ask for one if it takes the first mode from the list that has the right size, but
+    /// nobody wants to play like that.
+    pub fn new(size: (i32, i32), rate: u32) -> Self {
+        let rate = Some(rate).filter(|&rate| rate >= 50);
+        Self { size, rate }
+    }
+
+    /// The refresh rate that the game finds if this is the real one. A monitor cannot be faster than it
+    /// is, but the game waits if it is too fast, see `clock`.
+    pub fn rate_on(self, real: u32) -> u32 {
+        self.rate.map_or(real, |rate| rate.min(real))
+    }
+}
+
 /// The mode that the game believes to be current, if it is not the one of the desktop
-static GAME_MODE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static GAME_MODE: Mutex<Option<Mode>> = Mutex::new(None);
 
 /// The mode that a fullscreen device has brought along, as long as there is one
-static DEVICE_MODE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static DEVICE_MODE: Mutex<Option<Mode>> = Mutex::new(None);
 
-/// The mode that a windowed device has to be as large as to cover the whole screen, if it is not the
-/// one of the desktop. Either the game asked for this mode, or the monitor was switched to it before
-/// this DLL was loaded.
+/// The size that a windowed device needs to cover the whole screen, if it is not that of the desktop.
+/// Either the game has asked for this mode, or the monitor was switched to it before this DLL was
+/// loaded.
 pub fn game_mode() -> Option<(i32, i32)> {
     let known = *GAME_MODE.lock().unwrap();
-    known.or_else(switched_mode)
+    known.or_else(switched_mode).map(|mode| mode.size)
 }
 
 /// The display mode in the eyes of the game, if it is not the one of the desktop
-pub fn visible_mode() -> Option<(i32, i32)> {
+pub fn visible_mode() -> Option<Mode> {
     let of_device = *DEVICE_MODE.lock().unwrap();
     of_device.or_else(|| *GAME_MODE.lock().unwrap())
 }
 
+/// The refresh rate that the game has asked for together with its mode
+pub fn refresh_rate() -> Option<u32> {
+    visible_mode()?.rate
+}
+
 /// A fullscreen device changes the display mode for as long as it is there
-pub unsafe fn set_device_mode(mode: Option<(i32, i32)>) {
+pub unsafe fn set_device_mode(mode: Option<Mode>) {
     believe(|| *DEVICE_MODE.lock().unwrap() = mode);
 }
 
@@ -159,74 +188,82 @@ unsafe fn believe(change: impl FnOnce()) {
     }
 }
 
-/// The current mode of the monitor, if it differs from the one saved in the system
-fn switched_mode() -> Option<(i32, i32)> {
+/// The current mode of the monitor, if it is not as large as the one saved in the system
+fn switched_mode() -> Option<Mode> {
     let read = |which| {
         let mut mode = DEVMODEW {
             dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
         let ok = unsafe { Gdi::EnumDisplaySettingsW(null(), which, &mut mode) } != 0;
-        ok.then_some((mode.dmPelsWidth as i32, mode.dmPelsHeight as i32))
+        let size = (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32);
+        ok.then_some(Mode::new(size, mode.dmDisplayFrequency))
     };
     let now = read(Gdi::ENUM_CURRENT_SETTINGS)?;
     let saved = read(Gdi::ENUM_REGISTRY_SETTINGS)?;
-    (now != saved).then_some(now)
+    (now.size != saved.size).then_some(now)
 }
 
 /// Undoes a mode change made before this DLL was loaded, by a launcher for example. The game goes
 /// on believing in that mode, as if it had asked for it: later calls of `Reset` rely on that.
 pub unsafe fn restore_desktop_mode() {
-    if let Some((w, h)) = switched_mode() {
+    if let Some(mode) = switched_mode() {
+        let (w, h) = mode.size;
         crate::log!("the monitor is already in {w}x{h}, restoring the desktop mode");
-        GAME_MODE.lock().unwrap().get_or_insert((w, h));
+        GAME_MODE.lock().unwrap().get_or_insert(mode);
         Gdi::ChangeDisplaySettingsW(null(), 0);
     }
 }
 
 /// Reports success without touching the monitor
-unsafe fn pretend(function: &str, mode: Option<(u32, u32)>, flags: u32) -> i32 {
+unsafe fn pretend(function: &str, mode: Option<Mode>, flags: u32) -> i32 {
     match mode {
-        Some((w, h)) => crate::log!("{function}: {w}x{h} requested (flags {flags:#x}), ignored"),
+        Some(Mode { size: (w, h), rate }) => {
+            let rate = rate.map_or(String::new(), |rate| format!(", {rate} Hz"));
+            crate::log!("{function}: {w}x{h} requested (flags {flags:#x}{rate}), ignored");
+        }
         None => crate::log!("{function}: original mode requested, nothing to restore"),
     }
-    let mode = match mode {
-        // Only the refresh rate or the colour depth changes
-        Some((0, _) | (_, 0)) => return DISP_CHANGE_SUCCESSFUL,
-        mode => mode.map(|(w, h)| (w as i32, h as i32)),
-    };
-    if flags & Gdi::CDS_TEST == 0 {
+    // Without a size only the refresh rate or the colour depth changes
+    let has_size = mode.is_none_or(|mode| mode.size.0 != 0 && mode.size.1 != 0);
+    if has_size && flags & Gdi::CDS_TEST == 0 {
         believe(|| {
             *DEVICE_MODE.lock().unwrap() = None;
             *GAME_MODE.lock().unwrap() = mode;
-            if let Some(size) = mode {
-                window::change_mode(size);
+            if let Some(mode) = mode {
+                window::change_mode(mode.size);
             }
         });
     }
     DISP_CHANGE_SUCCESSFUL
 }
 
-/// The size that a mode asks for. Windows does not look at a value that is not mentioned in the fields.
-macro_rules! size {
+/// What the game asks for. Windows does not look at a value that is not mentioned in the fields.
+macro_rules! wanted {
     ($mode:expr) => {
         $mode.as_ref().map(|mode| {
             let has = |field| mode.dmFields & field != 0;
-            if has(Gdi::DM_PELSWIDTH) && has(Gdi::DM_PELSHEIGHT) {
-                (mode.dmPelsWidth, mode.dmPelsHeight)
+            let size = if has(Gdi::DM_PELSWIDTH) && has(Gdi::DM_PELSHEIGHT) {
+                (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32)
             } else {
                 (0, 0)
-            }
+            };
+            let rate = if has(Gdi::DM_DISPLAYFREQUENCY) {
+                mode.dmDisplayFrequency
+            } else {
+                0
+            };
+            Mode::new(size, rate)
         })
     };
 }
 
 pub unsafe extern "system" fn change_display_settings_a(mode: *const DEVMODEA, flags: u32) -> i32 {
-    pretend("ChangeDisplaySettingsA", size!(mode), flags)
+    pretend("ChangeDisplaySettingsA", wanted!(mode), flags)
 }
 
 pub unsafe extern "system" fn change_display_settings_w(mode: *const DEVMODEW, flags: u32) -> i32 {
-    pretend("ChangeDisplaySettingsW", size!(mode), flags)
+    pretend("ChangeDisplaySettingsW", wanted!(mode), flags)
 }
 
 pub unsafe extern "system" fn change_display_settings_ex_a(
@@ -236,7 +273,7 @@ pub unsafe extern "system" fn change_display_settings_ex_a(
     flags: u32,
     _: *const c_void,
 ) -> i32 {
-    pretend("ChangeDisplaySettingsExA", size!(mode), flags)
+    pretend("ChangeDisplaySettingsExA", wanted!(mode), flags)
 }
 
 pub unsafe extern "system" fn change_display_settings_ex_w(
@@ -246,25 +283,25 @@ pub unsafe extern "system" fn change_display_settings_ex_w(
     flags: u32,
     _: *const c_void,
 ) -> i32 {
-    pretend("ChangeDisplaySettingsExW", size!(mode), flags)
+    pretend("ChangeDisplaySettingsExW", wanted!(mode), flags)
 }
 
-/// The size of a monitor in the eyes of the game, if it is not the real one. There can be more than
+/// The mode of a monitor in the eyes of the game, if it is not the real one. There can be more than
 /// one monitor, and this one has its upper left corner here.
-fn visible_size((left, top): (i32, i32)) -> Option<(i32, i32)> {
+fn visible_mode_at((left, top): (i32, i32)) -> Option<Mode> {
     let switched = window::current().map_or((0, 0), |view| (view.monitor.left, view.monitor.top));
     visible_mode().filter(|_| switched == (left, top))
 }
 
 /// The same for a monitor that is known by its handle
-pub fn visible_size_of(monitor: HMONITOR) -> Option<(i32, i32)> {
+pub fn visible_mode_of(monitor: HMONITOR) -> Option<Mode> {
     let rect = window::monitor_rect(monitor)?;
-    visible_size((rect.left, rect.top))
+    visible_mode_at((rect.left, rect.top))
 }
 
 /// Makes the rectangle of a monitor as large as the game believes the monitor to be
 fn shrink(monitor: &mut RECT) {
-    if let Some((w, h)) = visible_size((monitor.left, monitor.top)) {
+    if let Some(Mode { size: (w, h), .. }) = visible_mode_at((monitor.left, monitor.top)) {
         (monitor.right, monitor.bottom) = (monitor.left + w, monitor.top + h);
     }
 }
@@ -276,8 +313,10 @@ macro_rules! patch_current_mode {
         if ok != 0 && $which == Gdi::ENUM_CURRENT_SETTINGS {
             let mode = &mut *$mode;
             let corner = mode.Anonymous1.Anonymous2.dmPosition;
-            if let Some((w, h)) = visible_size((corner.x, corner.y)) {
+            if let Some(visible) = visible_mode_at((corner.x, corner.y)) {
+                let (w, h) = visible.size;
                 (mode.dmPelsWidth, mode.dmPelsHeight) = (w as u32, h as u32);
+                mode.dmDisplayFrequency = visible.rate_on(mode.dmDisplayFrequency);
             }
         }
         ok
@@ -322,7 +361,7 @@ pub unsafe extern "system" fn enum_display_settings_ex_w(
 
 pub unsafe extern "system" fn get_system_metrics(index: SYSTEM_METRICS_INDEX) -> i32 {
     let real = user32::GetSystemMetrics(index);
-    let Some((w, h)) = visible_size((0, 0)) else {
+    let Some(Mode { size: (w, h), .. }) = visible_mode_at((0, 0)) else {
         return real;
     };
     match index {
@@ -400,6 +439,11 @@ pub unsafe extern "system" fn get_device_caps(dc: HDC, index: i32) -> i32 {
     let size = match index as u32 {
         Gdi::HORZRES | Gdi::DESKTOPHORZRES => SM_CXSCREEN,
         Gdi::VERTRES | Gdi::DESKTOPVERTRES => SM_CYSCREEN,
+        // It is zero for a printer
+        Gdi::VREFRESH => {
+            let mode = visible_mode_at((0, 0));
+            return mode.map_or(real, |mode| mode.rate_on(real as u32) as i32);
+        }
         _ => return real,
     };
     // A printer has a size as well, but another one

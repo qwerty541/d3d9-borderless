@@ -2,6 +2,7 @@
 //! windows and of the messages that the game gets.
 
 use crate::screen;
+use crate::screen::Mode;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
@@ -709,7 +710,7 @@ fn game_does_not_hear_about_the_mode_of_the_desktop() {
     let truth = (32, pack(1920, 1080));
     let tell = || unsafe { SendMessageA(game.0, WM_DISPLAYCHANGE, truth.0, truth.1) };
     game.enter((800, 600));
-    unsafe { screen::set_device_mode(Some((800, 600))) };
+    unsafe { screen::set_device_mode(Some(Mode::new((800, 600), 0))) };
     tell();
     assert_eq!(game.received(WM_DISPLAYCHANGE), [(32, pack(800, 600))]);
 

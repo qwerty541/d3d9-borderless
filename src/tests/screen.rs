@@ -32,16 +32,23 @@ use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
 use windows_sys::Win32::Graphics::Gdi::DM_BITSPERPEL;
+use windows_sys::Win32::Graphics::Gdi::DM_DISPLAYFREQUENCY;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows_sys::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
+use windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsA;
+use windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsExA;
+use windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsExW;
+use windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsW;
 use windows_sys::Win32::Graphics::Gdi::GetDC;
+use windows_sys::Win32::Graphics::Gdi::GetDeviceCaps;
 use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::HORZRES;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::VERTRES;
+use windows_sys::Win32::Graphics::Gdi::VREFRESH;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -175,6 +182,44 @@ pub fn sizes_of_the_screen() -> Vec<(&'static str, (i32, i32))> {
     ]
 }
 
+/// The refresh rate of the first monitor by all the ways to ask Windows for that: what the game gets, and
+/// what there really is
+pub fn refresh_rates_of_the_screen() -> Vec<(&'static str, u32, u32)> {
+    macro_rules! current_mode {
+        ($ours:ident, $real:ident, $empty:expr $(, $flags:expr)?) => {{
+            let [mut ours, mut real] = [$empty; 2];
+            let which = ENUM_CURRENT_SETTINGS;
+            assert_ne!(unsafe { $ours(null(), which, &mut ours $(, $flags)?) }, 0);
+            assert_ne!(unsafe { $real(null(), which, &mut real $(, $flags)?) }, 0);
+            (stringify!($real), ours.dmDisplayFrequency, real.dmDisplayFrequency)
+        }};
+    }
+    let (empty_a, empty_w) = (mode_a(0, 0), mode_w(0, 0));
+    let caps = unsafe {
+        let (dc, index) = (GetDC(null_mut()), VREFRESH as i32);
+        let rates = (get_device_caps(dc, index), GetDeviceCaps(dc, index));
+        ReleaseDC(null_mut(), dc);
+        ("GetDeviceCaps", rates.0 as u32, rates.1 as u32)
+    };
+    vec![
+        caps,
+        current_mode!(enum_display_settings_a, EnumDisplaySettingsA, empty_a),
+        current_mode!(enum_display_settings_w, EnumDisplaySettingsW, empty_w),
+        current_mode!(
+            enum_display_settings_ex_a,
+            EnumDisplaySettingsExA,
+            empty_a,
+            0
+        ),
+        current_mode!(
+            enum_display_settings_ex_w,
+            EnumDisplaySettingsExW,
+            empty_w,
+            0
+        ),
+    ]
+}
+
 /// Whatever the game asks, the answer is this one
 #[track_caller]
 fn expect_screen(expected: (i32, i32)) {
@@ -213,6 +258,42 @@ fn mode_changes_only_in_the_eyes_of_the_game() {
     unsafe { change_display_settings_ex_w(null(), null(), null_mut(), 0, null()) };
     assert_eq!(screen::game_mode(), None);
     expect_screen(real);
+}
+
+/// A game may count the pictures of the monitor to know how much time has gone by
+#[test]
+fn refresh_rate_is_the_one_that_the_game_has_asked_for() {
+    let _guard = exclusive();
+    let size = DM_PELSWIDTH | DM_PELSHEIGHT;
+    let with_rate = size | DM_DISPLAYFREQUENCY;
+    // There may be a monitor that shows less than 50 pictures per second, but none shows 10000
+    for (fields, rate, expected) in [
+        (with_rate, 50, Some(50)),
+        // The rate does not count if it is not among the fields
+        (size, 50, None),
+        (with_rate, 10_000, None),
+        // Nobody wants to play a game like a film
+        (with_rate, 24, None),
+        // Both stand for whatever Windows likes best
+        (with_rate, 0, None),
+        (with_rate, 1, None),
+    ] {
+        let mode = DEVMODEA {
+            dmFields: fields,
+            dmDisplayFrequency: rate,
+            ..mode_a(1024, 768)
+        };
+        unsafe { change_display_settings_a(&mode, CDS_FULLSCREEN) };
+        for (function, found, real) in refresh_rates_of_the_screen() {
+            // Zero or one means here that Windows does not know it
+            let expected = expected.unwrap_or(real).min(real);
+            assert_eq!(found, expected, "{function}: {rate}");
+        }
+        unsafe { change_display_settings_a(null(), 0) };
+        for (function, found, real) in refresh_rates_of_the_screen() {
+            assert_eq!(found, real, "{function}");
+        }
+    }
 }
 
 /// The answers that are not about the size of the screen are none of our business

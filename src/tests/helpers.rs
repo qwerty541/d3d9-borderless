@@ -11,6 +11,7 @@ use crate::device::EXPAND_WINDOWS;
 use crate::screen;
 use crate::steam::IS_USING_MOUSE;
 use crate::steam::overlay_has_been_closed;
+use crate::tests::clock::WITHOUT_TICK;
 use crate::window;
 use crate::window::Role;
 use crate::window::View;
@@ -70,7 +71,7 @@ pub fn start_over() {
     HIDE.store(false, Relaxed);
     IS_USING_MOUSE.store(0, Relaxed);
     overlay_has_been_closed();
-    set_clock(None);
+    set_clock(WITHOUT_TICK);
     device::start_over();
     unsafe {
         window::leave();
@@ -95,8 +96,8 @@ pub fn for_any<S: Strategy>(inputs: S, test: impl Fn(S::Value)) {
     }
 }
 
-/// What the DLL knows about the monitor. Without a clock it leaves the waiting to Direct3D.
-pub fn set_clock(clock: Option<Clock>) {
+/// What the DLL knows about the monitor
+pub fn set_clock(clock: Clock) {
     let monitor = primary_monitor().0 as usize;
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     *known = Some((monitor, clock));

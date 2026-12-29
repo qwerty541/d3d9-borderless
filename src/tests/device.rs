@@ -21,6 +21,8 @@ use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
 use crate::tests::clock::PICTURE;
+use crate::tests::clock::RATE;
+use crate::tests::clock::WITHOUT_TICK;
 use crate::tests::clock::clock;
 use crate::tests::clock::every_picture;
 use crate::tests::clock::time_of;
@@ -47,6 +49,7 @@ use crate::tests::screen::sizes_of_the_screen;
 use crate::window;
 use crate::window::Role;
 use crate::window::pack;
+use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
@@ -54,6 +57,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
+use windows_sys::Win32::Graphics::Gdi::DM_DISPLAYFREQUENCY;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows_sys::Win32::Graphics::Gdi::FillRect;
@@ -135,17 +139,23 @@ pub fn windowed(width: u32, height: u32, window: HWND) -> PresentParams {
 pub fn fullscreen(width: u32, height: u32, window: HWND) -> PresentParams {
     PresentParams {
         windowed: 0,
-        refresh_rate: 60,
+        refresh_rate: RATE,
         ..windowed(width, height, window)
     }
 }
 
 /// The game calls ChangeDisplaySettings
 pub fn request_mode(width: u32, height: u32) {
+    request_mode_at(width, height, 0);
+}
+
+/// The same with a refresh rate. Zero stands for whatever Windows likes best.
+pub fn request_mode_at(width: u32, height: u32, rate: u32) {
     let mode = DEVMODEA {
-        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
         dmPelsWidth: width,
         dmPelsHeight: height,
+        dmDisplayFrequency: rate,
         ..Default::default()
     };
     unsafe { screen::change_display_settings_a(&mode, 0) };
@@ -220,7 +230,8 @@ fn fullscreen_device_becomes_a_windowed_one() {
     // to those that Direct3D has filled in
     assert_eq!((params.width, params.height), (800, 600));
     assert_eq!((params.windowed, params.window), (0, game.0));
-    assert_eq!((params.refresh_rate, params.interval), (60, INTERVAL_TWO));
+    let kept = (params.refresh_rate, params.interval);
+    assert_eq!(kept, (RATE, INTERVAL_TWO));
     assert_eq!((params.format, params.auto_depth_stencil), (X8R8G8B8, 1));
     assert_eq!(params.back_buffers, 1);
     assert_eq!(device.present(), borderless());
@@ -231,11 +242,10 @@ fn fullscreen_device_becomes_a_windowed_one() {
 fn game_waits_after_the_frame() {
     let _guard = exclusive();
     let game = GameWindow::new();
+    // It goes on all the time, so the game has to wait for every single one
     let clock = Clock {
-        tick: fake_d3d::wait,
-        adapter: 1,
-        source: 0,
         period: Duration::ZERO,
+        ..clock(fake_d3d::wait)
     };
     let order = |d3d: &Direct3D| {
         d3d.calls(|_, call| match call {
@@ -245,16 +255,16 @@ fn game_waits_after_the_frame() {
         })
     };
     for (known, interval, expected, pictures) in [
-        (Some(clock), INTERVAL_DEFAULT, INTERVAL_IMMEDIATE, 1),
-        (Some(clock), INTERVAL_ONE, INTERVAL_IMMEDIATE, 1),
-        (Some(clock), INTERVAL_TWO, INTERVAL_IMMEDIATE, 2),
+        (clock, INTERVAL_DEFAULT, INTERVAL_IMMEDIATE, 1),
+        (clock, INTERVAL_ONE, INTERVAL_IMMEDIATE, 1),
+        (clock, INTERVAL_TWO, INTERVAL_IMMEDIATE, 2),
         // It does not want to wait
-        (Some(clock), INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE, 0),
+        (clock, INTERVAL_IMMEDIATE, INTERVAL_IMMEDIATE, 0),
         // Direct3D has to do it as well as it can
-        (None, INTERVAL_DEFAULT, INTERVAL_DEFAULT, 0),
-        (None, INTERVAL_ONE, INTERVAL_ONE, 0),
+        (WITHOUT_TICK, INTERVAL_DEFAULT, INTERVAL_DEFAULT, 0),
+        (WITHOUT_TICK, INTERVAL_ONE, INTERVAL_ONE, 0),
     ] {
-        let case = (known.is_some(), interval);
+        let case = (known.tick.is_some(), interval);
         let expected_order = |frames| {
             let mut frame = vec!["frame"];
             frame.resize(1 + pictures, "wait");
@@ -263,7 +273,7 @@ fn game_waits_after_the_frame() {
         set_clock(known);
         let d3d = Direct3D::new();
         let mut params = fullscreen(800, 600, game.0);
-        params.interval = interval;
+        (params.interval, params.refresh_rate) = (interval, 0);
         let device = d3d.create_device(game.0, &mut params).unwrap();
         device.present();
         device.present_by_chain();
@@ -283,7 +293,7 @@ fn game_waits_after_the_frame() {
     }
 
     // A window that is left alone waits as it wants
-    set_clock(Some(clock));
+    set_clock(clock);
     let d3d = Direct3D::new();
     let device = d3d.create_device(game.0, &mut windowed(300, 200, game.0));
     device.unwrap().present();
@@ -410,7 +420,7 @@ fn swap_chain_tells_what_the_game_has_asked_for() {
         assert_eq!((got.width, got.height), (width, height));
         assert_eq!((got.windowed, got.window), (0, game.0));
         assert_eq!((got.format, got.multisample), (X8R8G8B8, 4));
-        assert_eq!((got.back_buffers, got.refresh_rate), (2, 60));
+        assert_eq!((got.back_buffers, got.refresh_rate), (2, RATE));
         assert_eq!((got.auto_depth_stencil, got.swap_effect), (1, 1));
     }
 
@@ -1082,7 +1092,7 @@ fn device_that_never_comes_does_not_take_the_screen() {
 #[test]
 fn device_without_the_screen_waits_as_well() {
     let _guard = exclusive();
-    set_clock(Some(clock(every_picture)));
+    set_clock(clock(every_picture));
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
     let screen = GameWindow::new();
     screen.show();
@@ -1292,7 +1302,7 @@ fn real_fullscreen_is_the_last_resort() {
     let device = d3d.create_device(game.0, &mut params).unwrap();
     let got = d3d.requests()[3];
     assert_eq!((got.windowed, got.window), (0, game.0));
-    assert_eq!((got.refresh_rate, got.format), (60, X8R8G8B8));
+    assert_eq!((got.refresh_rate, got.format), (RATE, X8R8G8B8));
     // Now and then a device gets another chance, but only if it is a windowed one
     for _ in 0..CHECK_EVERY {
         assert_eq!(device.present(), AS_IT_IS);
@@ -1354,7 +1364,7 @@ fn slow_game_does_not_get_faster() {
         (INTERVAL_THREE, 3),
         (INTERVAL_FOUR, 4),
     ] {
-        set_clock(Some(clock(every_picture)));
+        set_clock(clock(every_picture));
         let mut params = fullscreen(800, 600, game.0);
         params.interval = interval;
         let device = d3d.create_device(game.0, &mut params).unwrap();
@@ -1367,7 +1377,7 @@ fn slow_game_does_not_get_faster() {
 #[test]
 fn game_that_does_not_want_to_wait_gets_rid_of_its_frame() {
     let _guard = exclusive();
-    set_clock(Some(clock(every_picture)));
+    set_clock(clock(every_picture));
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
     let mut params = fullscreen(800, 600, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
@@ -1379,6 +1389,34 @@ fn game_that_does_not_want_to_wait_gets_rid_of_its_frame() {
     // In a regular window it is up to the game
     device.reset(&mut windowed(300, 200, game.0));
     assert_eq!(device.try_to_present(DO_NOT_WAIT), STILL_DRAWING);
+}
+
+/// Without the DLL, the monitor would get slower, and the game together with it
+#[test]
+fn game_is_as_fast_as_the_mode_that_it_has_asked_for() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let expect_rate = |device: &Device, rate| {
+        assert_eq!(device.refresh_rates(), [rate; 2]);
+        assert_eq!(d3d.refresh_rate(), rate);
+        let time = time_of(4, || _ = device.present());
+        assert_eq!(time, PICTURE * RATE / rate);
+    };
+    for clock in [clock(every_picture), WITHOUT_TICK] {
+        set_clock(clock);
+        let mut params = fullscreen(800, 600, game.0);
+        params.refresh_rate = RATE / 2;
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert_eq!(params.refresh_rate, RATE / 2);
+        expect_rate(&device, RATE / 2);
+        // The mode of the device ends with a `Reset` to a window, and this one is as large as the screen
+        request_mode_at(800, 600, RATE * 4 / 5);
+        device.reset(&mut windowed(800, 600, game.0));
+        expect_rate(&device, RATE * 4 / 5);
+        drop(device);
+        unsafe { screen::change_display_settings_a(null(), 0) };
+        assert_eq!(d3d.refresh_rate(), RATE);
+    }
 }
 
 #[test]

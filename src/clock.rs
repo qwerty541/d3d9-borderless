@@ -6,6 +6,9 @@
 //! player sees it, the mouse is somewhere else.
 //!
 //! So the frame goes to the window at once, and the game waits here before it begins the next one.
+//!
+//! The monitor may also be faster than the one that the game believes in, because its display mode
+//! has never been set. Such a game waits here for the time that it expects.
 
 #[cfg(test)]
 use crate::tests::time::Instant;
@@ -42,7 +45,8 @@ pub type Tick = unsafe extern "system" fn(*const D3DKMT_WAITFORVERTICALBLANKEVEN
 
 #[derive(Clone, Copy)]
 pub struct Clock {
-    pub tick: Tick,
+    /// Nothing if one cannot wait for this monitor. Then Direct3D has to do it as well as it can.
+    pub tick: Option<Tick>,
     /// The graphics card, and which of its outputs it is
     pub adapter: u32,
     pub source: u32,
@@ -51,7 +55,7 @@ pub struct Clock {
 }
 
 /// The last monitor that somebody has asked for. It takes a few pictures to try one.
-pub static KNOWN: Mutex<Option<(usize, Option<Clock>)>> = Mutex::new(None);
+pub static KNOWN: Mutex<Option<(usize, Clock)>> = Mutex::new(None);
 
 /// A function that Wine may not have
 unsafe fn find(name: &CStr) -> Option<usize> {
@@ -60,40 +64,26 @@ unsafe fn find(name: &CStr) -> Option<usize> {
 }
 
 impl Clock {
-    /// `None` if one cannot wait for this monitor
-    pub unsafe fn of(monitor: HMONITOR) -> Option<Self> {
+    pub unsafe fn of(monitor: HMONITOR) -> Self {
         let mut known = KNOWN.lock().unwrap();
-        match *known {
-            Some((same, clock)) if same == monitor as usize => clock,
-            _ => {
-                let clock = Self::open(monitor);
-                match clock {
-                    Some(clock) => crate::log!(
-                        "the monitor shows {:.0} pictures per second, the game waits for them",
-                        1.0 / clock.period.as_secs_f64()
-                    ),
-                    None => crate::log!("Direct3D has to wait for the monitor"),
-                }
-                *known = Some((monitor as usize, clock));
-                clock
-            }
+        if let Some((_, clock)) = known.filter(|&(same, _)| same == monitor as usize) {
+            return clock;
         }
+        let clock = Self::open(monitor);
+        let who = match clock.tick {
+            Some(_) => "the game waits",
+            None => "Direct3D has to wait",
+        };
+        let rate = 1.0 / clock.period.as_secs_f64();
+        crate::log!("the monitor shows {rate:.0} pictures per second, {who} for them");
+        *known = Some((monitor as usize, clock));
+        clock
     }
 
-    unsafe fn open(monitor: HMONITOR) -> Option<Self> {
-        let open = transmute::<usize, Open>(find(c"D3DKMTOpenAdapterFromHdc")?);
-        let tick = transmute::<usize, Tick>(find(c"D3DKMTWaitForVerticalBlankEvent")?);
+    unsafe fn open(monitor: HMONITOR) -> Self {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        if GetMonitorInfoW(monitor, (&raw mut info).cast()) == 0 {
-            return None;
-        }
-        let mut output = D3DKMT_OPENADAPTERFROMHDC {
-            hDc: CreateDCW(info.szDevice.as_ptr(), null(), null(), null()),
-            ..Default::default()
-        };
-        let result = open(&mut output);
-        DeleteDC(output.hDc);
+        GetMonitorInfoW(monitor, (&raw mut info).cast());
         let mut mode = DEVMODEW {
             dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
@@ -102,10 +92,29 @@ impl Clock {
         // Windows may say 0 or 1, which stands for whatever the monitor likes best
         let rate = Some(mode.dmDisplayFrequency).filter(|&rate| rate > 1);
         let clock = Self {
-            tick,
+            tick: None,
+            adapter: 0,
+            source: 0,
+            period: Duration::from_secs(1) / rate.unwrap_or(60),
+        };
+        clock.with_tick(info.szDevice.as_ptr()).unwrap_or(clock)
+    }
+
+    /// The same with something that ticks, if there is anything
+    unsafe fn with_tick(self, monitor: *const u16) -> Option<Self> {
+        let open = transmute::<usize, Open>(find(c"D3DKMTOpenAdapterFromHdc")?);
+        let tick = transmute::<usize, Tick>(find(c"D3DKMTWaitForVerticalBlankEvent")?);
+        let mut output = D3DKMT_OPENADAPTERFROMHDC {
+            hDc: CreateDCW(monitor, null(), null(), null()),
+            ..Default::default()
+        };
+        let result = open(&mut output);
+        DeleteDC(output.hDc);
+        let clock = Self {
+            tick: Some(tick),
             adapter: output.hAdapter,
             source: output.VidPnSourceId,
-            period: Duration::from_secs(1) / rate.unwrap_or(60),
+            ..self
         };
         (result >= 0 && clock.works()).then_some(clock)
     }
@@ -135,57 +144,94 @@ impl Clock {
         false
     }
 
+    /// Zero if that has worked
     unsafe fn next_tick(&self) -> NTSTATUS {
         let output = D3DKMT_WAITFORVERTICALBLANKEVENT {
             hAdapter: self.adapter,
             hDevice: 0,
             VidPnSourceId: self.source,
         };
-        (self.tick)(&output)
+        self.tick.map_or(-1, |tick| tick(&output))
     }
 
-    /// Lets the game wait until the monitor has shown its frame in so many pictures
-    pub unsafe fn wait(&self, pictures: u32) {
-        static LOGGED: Once = Once::new();
+    /// Lets the game wait until its frame has been there for so many pictures of the monitor that the game
+    /// believes in. This one shows `rate` of them per second, if the game has asked for that.
+    pub unsafe fn wait(&self, pictures: u32, rate: Option<u32>) {
         let mut pace = PACE.lock().unwrap();
         let period = pace.by_time.unwrap_or(self.period);
+        let (frame, ticks) = time_of_frame(period, pictures, rate);
+        if pace.rate != rate {
+            pace.rate = rate;
+            if let Some(rate) = rate.filter(|_| frame > period * pictures) {
+                crate::log!("the game waits longer: it has asked for {rate} pictures per second");
+            }
+        }
+        if self.tick.is_none() && ticks == Some(1) {
+            // Direct3D has done it
+            return;
+        }
         let ready = Instant::now();
-        let frame = period * pictures;
         let last = pace.last.or(ready.checked_sub(frame)).unwrap_or(ready);
         let next = last + frame;
-        // Some of the pictures may have come and gone while the game was busy
-        let busy = ready - last;
-        let gone = busy.as_nanos().checked_div(period.as_nanos());
-        let mut left = u128::from(pictures).saturating_sub(gone.unwrap_or(0));
-        let mut before = last;
-        while pace.by_time.is_none() {
-            let status = self.next_tick();
-            let now = Instant::now();
-            if status == 0 && now > before + period / 4 {
-                if left > 1 {
-                    (left, before) = (left - 1, now);
-                    continue;
-                }
-                pace.last = Some(now);
-                if ready < next && pictures == 1 {
+        let ticks = ticks.filter(|_| self.tick.is_some() && pace.by_time.is_none());
+        let now = match ticks.and_then(|ticks| self.wait_for_ticks(ticks, last, ready)) {
+            Some(now) => {
+                if ready < next && ticks == Some(1) {
                     pace.count(now - last, period);
                 }
-                return;
+                now
             }
-            // The monitor is off, or it is not there any more
-            let ms = (now - last).as_secs_f64() * 1000.0;
-            LOGGED.call_once(|| {
-                crate::log!("the monitor does not keep time: {status:#010x} after {ms:.1} ms")
-            });
-            if status != 0 {
-                // The next `Reset` may find another one
-                *KNOWN.lock().unwrap() = None;
+            None => {
+                // Many games rely on the monitor for their speed, so they must not run as fast as they can
+                sleep(next.saturating_duration_since(Instant::now()));
+                next.max(ready)
             }
-            break;
+        };
+        pace.last = Some(now);
+    }
+
+    /// Waits for as many ticks since the last frame, and returns the time of the last one. Returns nothing
+    /// if the clock does not work any more.
+    unsafe fn wait_for_ticks(&self, count: u32, last: Instant, ready: Instant) -> Option<Instant> {
+        // Some of them may have come and gone while the game was busy
+        let busy = (ready - last).as_nanos();
+        let gone = busy.checked_div(self.period.as_nanos()).unwrap_or(0);
+        let left = u128::from(count).saturating_sub(gone).max(1);
+        let mut before = last;
+        for _ in 0..left {
+            let status = self.next_tick();
+            let now = Instant::now();
+            if status != 0 || now <= before + self.period / 4 {
+                // The monitor is off, or it is not there any more
+                static LOGGED: Once = Once::new();
+                let ms = (now - last).as_secs_f64() * 1000.0;
+                LOGGED.call_once(|| {
+                    crate::log!("the monitor does not keep time: {status:#010x} after {ms:.1} ms")
+                });
+                if status != 0 {
+                    // The next `Reset` may find another one
+                    *KNOWN.lock().unwrap() = None;
+                }
+                return None;
+            }
+            before = now;
         }
-        // Many games rely on the monitor for their speed, so they must not run as fast as they can
-        sleep(next.saturating_duration_since(Instant::now()));
-        pace.last = Some(next.max(ready));
+        Some(before)
+    }
+}
+
+/// How long a frame has to be there, and for how many pictures of the monitor if that comes out even
+fn time_of_frame(period: Duration, pictures: u32, rate: Option<u32>) -> (Duration, Option<u32>) {
+    let wanted = rate.map_or(period, |rate| Duration::from_secs(1) / rate);
+    // A monitor cannot be faster than it is
+    let ratio = wanted.div_duration_f64(period).max(1.0);
+    let whole = ratio.round();
+    // Nobody can tell 59 pictures per second from 60
+    if (ratio / whole - 1.0).abs() < 0.03 {
+        let ticks = whole as u32 * pictures;
+        (period * ticks, Some(ticks))
+    } else {
+        (wanted * pictures, None)
     }
 }
 
@@ -193,6 +239,8 @@ impl Clock {
 pub struct Pace {
     /// When it went on the last time
     last: Option<Instant>,
+    /// The refresh rate that it has asked for lately
+    rate: Option<u32>,
     /// How many pictures the clock has shown lately, how long they took, and how many it has lost
     shown: u32,
     time: Duration,
@@ -206,6 +254,7 @@ pub static PACE: Mutex<Pace> = Mutex::new(Pace::NEW);
 impl Pace {
     pub const NEW: Self = Self {
         last: None,
+        rate: None,
         shown: 0,
         time: Duration::ZERO,
         lost: 0,

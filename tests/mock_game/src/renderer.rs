@@ -326,16 +326,16 @@ extern "system" fn count_adapters() -> u32 {
 extern "system" fn set_device(
     focus: HWND,
     window: HWND,
-    width: u32,
-    height: u32,
+    mode: &DEVMODEA,
     windowed: bool,
     samples: i32,
     reset: bool,
 ) -> HRESULT {
     with_renderer(|renderer| {
         let params = &mut renderer.params;
-        params.BackBufferWidth = width;
-        params.BackBufferHeight = height;
+        params.BackBufferWidth = mode.dmPelsWidth;
+        params.BackBufferHeight = mode.dmPelsHeight;
+        params.FullScreen_RefreshRateInHz = mode.dmDisplayFrequency;
         params.BackBufferFormat = if renderer.habits.high_color {
             D3DFMT_R5G6B5
         } else {
@@ -504,6 +504,9 @@ extern "system" fn look(window: HWND) {
             size(mode),
             size(chain_mode)
         );
+        for mode in [adapter_mode, mode, chain_mode] {
+            println!("sees {} Hz", mode.RefreshRate);
+        }
         println!("sees params {}", describe(&renderer.params, window));
         println!("sees chain {}", describe(&chain_params, window));
         println!("sees references {}", references(device));

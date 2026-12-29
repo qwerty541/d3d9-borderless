@@ -763,7 +763,8 @@ class Test:
         ):
             if not self.wanted(case):
                 continue
-            answers = r"(step|message|sees(?! a pixel| the cursor)) .*"
+            # Windows chooses another refresh rate for each mode, unless the game asks for one
+            answers = r"(step|message|sees(?! a pixel| the cursor| \d+ Hz)) .*"
             if not WINDOWS:
                 # Wine asks for the work area only once and goes on telling the first one
                 answers = answers.replace("(?!", "(?! work area|")
@@ -800,15 +801,24 @@ class Test:
 
     def test_speed(self):
         """`Present` keeps the game in step with the monitor, whoever waits for it. Under Wine there is
-        no monitor to wait for."""
-        case = "in step with the monitor"
-        if not self.wanted(case):
-            return
-        with self.game(case, "window=1024x768 renderer hurry device=fullscreen:1024x768") as game:
-            time.sleep(2)
-        ms = float(game.find(r"a frame takes (\S+) ms")[0].group(1))
-        if WINDOWS and not 10 <= ms <= 50:
-            fail(f"[{case}] a frame takes {ms} ms", game.output())
+        no monitor to wait for. If the game has asked for a mode with a lower refresh rate, it must not
+        be faster than that."""
+        for case, steps, fastest in (
+            ("in step with the monitor", "device=fullscreen:1024x768", 10 if WINDOWS else 0),
+            ("in step with a slow mode", "device=fullscreen:1024x768@50 look", 19),
+            ("window in step with a slow mode", "mode=1024x768@50 device=windowed:1024x768 look", 19),
+        ):
+            if not self.wanted(case):
+                continue
+            with self.game(case, "popup=1024x768 renderer hurry " + steps) as game:
+                time.sleep(2)
+            ms = float(game.find(r"a frame takes (\S+) ms")[0].group(1))
+            if not fastest <= ms <= 50:
+                fail(f"[{case}] a frame takes {ms} ms", game.output())
+            # Some virtual monitors are even slower
+            rates = {int(found[1]) for found in game.find(r"sees (\d+) Hz")}
+            if max(rates, default=0) > 50:
+                fail(f"[{case}] the game sees {rates}", game.output())
 
     def test_state_blocks(self):
         """Whenever a game records a state block, Direct3D of Windows brings its own methods back into

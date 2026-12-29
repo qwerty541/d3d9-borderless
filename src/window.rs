@@ -13,6 +13,7 @@
 use crate::cursor;
 use crate::messages;
 use crate::screen;
+use crate::screen::Mode;
 use crate::steam;
 use std::cell::Cell;
 use std::iter::successors;
@@ -902,7 +903,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         };
     }
     // The desktop gets its mode back while the game goes on believing in another one
-    let is_truth = |(w, h)| lp != pack(w, h);
+    let is_truth = |mode: Mode| lp != pack(mode.size.0, mode.size.1);
     if msg == WM_DISPLAYCHANGE && screen::visible_mode().is_some_and(is_truth) {
         return 0;
     }
