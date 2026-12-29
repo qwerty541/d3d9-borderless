@@ -995,6 +995,24 @@ fn screen_goes_to_the_window_in_front() {
     }
 }
 
+/// A fullscreen device shows its window when it gets the screen for the first time. Later the game may
+/// have reasons to hide it.
+#[test]
+fn hidden_window_does_not_get_the_screen_back() {
+    let _guard = exclusive();
+    let (game, screen, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    let main = d3d.create_device(game.0, &mut params).unwrap();
+    let mut params = fullscreen(800, 600, screen.0);
+    let video = d3d.create_device(screen.0, &mut params).unwrap();
+    unsafe { ShowWindow(game.0, SW_HIDE) };
+    drop(video);
+    assert_eq!(main.present(), in_its_window());
+    assert!(!window::is_visible(game.0));
+    game.show();
+    assert_eq!(main.present(), borderless());
+}
+
 /// The window of the new device was already prepared when Direct3D refused
 #[test]
 fn device_that_never_comes_does_not_take_the_screen() {
