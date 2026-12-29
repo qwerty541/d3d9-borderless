@@ -573,9 +573,9 @@ DLL is in its folder under both names. The numbers in brackets are seconds since
 
 ```text
 [   0.000] d3d9-borderless 0.2.0 loaded into …\player\player.exe as winmm.dll
-[   0.003] Direct3D is in …\player\d3d9.dll
-[   0.004] patched player.exe: ShowCursor, GetSystemMetrics, ChangeDisplaySettingsA
-[   0.022] ChangeDisplaySettingsA: 1024x768 requested (flags 0x4), ignored
+[   0.054] Direct3D is in …\player\d3d9.dll
+[   0.054] patched player.exe: ShowCursor, GetSystemMetrics, ChangeDisplaySettingsA, EnumDisplaySettingsA
+[   0.069] ChangeDisplaySettingsA: 1024x768 requested (flags 0x4), ignored
 ```
 
 The overlay of Steam needs `winmm.dll` and has got this one, so the DLL is there before the first instruction of the
@@ -583,10 +583,10 @@ game. It loads its second copy at once, in the place of Direct3D. Then `player.e
 before it does anything else.
 
 ```text
-[   0.269] patched DDSReader9.dll: Direct3DCreate9
-[   0.398] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect, GetWindowLongA
-[   0.475] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos
-[   0.659] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA
+[   0.294] patched DDSReader9.dll: Direct3DCreate9
+[   0.305] patched CKDX9Rasterizer.dll: LoadLibraryA, GetProcAddress, GetClientRect, GetWindowLongA
+[   0.315] patched Dx5InputManager.dll: ScreenToClient, GetCursorPos, SystemParametersInfoA
+[   0.332] patched Adventure.dll: LoadLibraryA, GetProcAddress, ChangeDisplaySettingsA, mouse_event, …
 ```
 
 The player is a Virtools program. The renderer, the input manager and the game logic are plug-ins, and each is patched
@@ -594,39 +594,42 @@ as soon as it is loaded. The first of them is the one that needs `d3d9.dll`. Wit
 be loaded now.
 
 ```text
-[   1.606] also in the process: gameoverlayrenderer.dll
-[   1.606] CreateDevice goes to gameoverlayrenderer.dll first
-[   1.606] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0x28e0ab6, focus 0x28e0ab6
-[   1.609] windows: root=0x28e0ab6 target=0x28e0ab6 (same window), picture 1440x1080 at (240, 0)
-[   1.663] the monitor shows 60 pictures per second, the game waits for them
-[   1.698] CreateDevice: ok, the device is windowed, with a back buffer of 1920x1080
+[   0.842] also in the process: gameoverlayrenderer.dll
+[   0.842] CreateDevice goes to gameoverlayrenderer.dll first
+[   0.842] CreateDevice: 1024x768, windowed, format 22, multisampling 0, window 0xf0ee2, focus 0xf0ee2
+[   0.844] windows: root=0xf0ee2 target=0xf0ee2 (same window), picture 1440x1080 at (240, 0)
+[   0.899] the monitor shows 60 pictures per second, the game waits for them
+[   0.932] Present, Reset, Release go to gameoverlayrenderer.dll first
+[   0.933] CreateDevice: ok, the device is windowed, with a back buffer of 1920x1080
 ```
 
 The game asks for a *windowed* device of 1024x768. This is the display mode as far as the game knows, so the device is
-meant for the whole screen. The window has been as large as this mode until now, and gets the whole monitor.
+meant for the whole screen. The window has been as large as this mode until now, and gets the whole monitor. The overlay
+of Steam is between this DLL and Direct3D, where it belongs.
 
 ```text
-[   1.698] Reset: 1024x768, windowed, format 22, multisampling 0, window 0x28e0ab6, focus 0x28e0ab6
-[   1.814] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0x28e0ab6, focus 0x28e0ab6
+[   0.934] Reset: 1024x768, windowed, format 22, multisampling 0, window 0xf0ee2, focus 0xf0ee2
+[   1.009] the device is gone
+[   1.011] CreateDevice: 1024x768, windowed, format 22, multisampling 4, window 0xf0ee2, focus 0xf0ee2
 ```
 
-One more reset, then a new device with multisampling.
+One more reset, then a new device with multisampling takes the place of the first one.
 
 ```text
-[   2.258] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
-[   2.259] window 0x28e0ab6 is 1280x720 now, as far as the game knows
-[   2.259] Reset: 1280x720, windowed, format 22, multisampling 4, window 0x28e0ab6, focus 0x28e0ab6
-[   2.260] windows: root=0x28e0ab6 target=0x28e0ab6 (same window), picture 1920x1080 at (0, 0)
-[   3.047] the cursor stays in 960x720 at (160, 0) of the game screen
+[   1.438] ChangeDisplaySettingsA: 1280x720 requested (flags 0x4), ignored
+[   1.439] window 0xf0ee2 is 1280x720 now, as far as the game knows
+[   1.439] Reset: 1280x720, windowed, format 22, multisampling 4, window 0xf0ee2, focus 0xf0ee2
+[   1.440] windows: root=0xf0ee2 target=0xf0ee2 (same window), picture 1920x1080 at (0, 0)
+[   2.217] the cursor stays in 960x720 at (160, 0) of the game screen
 ```
 
 The option "Save the aspect ratio" is on, so the game switches to 1280x720. It changes the mode, resizes its window and
 resets the device. Then it draws black bars at the sides of its 4:3 picture, and the cursor has to keep out of them.
 
 ```text
-[  29.431] click: monitor (591, 276) -> game (394, 184), the cursor of Windows is hidden
-[  29.964] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
-[  29.964] not the main device, left alone
+[  50.167] click: monitor (538, 234) -> game (358, 156), the cursor of Windows is hidden
+[  50.697] CreateDevice: 8x8, windowed, format 22, multisampling 0, window 0x0, focus 0x10010
+[  50.697] not the main device, left alone
 ```
 
 "New game" is clicked. The game creates a device of 8x8 pixels with the desktop as the focus window, while the main one
