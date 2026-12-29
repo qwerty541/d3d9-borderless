@@ -237,10 +237,11 @@ fn monitor_of_windows_is_a_clock() {
     });
     assert_eq!(clock.is_some(), is_possible);
     if let Some(clock) = clock {
-        // It makes the waiting longer, but never shorter
+        // One wait may come back late and the next one soon after that, but not all of them
         let times = [(); 30].map(|()| time_of(1, || unsafe { clock.wait(1) }));
-        let shortest = times.iter().min().unwrap();
-        let of_a_monitor = Duration::from_millis(2)..Duration::from_millis(50);
-        assert!(of_a_monitor.contains(shortest), "{times:?}");
+        let shortest = times.into_iter().min().unwrap();
+        let average = times.iter().sum::<Duration>() / times.len() as u32;
+        assert!(shortest < Duration::from_millis(50), "{times:?}");
+        assert!(average > Duration::from_millis(2), "{times:?}");
     }
 }
