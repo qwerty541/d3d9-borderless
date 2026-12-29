@@ -11,6 +11,7 @@
 use crate::com::Object;
 use crate::d3d9;
 use crate::d3d9::A8R8G8B8;
+use crate::d3d9::DO_NOT_WAIT;
 use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INVALID_CALL;
@@ -50,6 +51,8 @@ use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
 
 const NOT_FOUND: HRESULT = 0x8876_0866_u32 as HRESULT;
+/// The graphics card is busy, and the program does not want to wait for it
+pub const STILL_DRAWING: HRESULT = 0x8876_021c_u32 as HRESULT;
 
 /// The format of the desktop
 pub const X8R8G8B8: u32 = 22;
@@ -967,8 +970,12 @@ unsafe extern "system" fn chain_present(
     _: *const c_void,
     window: HWND,
     _: *const c_void,
-    _: u32,
+    flags: u32,
 ) -> HRESULT {
+    if flags & DO_NOT_WAIT != 0 {
+        // This graphics card is always busy
+        return STILL_DRAWING;
+    }
     show(com(this).device, window);
     0
 }
@@ -1080,6 +1087,15 @@ impl Direct3D {
         focus: HWND,
         params: &mut PresentParams,
     ) -> Result<Device, HRESULT> {
+        self.create_device_with(0, focus, params)
+    }
+
+    pub fn create_device_with(
+        &self,
+        flags: u32,
+        focus: HWND,
+        params: *mut PresentParams,
+    ) -> Result<Device, HRESULT> {
         let mut device = null_mut();
         let hr = unsafe {
             call!(direct3d::create_device(
@@ -1087,7 +1103,7 @@ impl Direct3D {
                 0,
                 1,
                 focus,
-                0,
+                flags,
                 params,
                 &mut device
             ))
@@ -1189,11 +1205,21 @@ impl Device {
 
     /// The same by way of the swap chain
     pub fn present_by_chain(&self) -> Frame {
+        self.only_frame(|| self.try_to_present(0))
+    }
+
+    /// The game has something else to do if Direct3D is busy
+    pub fn present_by_chain_if_not_busy(&self) -> Frame {
+        self.only_frame(|| self.try_to_present(DO_NOT_WAIT))
+    }
+
+    /// By way of the swap chain, which is the only one that takes flags
+    pub fn try_to_present(&self, flags: u32) -> HRESULT {
         let (whole, window) = (null(), null_mut());
-        self.only_frame(|| {
-            self.with_chain(|chain| unsafe {
-                call!(swap_chain::present(chain, whole, whole, window, whole, 0))
-            })
+        self.with_chain(|chain| unsafe {
+            call!(swap_chain::present(
+                chain, whole, whole, window, whole, flags
+            ))
         })
     }
 

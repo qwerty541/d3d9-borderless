@@ -14,6 +14,7 @@ use crate::com;
 use crate::com::Object;
 use crate::d3d9::DEVICE_LOST;
 use crate::d3d9::DISCARD_DEPTH_STENCIL;
+use crate::d3d9::DO_NOT_WAIT;
 use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INTERVAL_DEFAULT;
@@ -173,10 +174,15 @@ fn may_take_the_screen(device: &Device) -> bool {
         .is_none_or(|view| window::is_in_front(device.window(), view.target))
 }
 
-/// How the last device that is still there covers the monitor, or would do if it had the screen
+/// How the last device that is still there covers the monitor, or would do if it had the screen. Without a
+/// window to show it does not get the screen.
 fn last_cover() -> Option<Cover> {
     let devices = DEVICES.lock().unwrap();
-    devices.iter().rev().find_map(|device| device.cover)
+    let mut visible = devices
+        .iter()
+        .rev()
+        .filter(|d| window::is_visible(d.window()));
+    visible.find_map(|device| device.cover)
 }
 
 /// The size of the screen to emulate, if the device is meant to cover the whole screen. Not every
@@ -924,13 +930,16 @@ unsafe fn enter_late(this: Object) -> Option<View> {
     Some(view)
 }
 
+/// Some checks are not free, and twice a second is often enough. So many frames are from one of them to
+/// the next. It is a prime number, so each of several devices has its turn.
+pub const CHECK_EVERY: u32 = 31;
+
 /// The borderless window, if the next frame of `device` goes there. Also does what has to be done from
 /// time to time.
 unsafe fn prepare_frame(device: Object) -> Option<View> {
     static FRAMES: AtomicU32 = AtomicU32::new(0);
     static OVERLAY_WAS_OPEN: AtomicBool = AtomicBool::new(false);
-    // These checks are not free, and twice a second is often enough
-    let time_to_check = FRAMES.fetch_add(1, Relaxed).is_multiple_of(30);
+    let time_to_check = FRAMES.fetch_add(1, Relaxed).is_multiple_of(CHECK_EVERY);
     // Without the screen, this one has no place for its picture
     let is_waiting = || find(device).is_some_and(|device| device.cover.is_some());
     let view = match view_of(device) {
@@ -1012,6 +1021,9 @@ unsafe extern "system" fn chain_present(
     let Some(device) = device_of(this) else {
         return as_asked();
     };
+    // The game has to wait after the frame in any case. If Direct3D refused the frame because it is busy,
+    // the game would wait once more for the same one.
+    let flags = flags & !DO_NOT_WAIT;
     show_frame(
         device.object as Object,
         |window| real_chain::present(this, null(), null(), window, null(), flags),

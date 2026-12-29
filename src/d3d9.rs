@@ -84,6 +84,10 @@ pub const INTERVAL_TWO: u32 = 2;
 pub const INTERVAL_THREE: u32 = 4;
 pub const INTERVAL_FOUR: u32 = 8;
 pub const INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
+/// D3DPRESENT_DONOTWAIT, for the method of the swap chain
+pub const DO_NOT_WAIT: u32 = 1;
+/// D3DCREATE_ADAPTERGROUP_DEVICE: there are parameters for more than one monitor
+pub const FOR_ALL_MONITORS: u32 = 0x200;
 /// D3DTEXF_NONE and D3DTEXF_LINEAR
 pub const FILTER_NONE: u32 = 0;
 pub const FILTER_LINEAR: u32 = 2;
