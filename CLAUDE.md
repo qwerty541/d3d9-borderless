@@ -262,7 +262,6 @@ lost the picture of the game as soon as Steam was there. So nothing is ready for
 game by way of Steam with it, no matter how small the change of `device.rs`, `owner.rs`, `release.rs`, `back_buffer.rs`,
 `com.rs` or `factory.rs` has been.
 
-
 ## Continuous integration
 
 [check.yml](.github/workflows/check.yml) runs for every pull request, after every push to `master`, and by hand:

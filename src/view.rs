@@ -7,7 +7,6 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 /// What the borderless window is in the eyes of the game
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,15 +141,9 @@ impl View {
         }
     }
 
-    /// Where to put the cursor when the game asks for point `p` on its screen. A cursor that is
-    /// already there stays where it is: a game pixel is larger than a monitor pixel, and slow
-    /// mouse movements would get lost.
-    pub fn cursor_target(self, p: POINT) -> POINT {
-        let mut now = POINT::default();
-        unsafe { GetCursorPos(&mut now) };
-        self.cursor_target_from(now, p)
-    }
-
+    /// Where a cursor that is `now` on the monitor has to go if the game wants it at point `p` on its
+    /// screen. If it is already there, it stays where it is: a game pixel is larger than a monitor
+    /// pixel, and slow mouse movements would get lost.
     pub fn cursor_target_from(self, now: POINT, p: POINT) -> POINT {
         let game = self.to_game(now);
         if (game.x, game.y) == (p.x, p.y) {
