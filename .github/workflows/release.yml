@@ -68,16 +68,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           version: ${{ steps.version.outputs.version }}
+          readme: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          # The notes are the section of this version in the changelog.
+          # The changes are the section of this version in the changelog.
           awk -v title="## $version " \
-            '/^## / { found = index($0, title) == 1; next } found' CHANGELOG.md > notes.md
-          if [ ! -s notes.md ]; then
+            '/^## / { found = index($0, title) == 1; next } found' CHANGELOG.md > changes.md
+          if [ ! -s changes.md ]; then
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
           fi
-          readme="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY#installation"
-          printf '\nWhich file to take and where to put it: [installation](%s).\n' "$readme" >> notes.md
+          # But first of all, a player wants to know which file to take and where to put it.
+          {
+            cat << NOTES
+          **New here?** \`d3d9.dll\` goes next to the \`.exe\` of your game, and some games also need \`winmm.dll\`. The [installation]($readme#installation) shows it step by step. Do not use the files in online games with an anti-cheat program.
+
+          **Updating?** Replace the old files with the new ones, both if you use both.
+
+          ## What is new
+          NOTES
+            cat changes.md
+          } > notes.md
 
           # A draft is replaced, a published release is never touched.
           case "$(gh release view "$version" --json isDraft --jq .isDraft 2> /dev/null)" in

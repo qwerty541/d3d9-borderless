@@ -26,8 +26,9 @@ changes.
 | Document | For |
 | --- | --- |
 | [docs/technical-overview.md](docs/technical-overview.md) | How everything works and why, and [what does not work yet](docs/technical-overview.md#limitations). **Read the matching section before you change a module**: most of the odd-looking code has its reason there |
-| [README.md](README.md) | Players: installation, and what the lines of the log mean |
+| [README.md](README.md) | Players: what the DLL is good for, installation, options, and what to do if something is wrong |
 | [docs/tested-games.md](docs/tested-games.md) | Players: folder, launch options and comments for each game |
+| [docs/log-file.md](docs/log-file.md) | Players: where the log is, and what its lines mean |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contributors: setup, commands, etiquette |
 | [RELEASE.md](RELEASE.md) | The maintainer: the release checklist |
 
@@ -116,6 +117,8 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   open, but not the window and the refresh rate: these are in the parameters of the swap chain. A windowed device leaves
   its window alone.
 - Windows does not look at a size in `DEVMODE` that is not mentioned in `dmFields`, and reports success.
+- A 64-bit program takes no notice of a 32-bit DLL in its folder. Windows goes on to the next folder and takes that of
+  the system, without an error. So there is no log either.
 - Direct3D of Windows keeps the vtable of a device **inside the device** and fills it anew whenever a state block is
   recorded. A replacement in there does not last, but the pointer to a table of ours does.
 - Every object of Direct3D counts its reference to the device **by way of the vtable of the device**, on the thread that
@@ -128,8 +131,8 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
   50 ms after the change. On the virtual monitor of a GitHub runner one can be faster than that, but on a real one a
   single change takes about 330 ms.
-- When a program changes the display mode, Direct3D of Windows takes the devices away from all the others, even from those
-  in a window. They have to be reset (`D3DERR_DEVICENOTRESET`). A device in Wine does not mind.
+- When a program changes the display mode, Direct3D of Windows takes the devices away from all the others, even from
+  those in a window. They have to be reset (`D3DERR_DEVICENOTRESET`). A device in Wine does not mind.
 - The desktop mode is restored in `CreateDevice` and not earlier. A game that gets `WM_DISPLAYCHANGE` while it is still
   loading may not be ready for that: the window of Art of Murder: Hunt for the Puppeteer shrinks to nothing.
 - **`winmm.dll` in the folder of a game** is loaded together with the overlay of Steam, before the first instruction of
@@ -148,6 +151,9 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   of 54 on Windows Server 2022. Wine does not have this function, and on the virtual monitor of Windows Server 2025 it
   misses every tenth picture or more. `DwmFlush` is no substitute: the game was down to 17 frames per second.
   `DCompositionWaitForCompositorClock`, which only newer versions have, came back at once on that monitor.
+- In the compatibility modes for Windows XP to 8, `RtlGetVersion` gives the version of the mode, such as 5.1.2600, and
+  in those for Windows 95 and 98 the real one. `GetVersionEx` is of no use: without a manifest a program gets 6.2.9200
+  on every newer Windows.
 - **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in some compatibility modes,
   such as Windows XP, and also when a program is started for the first time from its folder. `GetProcAddress` returns
   the function of the layer then, to us as well, which is why `iat::exported` reads the export table. Once a call has
@@ -289,6 +295,10 @@ maintainer runs the workflow and publishes the draft.** Do not start it, and do 
 
 - **Language:** code, comments, documents, commits and pull requests are in English. Many readers are not native
   speakers, so use short sentences and plain words.
+- **What players read:** the README, the list of tested games, the page about the log, the issue forms, and the
+  changelog, which becomes the notes of a release. Begin with what a player sees ("the monitor still switches"), and go
+  on with what to do, one step after the other. Say DirectX and Steam overlay there, and leave the back buffer and the
+  vtable to the technical overview. A step that needs a file, a button or a setting has the link or the way to it.
 - **Comments** say why, not what. The reason for an odd line is usually a game, an overlay or a habit of Direct3D: name
   it.
 - **Imports:** one `use` for each item. `rustfmt.toml` asks for that, but only a nightly rustfmt does it. Stable prints
@@ -316,16 +326,16 @@ silently: say so.
 2. **Documents.** Update all of those that the change concerns:
    - [docs/technical-overview.md](docs/technical-overview.md): how something works, a replaced function, method or
      message, a limitation;
-   - [README.md](README.md): installation, options, and lines of the log that a player may ask about;
+   - [README.md](README.md): installation, options, what can go wrong and what to do about it;
    - [docs/tested-games.md](docs/tested-games.md): what a player of a certain game has to do or gets to see;
+   - [docs/log-file.md](docs/log-file.md): a new line of the log, or another text of an old one;
    - [CONTRIBUTING.md](CONTRIBUTING.md): setup, commands, the structure of the project;
    - this file: rules, commands, CI, and what you have learned about Windows, Direct3D, Wine or an overlay.
 
    No document obviously belongs to some changes, so also go through these:
-   - a new module → the list at the top of [src/lib.rs](src/lib.rs), the table in [README.md](README.md), and the
-     [module map](#module-map);
-   - another text of a line in the log → [README.md](README.md), the technical overview, and the script of the
-     integration test, which looks for some of them;
+   - a new module → the list at the top of [src/lib.rs](src/lib.rs) and the [module map](#module-map);
+   - another text of a line in the log → [docs/log-file.md](docs/log-file.md), the technical overview, and the script of
+     the integration test, which looks for some of them;
    - a workflow, an action, `rustfmt.toml`, or a command → [Commands](#commands), [Continuous
      integration](#continuous-integration) and the checks below, and the same commands in
      [CONTRIBUTING.md](CONTRIBUTING.md);

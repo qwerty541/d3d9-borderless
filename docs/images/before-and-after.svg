@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 296" width="720" height="296" role="img" aria-label="Two wide monitors with the same game. Without the DLL the monitor switches to 1024x768, and the picture is stretched. With it the monitor stays at 1920x1080, and the picture has the right shape, with black bars at the sides.">
+  <defs>
+    <linearGradient id="skyA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22385c"/>
+      <stop offset="0.7" stop-color="#b5657a"/>
+      <stop offset="1" stop-color="#f0a56b"/>
+    </linearGradient>
+    <linearGradient id="skyB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22385c"/>
+      <stop offset="0.7" stop-color="#b5657a"/>
+      <stop offset="1" stop-color="#f0a56b"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(20 10)">
+    <path d="M128 190 H184 L192 214 H120 Z" fill="#6e7781"/>
+    <rect x="96" y="212" width="120" height="8" rx="4" fill="#6e7781"/>
+    <rect width="312" height="192" rx="10" fill="#57606a"/>
+    <rect x="12" y="12" width="288" height="162" fill="#000"/>
+    <svg x="12" y="12" width="288" height="162" overflow="hidden"><g transform="scale(1.3333 1)"><g id="sceneA">
+      <rect width="216" height="162" fill="url(#skyA)"/>
+      <circle cx="152" cy="48" r="24" fill="#fdf0c4"/>
+      <path d="M0 118 Q50 84 104 108 T216 96 V162 H0 Z" fill="#33506b"/>
+      <path d="M0 140 Q70 112 130 134 T216 128 V162 H0 Z" fill="#1d3247"/>
+      <g fill="#142332">
+        <path d="M44 128 V76 H50 V68 H56 V76 H62 V68 H68 V76 H74 V128 Z"/>
+        <path d="M74 128 V98 H98 V128 Z"/>
+      </g>
+      <g fill="#f7c65b">
+        <rect x="54" y="86" width="9" height="12"/>
+        <rect x="82" y="106" width="8" height="8"/>
+      </g>
+    </g></g></svg>
+  </g>
+  <g transform="translate(388 10)">
+    <path d="M128 190 H184 L192 214 H120 Z" fill="#6e7781"/>
+    <rect x="96" y="212" width="120" height="8" rx="4" fill="#6e7781"/>
+    <rect width="312" height="192" rx="10" fill="#57606a"/>
+    <rect x="12" y="12" width="288" height="162" fill="#000"/>
+    <svg x="12" y="12" width="288" height="162" overflow="hidden"><g transform="translate(36 0)"><g id="sceneB">
+      <rect width="216" height="162" fill="url(#skyB)"/>
+      <circle cx="152" cy="48" r="24" fill="#fdf0c4"/>
+      <path d="M0 118 Q50 84 104 108 T216 96 V162 H0 Z" fill="#33506b"/>
+      <path d="M0 140 Q70 112 130 134 T216 128 V162 H0 Z" fill="#1d3247"/>
+      <g fill="#142332">
+        <path d="M44 128 V76 H50 V68 H56 V76 H62 V68 H68 V76 H74 V128 Z"/>
+        <path d="M74 128 V98 H98 V128 Z"/>
+      </g>
+      <g fill="#f7c65b">
+        <rect x="54" y="86" width="9" height="12"/>
+        <rect x="82" y="106" width="8" height="8"/>
+      </g>
+    </g></g></svg>
+  </g>
+  <g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" fill="#768390" text-anchor="middle">
+    <text x="188" y="261" font-size="19" font-weight="600">Without</text>
+    <text x="176" y="286">1024x768 and stretched</text>
+    <text x="556" y="261" font-size="19" font-weight="600">With d3d9-borderless</text>
+    <text x="544" y="286">1920x1080 and in the right shape</text>
+  </g>
+  <g stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <circle cx="136" cy="254" r="10" fill="#da3633" stroke="none"/>
+    <path d="M132 250 L140 258 M140 250 L132 258"/>
+    <circle cx="443" cy="254" r="10" fill="#2da44e" stroke="none"/>
+    <path d="M438.5 254.5 L441.8 257.8 L448 250.8"/>
+  </g>
+</svg>

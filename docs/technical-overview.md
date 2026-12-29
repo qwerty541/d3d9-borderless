@@ -587,8 +587,8 @@ with those that the same game gets without the DLL.
 | Device | Windowed | As requested | As requested |
 
 The display mode is the one that a fullscreen device has brought along, for as long as this device is there, or else the
-one that the game has set with `ChangeDisplaySettings`. If the game has asked for a refresh rate, that belongs to it, but
-nobody makes a monitor faster than it is.
+one that the game has set with `ChangeDisplaySettings`. If the game has asked for a refresh rate, that belongs to it,
+but nobody makes a monitor faster than it is.
 
 The messages come as on a real screen, too, although nothing has changed there: `WM_DISPLAYCHANGE` before
 `ChangeDisplaySettings`, `CreateDevice` or `Reset` returns, and before the last `Release` does, because the mode ends
@@ -730,8 +730,8 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
 - A function pointer that a game got before the DLL was loaded leads to the real function.
 - The modules of a game are those in the folder of its `.exe` and below. A game that keeps some of them elsewhere, such
   as in a folder next to that one, finds the real monitor in there.
-- A game that leaves the refresh rate to Windows gets that of the monitor. Without the DLL it would most likely be 60 Hz,
-  so a game that relies on that is too fast on a faster monitor.
+- A game that leaves the refresh rate to Windows gets that of the monitor. Without the DLL it would most likely be 60
+  Hz, so a game that relies on that is too fast on a faster monitor.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - A device for several monitors at once (`D3DCREATE_ADAPTERGROUP_DEVICE`) is left alone and runs in regular fullscreen.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.

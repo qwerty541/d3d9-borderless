@@ -22,10 +22,22 @@
 <summary>Table of contents</summary>
 
 - [Description](#description)
+- [Will it work with my game?](#will-it-work-with-my-game)
 - [Installation](#installation)
-  - [Options](#options)
-- [Tested games](#tested-games)
+  - [When do I need `winmm.dll`?](#when-do-i-need-winmmdll)
+  - [Run the game in a window that fills the monitor](#run-the-game-in-a-window-that-fills-the-monitor)
+  - [Launch options](#launch-options)
+  - [Update and uninstall](#update-and-uninstall)
 - [Troubleshooting](#troubleshooting)
+  - [The monitor still switches](#the-monitor-still-switches)
+  - [The game does not start, or the screen stays black](#the-game-does-not-start-or-the-screen-stays-black)
+  - [Windows 11 blocks the DLL](#windows-11-blocks-the-dll)
+  - [There are two cursors](#there-are-two-cursors)
+  - [The game is in a small window](#the-game-is-in-a-small-window)
+  - [Videos are small and in the upper left corner](#videos-are-small-and-in-the-upper-left-corner)
+  - [The game is too fast](#the-game-is-too-fast)
+  - [Something else is wrong](#something-else-is-wrong)
+- [Questions](#questions)
 - [How it works](#how-it-works)
 - [Building and testing](#building-and-testing)
 - [License](#license)
@@ -34,105 +46,253 @@
 
 ## Description
 
-A `d3d9.dll` for old 32-bit Direct3D 9 games that insist on changing the display mode. The game runs in a borderless
-window that covers the whole monitor instead:
+**Borderless fullscreen for old DirectX 9 games that switch your monitor to a low resolution.**
 
-- the display mode never changes;
-- the picture is as large as possible and keeps its aspect ratio, with black bars around;
-- clicks land where they should, and the cursor does not get lost in the black bars;
-- overlays such as that of Steam have the resolution of the monitor, and not that of the game;
-- Alt+Tab works as with any other window.
+Does an old game switch the whole monitor to something like 1024x768? Then the screen goes black for a moment, the
+picture is stretched, Alt+Tab takes ages, and your desktop icons end up in the wrong places. Put one file into the
+folder of the game, and it runs in a borderless window that fills the monitor instead.
 
-Unlike wrappers that only replace Direct3D, it also handles games that switch the display mode by themselves.
+![Two wide monitors with the same game. Without the DLL the picture is at 1024x768 and stretched. With d3d9-borderless the monitor stays at 1920x1080, and the picture has the right shape, with black bars at the sides.](docs/images/before-and-after.svg)
+
+- **Nothing switches.** The monitor keeps its resolution, and the desktop icons stay where they are.
+- **The picture has the right shape.** It is as large as possible, with black bars at the sides if the game is 4:3.
+- **Alt+Tab is instant**, as with any other window.
+- **The mouse works as it should.** Clicks land in the right place, and the cursor does not get lost in the black bars.
+- **The Steam overlay is sharp**, and so are other overlays, such as an FPS counter.
+- **No installer, no settings.** You copy a file, and those of the game stay as they are.
+
+## Will it work with my game?
+
+The DLL is made for any game that
+
+- uses **DirectX 9**, as most games from about 2003 to 2012 do,
+- is a **32-bit** program, as nearly all of these games are,
+- and runs on **Windows 10 or 11**.
+
+So far we know about one game: **Art of Murder: Hunt for the Puppeteer** works, and has a [guide of its
+own](docs/tested-games.md#art-of-murder-hunt-for-the-puppeteer). Yours may work just as well, so **just try it**. It
+takes two minutes, and if it does not help, you delete the file again. The [list of tested games](docs/tested-games.md)
+grows when players tell us about others.
+
+Do you want to know it beforehand? "DirectX 9.0c" in the system requirements is a good sign.
+[PCGamingWiki](https://www.pcgamingwiki.com) knows more about nearly every game: look there for "Direct3D", which is a
+part of DirectX, and for "32-bit". If it is a game for DirectX 8 or older,
+[dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) may help.
+
+**Do not use it in online games with an anti-cheat program.** This program could think that the DLL is a cheat, and ban
+you.
 
 ## Installation
 
-1. Download `d3d9.dll` from the [latest release](https://github.com/qwerty541/d3d9-borderless/releases/latest).
-2. Put it into the folder of the program that draws the game. It is not always the one that you start: a launcher may
-   start another `.exe` from a subfolder.
-3. If the monitor still switches when the game starts, download `winmm.dll` from the same page and put it next to the
-   first file. Some games change the display mode before they load Direct3D. This is the same DLL under another name,
-   which gets it into the game earlier.
-4. Look into the [list of tested games](docs/tested-games.md) to see what else a game needs.
+*Art of Murder: Hunt for the Puppeteer* has [its own guide](docs/tested-games.md#art-of-murder-hunt-for-the-puppeteer).
+For all other games:
 
-To uninstall, delete the files.
+1. **Download [`d3d9.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/d3d9.dll).** If your
+   browser or virus scanner stops it, see [Is it safe?](#questions)
+2. **Find the `.exe` of the game itself.** It is not always the one that you start, because some games have a launcher.
+   Start the game, go back to the desktop with Alt+Tab, and open the Task Manager with Ctrl+Shift+Esc. Right-click the
+   game there and choose "Open file location": Windows shows you the file. If it is called "launcher" or something like
+   that, try another entry in the Task Manager. Then close the game. (If your game does not get along with Alt+Tab, look
+   for other `.exe` files in its subfolders instead.)
+3. **Put `d3d9.dll` next to this `.exe`**, and never into a folder of Windows. Is there a `d3d9.dll` already? Only one
+   can be there. It belongs to another mod, such as ReShade, dgVoodoo2 or DXVK, or to the game itself. Move it to
+   another place, and do not lose it.
+4. **Start the game as always.** What do you see?
 
-Windows 10 or later is required. Only one `d3d9.dll` fits into a folder, so it cannot be combined with other wrappers
-that use the same name, such as dgVoodoo2, DXVK or ReShade. Nobody has tried yet whether they get along with `winmm.dll`
-alone.
+| What you see | What you can do |
+| --- | --- |
+| The monitor does not switch any more | **It works.** Have fun! |
+| The monitor still switches, even if only for a moment, and there is a new file `d3d9_borderless.log` next to the DLL | Open this file with Notepad. It names the `.exe` that has loaded the DLL. Is that only a launcher, and not the game? Then go back to step 2. If it is the game, it switches the monitor before it loads the DLL: [add `winmm.dll`](#when-do-i-need-winmmdll) |
+| The monitor still switches, and there is no such file | Is `d3d9.dll` still there, and is this its name? Is there another `.exe` in a subfolder that you can try? If the game is in `C:\Program Files` or `C:\Program Files (x86)`, the log may also be [in another folder](docs/log-file.md#where-it-is). Still no log? Then the game does not use DirectX 9, or it is a 64-bit program, and this DLL cannot help. (The Task Manager writes "(32 bit)" behind the names of all others) |
+| The game is in a small window | Choose fullscreen in its settings. If there is no such setting, [let the window fill the monitor](#run-the-game-in-a-window-that-fills-the-monitor) |
+| The game does not start, or the screen stays black | [Go through these steps](#the-game-does-not-start-or-the-screen-stays-black) |
 
-### Options
+**Does it work?** Please [tell us](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
+and your game gets on the list. You need a GitHub account for that, which is free, and the file `d3d9_borderless.log`.
 
-Most games need none. The options go to the command line of the game, that is, to its launch options.
+### When do I need `winmm.dll`?
+
+If the monitor still switches although there is a `d3d9_borderless.log`. Some games switch the monitor before they load
+DirectX, and `d3d9.dll` comes too late for them. `winmm.dll` is the same DLL under another name, which Windows loads
+earlier.
+
+1. **Download [`winmm.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/winmm.dll) and put it
+   next to `d3d9.dll`.** Keep both files: the one that Windows loads first does the work. If there is a `winmm.dll`
+   already, it belongs to another mod. Do not overwrite it, but move it to another place.
+2. **Is the game from Steam? Then turn the Steam overlay on:** right-click the game → Properties → General → "Enable the
+   Steam Overlay while in-game". The overlay makes Windows load `winmm.dll` before the game begins. If the game is not
+   from Steam, skip this step: many games load `winmm.dll` early by themselves.
+3. **Right-click the `.exe` of the game → Properties → Compatibility, and uncheck everything there**, especially
+   "Disable fullscreen optimizations". Look behind "Change settings for all users", too. With such a setting Windows
+   takes its own `winmm.dll`. Remember what was checked, in case the game needs it.
+4. **Start the game.** If the monitor still switches, [run the game in a
+   window](#run-the-game-in-a-window-that-fills-the-monitor).
+
+*Can I put both files there from the start?* Yes, if you know that the game uses DirectX 9. Another game may load
+`winmm.dll`, too, and end up in a small window. With `d3d9.dll` alone nothing happens to such a game.
+
+### Run the game in a window that fills the monitor
+
+The DLL can make a normal window as large as the monitor. This helps if nothing else keeps the game from switching the
+monitor, and if the game runs in a window anyway.
+
+1. **Let the game run in a window.** Look for that in its settings. If there is no such setting, try `-window` or
+   `-windowed` as a [launch option](#launch-options), because many old games know one of them.
+   [PCGamingWiki](https://www.pcgamingwiki.com) may know another way. Is the game in a window already? Then go on with
+   step 2.
+2. **Add the launch option `-d3d9-borderless`.** Without it, the DLL does not change a game that runs in a window.
+3. **Do you see two cursors now**, that of the game and the arrow of Windows? Add `-d3d9-hide-cursor`, too.
+
+If the monitor still switches, look into the [log](#the-monitor-still-switches).
+
+### Launch options
+
+The DLL works without any options. There are two for the special cases above:
 
 | Option | What it does |
 | --- | --- |
-| `-d3d9-borderless` | A game that runs in a regular window stays in it. With this option, that window covers the monitor too. This way you can also use a windowed mode instead of a fullscreen one that causes trouble |
-| `-d3d9-hide-cursor` | Hides the cursor of Windows over the picture. It is for games that draw a cursor of their own and leave the other one there too, as some do in a window. The overlay of Steam still has its cursor |
+| `-d3d9-borderless` | A game that runs in a window fills the monitor |
+| `-d3d9-hide-cursor` | The arrow of Windows is hidden over the game |
 
-## Tested games
+This is where they go, with a space between them:
 
-The [list of tested games](docs/tested-games.md) has the folder, the launch options and everything else worth knowing
-about each of them. If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
-whether it works or not.
+- **Steam:** right-click the game → Properties → General → Launch options.
+- **GOG Galaxy:** on the page of the game, click the button with the sliders next to "Play" → Manage installation →
+  Configure → Features. Switch on "Custom executables / arguments", click "Duplicate" and write the options into
+  "Arguments". Then make the new entry the default one.
+- **Any other game:** right-click its shortcut → Properties → Target. Write the options at the end, after a space, as in
+  `"C:\Games\Old Game\game.exe" -d3d9-hide-cursor`.
+
+**Has an option arrived?** Then `d3d9_borderless.log` has a line that begins with it. If not, the launcher of the game
+has kept it for itself. Make a shortcut to the `.exe` of the game itself, and start the game with that. In Steam there
+is [another way](docs/tested-games.md#games-with-a-launcher).
+
+### Update and uninstall
+
+**To update**, download the files again and replace the old ones, both if you use both. The browser may call the new
+file `d3d9 (1)`. Then rename it to `d3d9`, or to `d3d9.dll` if Windows shows you the endings of files. The first line of
+`d3d9_borderless.log` shows which version you are using, and the [release
+page](https://github.com/qwerty541/d3d9-borderless/releases/latest) shows what is new.
+
+**To uninstall**, delete `d3d9.dll`, `winmm.dll` and `d3d9_borderless.log` in the folder of the game, and nowhere else:
+the files with the same names in `C:\Windows` belong to Windows. If you have moved another `d3d9.dll` away, added launch
+options or changed the "Compatibility" tab, undo that, too.
 
 ## Troubleshooting
 
-The DLL writes `d3d9_borderless.log` next to the program. Every launch begins a new one. If you may not write to that
-folder, the file is in `%TEMP%`, or in the same folder under `%LOCALAPPDATA%\VirtualStore`, where Windows puts the files
-of some old programs.
+### The monitor still switches
 
-| What you see | What it means |
-| --- | --- |
-| No log file | The DLL was not loaded: it is in the wrong folder, or the game does not use Direct3D 9 |
-| `1024x768 requested …, ignored` | The game tried to change the display mode |
-| `loaded into … as winmm.dll` | The file with this name was loaded first and does the work. The other one, if it is there, does nothing |
-| `the monitor is already in 1024x768` | The mode was changed before the DLL was loaded. The desktop mode is restored, but the icons on the desktop may have moved. `winmm.dll` may help, see [Installation](#installation), or a windowed mode of the game, with the [option](#options) `-d3d9-borderless` |
-| `winmm.dll of this folder: nobody has needed it yet` | The file is there, but too late to help. If the game is from Steam, turn its overlay on: the overlay needs `winmm.dll` from the beginning |
-| `winmm.dll of this folder: too late, …` | Usually Windows has a compatibility fix for the game, and the line before names `AcGenral.DLL`. Look at the "Compatibility" tab in the properties of the `.exe`: "Disable fullscreen optimizations" and the modes for Windows 95 and 98 are such fixes |
-| `ok, the device is windowed` | Direct3D has accepted the borderless window. The size of the back buffer is on the same line: it is that of the monitor, whatever the resolution of the game is |
-| `no back buffer of the size of the monitor` | Direct3D has refused that. The game works, but overlays are stretched together with the picture |
-| `a regular window, left alone` | The game runs in a window. The [option](#options) `-d3d9-borderless` lets that window cover the monitor |
-| `some functions cannot be replaced` | Something in the game, such as a copy protection, does not let the DLL do its work. The game may go on as if the DLL were not there |
-| `the game waits longer: it has asked for …` | The monitor is faster than the display mode that the game wants. Many old games go by the monitor, so they would be too fast. The game gets as many pictures per second as it has asked for |
-| `the device is lost for now` | Direct3D cannot draw at the moment, for example because another program changes the display mode. The game is going to try it again |
-| `windowed mode failed` | The game runs in regular fullscreen. The error code is on the same line |
-| `click: monitor (…) -> game (…)` | One of the first ten clicks, to check the coordinates of the mouse, and whether the cursor of Windows is visible |
-| `also in the process: …` | Modules that belong neither to the game nor to Windows, such as `GameOverlayRenderer.dll`, the overlay of Steam. They should not disturb. If something is wrong, try the game without them |
-| `CreateDevice goes to … first`, `Present, Reset, Release go to … first` | One of these modules is between the game and Direct3D, as an overlay has to be |
-| `the device is gone` | The game is done with its Direct3D device. It ends now, or creates another one in the next lines |
-| `game.exe has ended` | The last line, with the name of the program. If it is missing, the game has crashed, or somebody has ended it by force. Some games do that themselves |
+First go through these three, one after the other: the [table in the installation](#installation), then
+[`winmm.dll`](#when-do-i-need-winmmdll), and then [the game in a
+window](#run-the-game-in-a-window-that-fills-the-monitor). If that does not help:
 
-If videos are small and in the upper left corner, the game draws them without Direct3D. This is not supported yet, see
-the [limitations](docs/technical-overview.md#limitations).
+1. Open `d3d9_borderless.log` with Notepad and compare it with [this
+   table](docs/log-file.md#lines-that-you-can-do-something-about). It tells what you can do about some of the lines.
+2. Nothing helps? Then please [report
+   it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with this file.
 
-If there are two cursors, that of the game and the arrow of Windows, try the [option](#options) `-d3d9-hide-cursor`.
+### The game does not start, or the screen stays black
 
-If something else is wrong, please [report a bug](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml)
-with the log file.
+1. Move `d3d9.dll` and `winmm.dll` out of the folder. If there was another `d3d9.dll` before, put it back. Is it still
+   the same? Then this DLL is not the reason.
+2. If you use both files, try it with `d3d9.dll` alone.
+3. For a test, turn off everything else that draws over the game: overlays, FPS counters, recorders.
+4. Open `d3d9_borderless.log` with Notepad and compare it with [this
+   table](docs/log-file.md#lines-that-you-can-do-something-about).
+5. Nothing helps? Then please [report
+   it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with the log of such a
+   start.
+
+### Windows 11 blocks the DLL
+
+If Windows says that a part of the app has been blocked, or if there is an error `0xc0e90002`, this is Smart App
+Control. It stops files that it does not know and that have no signature, and this DLL has none. There are no exceptions
+for single files. You can only turn Smart App Control off completely, which makes your PC less safe, and only an
+up-to-date Windows lets you turn it on again. So think twice.
+
+### There are two cursors
+
+Add the [launch option](#launch-options) `-d3d9-hide-cursor`. It hides the arrow of Windows.
+
+### The game is in a small window
+
+Choose fullscreen in the settings of the game. If there is no such setting, [let the window fill the
+monitor](#run-the-game-in-a-window-that-fills-the-monitor).
+
+### Videos are small and in the upper left corner
+
+The game does not use DirectX for its videos, and the DLL cannot enlarge them
+[yet](docs/technical-overview.md#limitations). Everything else in the game works as usual.
+
+### The game is too fast
+
+Some old games are as fast as the monitor. They were made for 60 Hz, and at 144 Hz they run too fast. The DLL slows a
+game down if it asks for 60 Hz, but not every game does. Then set the monitor to 60 Hz in the display settings of
+Windows while you play.
+
+### Something else is wrong
+
+Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with the
+file `d3d9_borderless.log`. You need a GitHub account for that, which is free.
+
+## Questions
+
+**Is it safe?**
+
+It has the name of a file of Windows, because this is how the game finds it. Nothing in Windows is replaced: the DLL
+only works in the folder where you put it. The source code is public, GitHub builds the files of every release from it,
+and the DLL does not go online.
+
+Browsers and virus scanners may still stop it. It is new, it has no signature, and it changes how another program works.
+If you trust it, choose "Keep" in the list of downloads of your browser, and make an exception for this one file in your
+virus scanner. Do not switch the scanner off.
+
+**Does it change the game or Windows?**
+
+No. It only does something while the game is running, and the only thing that it writes is `d3d9_borderless.log`. Saved
+games and settings stay as they are.
+
+**Does it work on Windows 11?**
+
+It should. Every change is tested with a small test game on the server versions of Windows 10 and 11. Nobody has told us
+about a real game on Windows 11 yet.
+
+**Can I get rid of the black bars?**
+
+If the game offers a wide resolution such as 1920x1080 or 1280x720, choose it. Otherwise its picture is 4:3 and your
+monitor is wider, so there is nothing to show at the sides.
+
+**Why is the picture a bit blurry?**
+
+The game draws a small picture, and it is enlarged to the size of the monitor. Choose the highest resolution that the
+game offers.
+
+**Does it cost FPS?**
+
+Hardly any. The only extra work is to enlarge the finished picture once per frame.
+
+**What about my second monitor?**
+
+The game fills the monitor that it starts on, and the other one stays as it is. The cursor does not leave the picture
+while you play. Alt+Tab sets it free.
+
+**Does it work together with ReShade, dgVoodoo2 or DXVK?**
+
+They are called `d3d9.dll`, too, and only one file with this name fits into the folder. If you want to keep theirs, you
+can try to add only our `winmm.dll`. Nobody has told us yet whether that works.
 
 ## How it works
 
-The [technical overview](docs/technical-overview.md) describes everything in detail. In short:
+This part is for the curious. You do not need it to play.
 
-| File | Purpose |
-| --- | --- |
-| [`src/lib.rs`](src/lib.rs) | The entry point and the exported functions |
-| [`src/hooks.rs`](src/hooks.rs) | The list of Windows functions that the game gets from the DLL |
-| [`src/screen.rs`](src/screen.rs), [`src/mouse.rs`](src/mouse.rs) | These functions as the game sees them: display mode, window size, mouse |
-| [`src/factory.rs`](src/factory.rs) | The Direct3D object that the game gets instead of the real one |
-| [`src/device.rs`](src/device.rs) | Direct3D methods that turn fullscreen into a window |
-| [`src/owner.rs`](src/owner.rs), [`src/release.rs`](src/release.rs) | Which device has the screen, and what happens when it ends |
-| [`src/back_buffer.rs`](src/back_buffer.rs) | What the game draws into, and how it gets to the monitor |
-| [`src/clock.rs`](src/clock.rs) | The monitor, which the game waits for after a frame |
-| [`src/window.rs`](src/window.rs), [`src/subclass.rs`](src/subclass.rs), [`src/view.rs`](src/view.rs) | The borderless window, its messages, and the mapping of coordinates |
-| [`src/messages.rs`](src/messages.rs) | What a game finds when it looks at a message before its window gets it |
-| [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
-| [`src/d3d9.rs`](src/d3d9.rs) | The structures and methods of Direct3D 9 |
-| [`src/steam.rs`](src/steam.rs) | The overlay of Steam, if it has got lost on the way |
-| [`src/winmm.rs`](src/winmm.rs) | The second name of the DLL, which gets it into the game earlier |
-| [`src/cursor.rs`](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
-| [`src/log.rs`](src/log.rs), [`src/pc.rs`](src/pc.rs) | The log file, and what it tells about the PC |
+1. The game loads this `d3d9.dll` instead of the one of Windows, because it looks into its own folder first.
+2. When the game wants to switch the monitor, the DLL answers that this has worked, and does nothing.
+3. When the game asks DirectX for fullscreen, it gets a borderless window as large as the monitor.
+4. The game draws a picture of the size that it has asked for. The DLL enlarges it and puts it between the black bars.
+5. Whenever the game asks about the screen or the mouse, the DLL answers as if the monitor had really switched.
+
+The [technical overview](docs/technical-overview.md) has all the details: how the DLL gets into the game, why some games
+need it under a second name, how it gets along with overlays, and what does not work yet.
 
 ## Building and testing
 
