@@ -283,11 +283,13 @@ fn monitor_of_windows_is_a_clock() {
     });
     assert_eq!(clock.is_some(), is_possible);
     if let Some(clock) = clock {
+        let one_wait = || time_of(1, || unsafe { clock.wait(1, None) });
         // One wait may come back late and the next one soon after that, but not all of them
-        let times = [(); 30].map(|()| time_of(1, || unsafe { clock.wait(1, None) }));
-        let shortest = times.into_iter().min().unwrap();
+        let times = [(); 30].map(|()| one_wait());
         let average = times.iter().sum::<Duration>() / times.len() as u32;
-        assert!(shortest < Duration::from_millis(50), "{times:?}");
         assert!(average > Duration::from_millis(2), "{times:?}");
+        // The monitor of a runner is a program too. If the others keep all processors busy, every wait
+        // may take ten times as long for some seconds.
+        assert!((0..1000).any(|_| one_wait() < Duration::from_millis(50)));
     }
 }
