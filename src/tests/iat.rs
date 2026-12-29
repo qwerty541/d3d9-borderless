@@ -368,6 +368,15 @@ fn only_modules_from_the_game_folder_count() {
     ] {
         assert_eq!(is_inside(Path::new(path), game), expected, "{path}");
     }
+    // A game may have a drive of its own
+    let drive = Path::new(r"E:\game.exe").parent().unwrap();
+    for (path, expected) in [
+        (r"E:\game.exe", true),
+        (r"e:\engine\renderer.dll", true),
+        (r"C:\Windows\SysWOW64\d3d9.dll", false),
+    ] {
+        assert_eq!(is_inside(Path::new(path), drive), expected, "{path}");
+    }
 }
 
 /// The folder for temporary files has a short name on many machines, such as `C:\Users\RUNNER~1\…`

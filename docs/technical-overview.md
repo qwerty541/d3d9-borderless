@@ -713,6 +713,8 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
   window. Such a video keeps its size and is in the upper left corner of the monitor.
 - The brightness that a game sets with `SetGammaRamp` has no effect, as in any other window.
 - A function pointer that a game got before the DLL was loaded leads to the real function.
+- The modules of a game are those in the folder of its `.exe` and below. A game that keeps some of them elsewhere, such
+  as in a folder next to that one, finds the real monitor in there.
 - A game that leaves the refresh rate to Windows gets that of the monitor. Without the DLL it would most likely be 60 Hz,
   so a game that relies on that is too fast on a faster monitor.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
