@@ -262,8 +262,9 @@ Actions are pinned to a commit, with the version in a comment if there is one. T
 Wine](.github/actions/wine/action.yml) is our own and caches the packages, because the mirror of Ubuntu is very slow at
 times. [Dependabot](.github/dependabot.yml) looks after the crates and the actions once a week.
 
-[release.yml](.github/workflows/release.yml) builds the DLL that players get and drafts a release. **Only the maintainer
-runs it and publishes the draft.** Do not start it, and do not create tags or releases.
+[release.yml](.github/workflows/release.yml) builds the DLL that players get and drafts a release. It works on the
+branch `v<version>` only, so this is where a fix for a version that is about to be released has to go. **Only the
+maintainer runs the workflow and publishes the draft.** Do not start it, and do not create tags or releases.
 
 ## Conventions
 
