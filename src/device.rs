@@ -965,3 +965,12 @@ unsafe extern "system" fn chain_present(
         as_asked,
     )
 }
+
+/// Forgets the devices and what they have drawn. Some tests leave one behind, and the next test has
+/// nothing to do with it.
+#[cfg(test)]
+pub fn start_over() {
+    DEVICES.lock().unwrap().clear();
+    OWNER.store(0, Relaxed);
+    *DRAWN.lock().unwrap() = None;
+}

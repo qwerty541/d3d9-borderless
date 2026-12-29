@@ -24,6 +24,7 @@ use crate::tests::helpers::edges;
 use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
+use crate::tests::time::sleep;
 use crate::window;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -39,6 +40,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::thread;
+use std::time::Duration;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::NTSTATUS;
@@ -359,6 +361,7 @@ fn desc_of(surface: Object) -> SurfaceDesc {
 /// Stands in for the function that waits for the monitor
 pub unsafe extern "system" fn wait(_: *const D3DKMT_WAITFORVERTICALBLANKEVENT) -> NTSTATUS {
     write_down(null_mut(), Call::Wait);
+    sleep(Duration::from_millis(1));
     0
 }
 

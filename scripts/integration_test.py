@@ -48,8 +48,7 @@ WINDOWS = os.name == "nt"
 TARGET = "i686-pc-windows-msvc" if WINDOWS else "i686-pc-windows-gnu"
 
 VIRTUAL_DESKTOP = "1920x1080"  # the monitor under Wine
-START_TIMEOUT = 60.0           # seconds for a program to start, which is slow the first time
-TIMEOUT = 10.0                 # seconds for anything else
+TIMEOUT = 60.0                 # seconds for anything to happen, on a machine that is very busy
 
 RED, GREEN, BLUE, BLACK = "e04040", "40c040", "14285a", "000000"  # see renderer.rs
 WHITE = "ffffff"                                                  # see overlay.rs
@@ -258,6 +257,15 @@ class Game:
         """All matches of `pattern` at the start of a line, in order."""
         return [found for found in (re.match(pattern, line) for line in self.lines[:]) if found]
 
+    @contextlib.contextmanager
+    def answer(self, case, pattern, question):
+        """The game has to notice what the caller does here, and to write a line about it that matches
+        `pattern`. A busy machine may take long for that, so nothing else happens in the meantime."""
+        before = len(self.find(pattern))
+        yield
+        if not wait_until(lambda: len(self.find(pattern)) > before):
+            fail(f"[{case}] the game has not noticed {question}", self.output())
+
     def log(self):
         if not os.path.exists(self.log_path):
             return ""
@@ -268,7 +276,7 @@ class Game:
         return "\n".join(["-- the game"] + self.lines + ["-- d3d9_borderless.log", self.log()])
 
     def wait_until_ready(self, case):
-        wait_until(lambda: self.find("ready") or self.process.poll() is not None, START_TIMEOUT)
+        wait_until(lambda: self.find("ready") or self.process.poll() is not None)
         if not self.find("ready"):
             code = self.process.poll()
             what = "hangs" if code is None else f"ended with code {code}"
@@ -326,17 +334,20 @@ def expect_pixel(case, game, desktop, what, x, y, color):
         fail(f"[{case}] {what} at {x},{y} is {seen}, not {color}", game.output())
 
 
-def expect_click(case, game, desktop, square, x, y, expected):
-    """Click at a point of the monitor and compare it with where the game believes it to be: by the
-    message and by the position of the cursor."""
+def click(case, game, desktop, x, y):
+    """Click at a point of the monitor. Returns where the game believes it to be: by the message and
+    by the position of the cursor."""
     pattern = r"click message (-?\d+),(-?\d+) (\w+) screen \S+ client (-?\d+),(-?\d+) (\w+)"
-    before = len(game.find(pattern))
-    cursor = desktop.ask("click", x, y)
-    if cursor != f"{x} {y}":
-        fail(f"[{case}] the cursor is moved from {x} {y} to {cursor}", game.output())
-    if not wait_until(lambda: len(game.find(pattern)) > before):
-        fail(f"[{case}] the click at {x},{y} is lost", game.output())
-    found = game.find(pattern)[-1].groups()
+    with game.answer(case, pattern, f"the click at {x},{y}"):
+        cursor = desktop.ask("click", x, y)
+        if cursor != f"{x} {y}":
+            fail(f"[{case}] the cursor is moved from {x} {y} to {cursor}", game.output())
+    return game.find(pattern)[-1].groups()
+
+
+def expect_click(case, game, desktop, square, x, y, expected):
+    """Click at a point of the monitor and compare it with where the game believes it to be."""
+    found = click(case, game, desktop, x, y)
     for got_x, got_y, hit in (found[:3], found[3:]):
         near = abs(int(got_x) - expected[0]) <= 1 and abs(int(got_y) - expected[1]) <= 1
         if hit != square or not near:
@@ -368,8 +379,8 @@ def check_picture(case, game, desktop, size, bar=0, check_clip=True):
             expect_pixel(case, game, desktop, "the bar", x, desktop.height // 2, BLACK)
 
     expected = f"0 0 {desktop.width} {desktop.height} normal"
-    window = desktop.ask("game")
-    if window != expected:
+    if not wait_until(lambda: desktop.ask("game") == expected):
+        window = desktop.ask("game")
         fail(f"[{case}] the window is {window}, not {expected}", game.output())
     expected = f"{left} {top} {right} {bottom}"
     if check_clip and not wait_until(lambda: desktop.ask("clip") == expected):
@@ -546,8 +557,12 @@ class Test:
             expect_pixel(case, game, self.desktop, "the counter of the overlay", x, y, color)
 
     def toggle_overlay(self, case, game, is_open):
-        """Press the keys of the overlay and wait until it is there, or gone."""
-        self.desktop.ask("overlay")
+        """Press the keys of the overlay and wait until it is there, or gone. The overlay looks at the
+        keys once per frame, so they stay down until it has seen them."""
+        for keys, line in (("down", "the overlay is " + ("open" if is_open else "closed")),
+                           ("up", "the overlay may be opened or closed again")):
+            with game.answer(case, line, f"that the keys of the overlay are {keys}"):
+                self.desktop.ask("keys", keys)
         expect_pixel(case, game, self.desktop, "the edge of the overlay", 5, self.desktop.height // 2,
                      WHITE if is_open else BLACK)
 
@@ -601,8 +616,8 @@ class Test:
         """Whether the cursor of Windows is visible over the picture. It changes when the mouse
         moves."""
         x, y = self.desktop.width // 2, self.desktop.height // 2
-        self.desktop.ask("click", x, y)
-        self.desktop.ask("click", x + 50, y)
+        for place in x, x + 50:
+            click(case, game, self.desktop, place, y)
         if not wait_until(lambda: self.desktop.ask("visible") == expected):
             what = "hidden" if expected == "yes" else "visible"
             fail(f"[{case}] the cursor of Windows is {what}", game.output())
@@ -779,9 +794,9 @@ class Test:
             return
         with self.game(case, "window=1024x768 renderer hurry device=fullscreen:1024x768") as game:
             time.sleep(2)
-        speed = int(game.find(r"speed (\d+) frames per second")[0].group(1))
-        if WINDOWS and not 20 <= speed <= 100:
-            fail(f"[{case}] {speed} frames per second", game.output())
+        ms = float(game.find(r"a frame takes (\S+) ms")[0].group(1))
+        if WINDOWS and not 10 <= ms <= 50:
+            fail(f"[{case}] a frame takes {ms} ms", game.output())
 
     def test_state_blocks(self):
         """Whenever a game records a state block, Direct3D of Windows brings its own methods back into

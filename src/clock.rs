@@ -7,13 +7,19 @@
 //!
 //! So the frame goes to the window at once, and the game waits here before it begins the next one.
 
+#[cfg(test)]
+use crate::tests::time::Instant;
+#[cfg(test)]
+use crate::tests::time::sleep;
 use std::ffi::CStr;
 use std::mem::transmute;
 use std::ptr::null;
 use std::sync::Mutex;
 use std::sync::Once;
+#[cfg(not(test))]
 use std::thread::sleep;
 use std::time::Duration;
+#[cfg(not(test))]
 use std::time::Instant;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_OPENADAPTERFROMHDC;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
@@ -110,10 +116,23 @@ impl Clock {
         if self.next_tick() != 0 {
             return false;
         }
+        // Some monitors lose a picture now and then, and a machine that is busy with the start of a
+        // game may miss a lot of them. But the player does not want to wait for long.
+        let as_expected = self.period / 2..self.period * 4;
         let start = Instant::now();
-        let ticks = (0..3).all(|_| self.next_tick() == 0);
-        // Some monitors lose a picture now and then
-        ticks && (2 * self.period..10 * self.period).contains(&start.elapsed())
+        let (mut last, mut good) = (start, 0);
+        for _ in 0..60 {
+            if self.next_tick() != 0 || start.elapsed() > Duration::from_secs(1) {
+                return false;
+            }
+            let now = Instant::now();
+            good += u32::from(as_expected.contains(&(now - last)));
+            if good == 3 {
+                return true;
+            }
+            last = now;
+        }
+        false
     }
 
     unsafe fn next_tick(&self) -> NTSTATUS {

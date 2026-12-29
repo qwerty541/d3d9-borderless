@@ -62,7 +62,7 @@ changes.
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
 | [src/winmm.rs](src/winmm.rs) | The functions of `winmm.dll`, the second name of the DLL, which gets it into the game earlier |
 | [src/log.rs](src/log.rs) | `d3d9_borderless.log` and the `log!` macro |
-| [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `any_game.rs` is a game that does whatever comes to its mind. `helpers.rs` and `fake_d3d.rs` are for all of them |
+| [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `any_game.rs` is a game that does whatever comes to its mind. `helpers.rs`, `fake_d3d.rs` and `time.rs` are for all of them |
 | [tests/mock_game/](tests/mock_game/src) | `player`, its plug-in `renderer` with an `overlay` inside, `launcher`, and `observer`, the eyes and hands of the test |
 | [scripts/integration_test.py](scripts/integration_test.py) | Starts the mock game with the compiled DLL and looks at the desktop from outside |
 
@@ -211,11 +211,20 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 
 - A new test has to fail without the change. Take the change out and look.
 - Name a test after the behavior that it checks, without a `test_` prefix.
-- A failure that is gone in the next run is a bug as well. Repeat the test a hundred times on a runner and let it print
-  what it sees.
-- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later. After a change of the
-  display mode Windows Server 2022 also puts it into the middle of the screen, sometimes a few milliseconds late. Then
-  `GetCursorPos` and `GetCursorInfo` may not agree for half a second and longer, whatever the game does.
+- **A failure that is gone in the next run is a bug as well.** A runner of GitHub can be busy with something else for a
+  second at any moment, so nothing may depend on how long something takes:
+  - the integration test waits for an answer to everything that it does, such as a line of the game (`Game.answer`), the
+    color of a pixel or a message of Windows. The observer holds the keys of the overlay until the overlay has seen
+    them. A fixed pause is right only if nothing goes wrong when it is too short;
+  - the unit tests have a time of their own ([time.rs](src/tests/time.rs)). It goes on when somebody sleeps, and never
+    by itself;
+  - they run in another order each time, and `start_over` forgets what the last one has left behind. Try more orders
+    with `cargo +nightly test -- -Z unstable-options --shuffle`;
+  - if a test still fails now and then, keep all processors of a runner busy, freeze the programs of the test for up to
+    a second at random moments, and repeat it like that. It fails much sooner then.
+- `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later. After a change of
+  the display mode Windows Server 2022 also puts it into the middle of the screen, sometimes a few milliseconds late.
+  Then `GetCursorPos` and `GetCursorInfo` may not agree for half a second and longer, whatever the game does.
 - A crash in the end of a game does not show in the exit code if it happens in a window procedure. The case `engine that
   unloads its plug-ins` therefore waits for the last message of the window.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.

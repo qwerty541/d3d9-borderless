@@ -8,13 +8,12 @@ use crate::clock::Tick;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::set_clock;
-use std::hint::spin_loop;
-use std::ptr::null;
+use crate::tests::time::Instant;
+use crate::tests::time::sleep;
+use crate::tests::time::wait_for_real;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
-use std::thread::sleep;
 use std::time::Duration;
-use std::time::Instant;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
 use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
@@ -27,17 +26,28 @@ type Output = *const D3DKMT_WAITFORVERTICALBLANKEVENT;
 /// So long takes a picture of the monitor in `every_picture`
 pub const PICTURE: Duration = Duration::from_millis(10);
 
+/// A monitor goes on with its pictures, whether somebody waits for them or not
 pub unsafe extern "system" fn every_picture(_: Output) -> NTSTATUS {
-    sleep(PICTURE);
+    sleep(PICTURE - Instant::now().since_last(PICTURE));
     0
 }
 
-/// Every third picture gets lost
-unsafe extern "system" fn almost_every_picture(_: Output) -> NTSTATUS {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let is_lost = COUNT.fetch_add(1, Relaxed) % 3 == 1;
-    sleep(PICTURE * if is_lost { 2 } else { 1 });
+/// Every fourth picture gets lost
+unsafe extern "system" fn almost_every_picture(output: Output) -> NTSTATUS {
+    every_picture(output);
+    if Instant::now().since_last(PICTURE * 4).is_zero() {
+        every_picture(output);
+    }
     0
+}
+
+/// The machine is busy with something else most of the time
+unsafe extern "system" fn a_picture_now_and_then(output: Output) -> NTSTATUS {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    if !COUNT.fetch_add(1, Relaxed).is_multiple_of(4) {
+        sleep(PICTURE * 5);
+    }
+    every_picture(output)
 }
 
 unsafe extern "system" fn at_once(_: Output) -> NTSTATUS {
@@ -45,7 +55,7 @@ unsafe extern "system" fn at_once(_: Output) -> NTSTATUS {
 }
 
 unsafe extern "system" fn very_late(_: Output) -> NTSTATUS {
-    sleep(Duration::from_millis(150));
+    sleep(PICTURE * 15);
     0
 }
 
@@ -62,23 +72,12 @@ pub fn clock(tick: Tick) -> Clock {
     }
 }
 
-/// How long it takes on average
+/// How long it takes on average from one time to the next
 pub fn time_of(count: u32, wait: impl Fn()) -> Duration {
+    wait();
     let start = Instant::now();
     (0..count).for_each(|_| wait());
     start.elapsed() / count
-}
-
-/// Whether something has taken as long as so many pictures. A picture takes a little longer than it
-/// should, because the system does not wake up a thread at once.
-#[track_caller]
-pub fn expect_pictures(count: u32, time: Duration) {
-    let picture = time_of(10, || assert_eq!(unsafe { every_picture(null()) }, 0));
-    let expected = PICTURE * count - PICTURE / 2..picture * count + picture / 2;
-    assert!(
-        expected.contains(&time),
-        "{time:?} instead of {count} pictures of {picture:?}"
-    );
 }
 
 #[test]
@@ -86,11 +85,15 @@ fn clock_has_to_be_as_fast_as_a_monitor() {
     for (name, tick, is_one) in [
         ("every picture", every_picture as Tick, true),
         ("almost every picture", almost_every_picture, true),
+        ("a picture now and then", a_picture_now_and_then, true),
         ("at once", at_once, false),
         ("very late", very_late, false),
         ("never", never, false),
     ] {
+        let start = Instant::now();
         assert_eq!(unsafe { clock(tick).works() }, is_one, "{name}");
+        // The game cannot begin before that
+        assert!(start.elapsed() < Duration::from_secs(2), "{name}");
     }
 }
 
@@ -98,8 +101,7 @@ fn clock_has_to_be_as_fast_as_a_monitor() {
 fn game_waits_for_one_picture() {
     let _guard = exclusive();
     let clock = clock(every_picture);
-    let time = time_of(5, || unsafe { clock.wait(1) });
-    assert!((PICTURE..2 * PICTURE).contains(&time), "{time:?}");
+    assert_eq!(time_of(5, || unsafe { clock.wait(1) }), PICTURE);
 }
 
 /// A game may want each frame to stay for more than one picture. Some of them rely on that for their
@@ -110,9 +112,8 @@ fn game_waits_for_as_many_pictures_as_it_wants() {
     for tick in [every_picture as Tick, never] {
         let clock = clock(tick);
         for pictures in 1..=4 {
-            unsafe { clock.wait(pictures) };
             let time = time_of(4, || unsafe { clock.wait(pictures) });
-            expect_pictures(pictures, time);
+            assert_eq!(time, PICTURE * pictures);
         }
     }
 }
@@ -123,13 +124,11 @@ fn pictures_that_are_gone_count_as_well() {
     let _guard = exclusive();
     let clock = clock(every_picture);
     for (busy, wanted, expected) in [(1, 4, 4), (3, 4, 4), (3, 2, 4), (5, 1, 6)] {
-        unsafe { clock.wait(1) };
         let time = time_of(4, || unsafe {
-            (0..busy).for_each(|_| _ = every_picture(null()));
-            sleep(PICTURE / 10);
+            sleep(PICTURE * busy + PICTURE / 10);
             clock.wait(wanted);
         });
-        expect_pictures(expected, time);
+        assert_eq!(time, PICTURE * expected, "{busy} {wanted}");
     }
 }
 
@@ -139,15 +138,9 @@ fn game_goes_by_the_time_if_the_clock_loses_pictures() {
     let _guard = exclusive();
     let clock = clock(almost_every_picture);
     let wait = || unsafe { clock.wait(1) };
-    let picture = time_of(20, || assert_eq!(unsafe { every_picture(null()) }, 0));
-    let before = time_of(100, wait);
-    let after = time_of(30, wait);
-    let case = format!("a picture takes {picture:?}, the game {before:?} and later {after:?}");
-    assert!(before > picture * 5 / 4, "{case}");
-    assert!(
-        (picture * 9 / 10..picture * 11 / 10).contains(&after),
-        "{case}"
-    );
+    // Every three of them take as long as four
+    assert_eq!(time_of(99, wait), PICTURE * 4 / 3);
+    assert_eq!(time_of(30, wait), PICTURE);
 }
 
 /// Every monitor loses a picture now and then, and a long one is not a lost one
@@ -176,24 +169,14 @@ fn clock_is_given_up_only_if_it_loses_too_many_pictures() {
 /// monitor loses some of them
 #[test]
 fn slow_game_does_not_blame_the_monitor() {
-    unsafe extern "system" fn every_millisecond(_: Output) -> NTSTATUS {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(1) {
-            spin_loop();
-        }
-        0
-    }
     let _guard = exclusive();
-    let clock = Clock {
-        period: Duration::from_millis(1),
-        ..clock(every_millisecond)
-    };
+    let clock = clock(every_picture);
     for (busy, pictures) in [(0, 2), (2, 1)] {
         *PACE.lock().unwrap() = Pace::NEW;
         // Without any good picture there would be nothing to go by
         (0..50).for_each(|_| unsafe { clock.wait(1) });
         for _ in 0..60 {
-            (0..busy).for_each(|_| _ = unsafe { every_millisecond(null()) });
+            sleep(PICTURE * busy);
             unsafe { clock.wait(pictures) };
         }
         assert_eq!(PACE.lock().unwrap().by_time, None, "{busy} {pictures}");
@@ -234,8 +217,7 @@ fn game_never_runs_as_fast_as_it_can() {
     let _guard = exclusive();
     for tick in [at_once as Tick, never] {
         let clock = clock(tick);
-        let time = time_of(10, || unsafe { clock.wait(1) });
-        assert!((PICTURE * 9 / 10..2 * PICTURE).contains(&time), "{time:?}");
+        assert_eq!(time_of(10, || unsafe { clock.wait(1) }), PICTURE);
     }
 }
 
@@ -247,12 +229,18 @@ fn monitor_of_windows_is_a_clock() {
         GetProcAddress(GetModuleHandleW(w!("gdi32.dll")), name).is_some()
     };
     let _guard = exclusive();
-    *KNOWN.lock().unwrap() = None;
-    let clock = unsafe { Clock::of(primary_monitor().0) };
+    wait_for_real();
+    // A machine that is very busy may take the monitor for a slow one
+    let clock = (0..100).find_map(|_| {
+        *KNOWN.lock().unwrap() = None;
+        unsafe { Clock::of(primary_monitor().0) }
+    });
     assert_eq!(clock.is_some(), is_possible);
     if let Some(clock) = clock {
-        let time = time_of(30, || unsafe { clock.wait(1) });
+        // It makes the waiting longer, but never shorter
+        let times = [(); 30].map(|()| time_of(1, || unsafe { clock.wait(1) }));
+        let shortest = times.iter().min().unwrap();
         let of_a_monitor = Duration::from_millis(2)..Duration::from_millis(50);
-        assert!(of_a_monitor.contains(&time), "{time:?}");
+        assert!(of_a_monitor.contains(shortest), "{times:?}");
     }
 }

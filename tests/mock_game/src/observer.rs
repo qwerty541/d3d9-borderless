@@ -13,10 +13,12 @@
 //! - `click X Y`: the same, but also presses the left button;
 //! - `clip`: the rectangle that the cursor cannot leave;
 //! - `game`: the rectangle of the game window, then its state;
-//! - `overlay`: presses Shift+Tab, which opens and closes the overlay;
+//! - `keys down`: presses Shift+Tab, which opens and closes the overlay, and holds the keys until
+//!   `keys up`;
 //! - `leave`: switches to another window, `return`: switches back to the game;
 //! - `close`: closes the game.
 
+use std::ffi::CStr;
 use std::io;
 use std::io::BufRead;
 use std::sync::Mutex;
@@ -57,6 +59,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Error;
+use windows::core::PCSTR;
 use windows::core::Result;
 use windows::core::s;
 
@@ -78,11 +81,14 @@ fn mode() -> String {
     format!("{}x{}", mode.dmPelsWidth, mode.dmPelsHeight)
 }
 
-fn watch_modes() {
-    loop {
-        remember(&mut MODES.lock().unwrap(), mode());
-        sleep(Duration::from_millis(10));
+/// Windows tells every window about a new mode. Nobody has to look at the right moment, so a mode that
+/// does not last for long is not missed.
+unsafe extern "system" fn watch_modes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DISPLAYCHANGE {
+        let mode = format!("{}x{}", lp.0 as u16, (lp.0 >> 16) as u16);
+        remember(&mut MODES.lock().unwrap(), mode);
     }
+    unsafe { DefWindowProcA(hwnd, msg, wp, lp) }
 }
 
 fn pixel(x: i32, y: i32) -> String {
@@ -119,22 +125,22 @@ fn mouse(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// Presses the keys together and releases them after this time
-fn press(keys: &[VIRTUAL_KEY], time: Duration) {
-    for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
-        let inputs = keys.iter().map(|&key| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: key,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
+const DOWN: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
+const UP: KEYBD_EVENT_FLAGS = KEYEVENTF_KEYUP;
+
+/// Presses all these keys at once, or releases them
+fn send_keys(keys: &[VIRTUAL_KEY], flags: KEYBD_EVENT_FLAGS) {
+    let inputs = keys.iter().map(|&key| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
             },
-        });
-        send(&inputs.collect::<Vec<_>>());
-        sleep(time);
-    }
+        },
+    });
+    send(&inputs.collect::<Vec<_>>());
 }
 
 fn cursor() -> Result<String> {
@@ -218,38 +224,39 @@ fn activate(hwnd: HWND) -> Result<()> {
         if unsafe { GetForegroundWindow() } == hwnd {
             return Ok(());
         }
-        press(&[VK_MENU], Duration::ZERO);
+        send_keys(&[VK_MENU], DOWN);
+        send_keys(&[VK_MENU], UP);
         let _ = unsafe { SetForegroundWindow(hwnd) };
         sleep(Duration::from_millis(100));
     }
     Err(Error::from_thread())
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+type Procedure = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+unsafe extern "system" fn do_nothing(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { DefWindowProcA(hwnd, msg, wp, lp) }
 }
 
-/// Another program to switch to
-struct OtherWindow {
+/// A window with a thread that handles its messages. The main one waits for commands.
+struct Window {
     hwnd: usize,
     thread: JoinHandle<()>,
 }
 
-impl OtherWindow {
-    fn open() -> Self {
+impl Window {
+    fn open(title: &'static CStr, procedure: Procedure, style: WINDOW_STYLE) -> Self {
         let (sender, receiver) = mpsc::channel();
-        // A window needs a thread that handles its messages, and the main one waits for commands
         let thread = thread::spawn(move || unsafe {
-            let class = s!("OtherWindow");
+            let class = PCSTR(title.as_ptr().cast());
             RegisterClassA(&WNDCLASSA {
-                lpfnWndProc: Some(window_proc),
+                lpfnWndProc: Some(procedure),
                 lpszClassName: class,
                 ..Default::default()
             });
-            let (ex_style, title) = (WINDOW_EX_STYLE(0), s!("Another window"));
-            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            let ex_style = WINDOW_EX_STYLE(0);
             let hwnd = CreateWindowExA(
-                ex_style, class, title, style, 50, 50, 300, 200, None, None, None, None,
+                ex_style, class, class, style, 50, 50, 300, 200, None, None, None, None,
             )
             .expect("cannot create a window");
             sender.send(hwnd.0 as usize).unwrap();
@@ -267,6 +274,11 @@ impl OtherWindow {
         HWND(self.hwnd as _)
     }
 
+    /// Comes back when the window is done with all the messages that it has got so far
+    fn catch_up(&self) {
+        unsafe { SendMessageA(self.handle(), WM_NULL, WPARAM(0), LPARAM(0)) };
+    }
+
     fn close(self) {
         // DefWindowProc destroys the window
         let _ = unsafe { PostMessageA(Some(self.handle()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -278,7 +290,7 @@ fn main() {
     // Coordinates on a monitor with display scaling should be real too
     let _ = unsafe { SetProcessDPIAware() };
     MODES.lock().unwrap().push(mode());
-    thread::spawn(watch_modes);
+    let watcher = Window::open(c"Watcher", watch_modes, WS_OVERLAPPED);
     let mut other = None;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
@@ -287,6 +299,7 @@ fn main() {
         let answer = match words[0] {
             "mode" => Ok(mode()),
             "modes" => {
+                watcher.catch_up();
                 let mut modes = MODES.lock().unwrap();
                 remember(&mut modes, mode());
                 let answer = modes.join(" ");
@@ -301,13 +314,14 @@ fn main() {
             "click" => click(number(1), number(2)),
             "clip" => clip(),
             "game" => describe_game(),
-            "overlay" => {
-                // The overlay looks at the keyboard once per frame, and a frame may take long
-                press(&[VK_SHIFT, VK_TAB], Duration::from_millis(300));
+            "keys" => {
+                let flags = if words[1] == "down" { DOWN } else { UP };
+                send_keys(&[VK_SHIFT, VK_TAB], flags);
                 Ok("done".to_string())
             }
             "leave" => {
-                let window = other.insert(OtherWindow::open());
+                let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+                let window = other.insert(Window::open(c"Another window", do_nothing, style));
                 activate(window.handle()).map(|()| "done".to_string())
             }
             "return" => {
