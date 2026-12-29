@@ -95,7 +95,7 @@ unsafe fn all_monitors(metric: Metric) -> RECT {
 type Span = (i32, i32);
 
 /// The two axes of a rectangle
-fn spans(rect: RECT) -> [Span; 2] {
+pub fn spans(rect: RECT) -> [Span; 2] {
     [
         (rect.left, rect.right - rect.left),
         (rect.top, rect.bottom - rect.top),

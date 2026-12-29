@@ -1,5 +1,6 @@
 //! The mouse and the points of the windows as the game sees them.
 
+use crate::mouse::spans;
 use crate::mouse::*;
 use crate::screen::*;
 use crate::tests::helpers::GameWindow;
@@ -142,6 +143,8 @@ fn points_get_from_one_window_to_another() {
         }
         let expected = convert(&[(to_client, &dialog)]);
         assert_eq!(map(null_mut(), dialog.0).0, expected);
+        // Without any points there is nothing to do
+        unsafe { map_window_points(dialog.0, game.0, null_mut(), 0) };
     }
 }
 
@@ -269,6 +272,13 @@ fn every_pixel_has_a_place_on_the_scale() {
         assert!((0..65536).contains(&place), "{place}");
         assert_eq!(pixel_at(place, (from, size)), pixel);
     });
+}
+
+/// The main monitor is not always the first one from the left
+#[test]
+fn screen_can_begin_anywhere() {
+    let monitors = rect(-1920, 40, 1024, 1120);
+    assert_eq!(spans(monitors), [(-1920, 2944), (40, 1080)]);
 }
 
 #[test]
