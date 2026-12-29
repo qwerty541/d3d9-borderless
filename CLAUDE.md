@@ -121,6 +121,8 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
   50 ms after the change. On the virtual monitor of a GitHub runner one can be faster than that, but on a real one a
   single change takes about 330 ms.
+- When a program changes the display mode, Direct3D of Windows takes the devices away from all the others, even from those
+  in a window. They have to be reset (`D3DERR_DEVICENOTRESET`). A device in Wine does not mind.
 - The desktop mode is restored in `CreateDevice` and not earlier. A game that gets `WM_DISPLAYCHANGE` while it is still
   loading may not be ready for that: the window of Art of Murder: Hunt for the Puppeteer shrinks to nothing.
 - **`winmm.dll` in the folder of a game** is loaded together with the overlay of Steam, before the first instruction of

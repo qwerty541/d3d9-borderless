@@ -585,6 +585,12 @@ together with the device. `WM_SIZE` comes only if the game resizes its window by
 A mode that a launcher has set before counts as if the game had asked for it. The game may never mention it again, but
 its next `Reset` still relies on it.
 
+The desktop mode is restored once, for the first device. Whoever changes the mode later is another program, such as
+another game that the player has switched to, or the player, and the DLL has to leave that alone. Direct3D of Windows
+takes the device away from every program then, even in a window (`D3DERR_DEVICENOTRESET`). The game answers with a
+`Reset`, and the borderless window gets as large as the monitor is now. The same happens once more when the other
+program is done.
+
 ## Threads and locks
 
 The state is kept in statics: a process has one game, and the functions have to look like those of Windows, with no

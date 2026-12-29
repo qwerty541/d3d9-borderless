@@ -12,6 +12,8 @@ use std::mem::transmute;
 use std::ptr::null;
 use std::slice;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::Foundation::HWND;
@@ -160,7 +162,7 @@ static DEVICE_MODE: Mutex<Option<Mode>> = Mutex::new(None);
 /// loaded.
 pub fn game_mode() -> Option<(i32, i32)> {
     let known = *GAME_MODE.lock().unwrap();
-    known.or_else(switched_mode).map(|mode| mode.size)
+    known.or_else(mode_from_before).map(|mode| mode.size)
 }
 
 /// The display mode in the eyes of the game, if it is not the one of the desktop
@@ -211,10 +213,25 @@ fn switched_mode() -> Option<Mode> {
     (now.size != saved.size).then_some(now)
 }
 
+/// Whether a window has been made borderless yet
+static HAS_BEGUN: AtomicBool = AtomicBool::new(false);
+
+/// The mode that the monitor was switched to before the game came to its first device. Whoever does that
+/// later is another program, or the player.
+fn mode_from_before() -> Option<Mode> {
+    if HAS_BEGUN.load(Relaxed) {
+        None
+    } else {
+        switched_mode()
+    }
+}
+
 /// Undoes a mode change made before this DLL was loaded, by a launcher for example. The game goes
 /// on believing in that mode, as if it had asked for it: later calls of `Reset` rely on that.
 pub unsafe fn restore_desktop_mode() {
-    if let Some(mode) = switched_mode() {
+    let mode = mode_from_before();
+    HAS_BEGUN.store(true, Relaxed);
+    if let Some(mode) = mode {
         let (w, h) = mode.size;
         crate::log!("the monitor is already in {w}x{h}, restoring the desktop mode");
         GAME_MODE.lock().unwrap().get_or_insert(mode);
