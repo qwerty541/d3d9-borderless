@@ -25,6 +25,7 @@ use crate::d3d9::direct3d;
 use crate::d3d9::swap_chain as real_chain;
 use crate::d3d9::unknown;
 use crate::iat;
+use crate::mouse;
 use crate::owner;
 use crate::owner::Cover;
 use crate::owner::Device;
@@ -624,7 +625,7 @@ unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentPa
 /// The Direct3D hardware cursor: in windowed mode these coordinates go straight to SetCursorPos
 unsafe extern "system" fn set_cursor_position(this: Object, x: i32, y: i32, flags: u32) {
     let p = POINT { x, y };
-    let p = view_of(this).map_or(p, |view| view.cursor_target(p));
+    let p = view_of(this).map_or(p, |view| mouse::target(view, p));
     real::set_cursor_position(this, p.x, p.y, flags);
 }
 

@@ -544,6 +544,14 @@ such an input go from 0 to 65535 across the screen, however large it is. The gam
 knows, and Windows takes them for the real one. So the DLL finds out which pixel the game means, and sends the input to
 the matching point of the monitor.
 
+A change of the resolution does not move the cursor on the monitor, so its place on the screen of the game is another
+one from then on. A game that has looked at the cursor before the change does not know that yet. *Art of Murder: Hunt
+for the Puppeteer* looks once per frame. When the player switches "Save the aspect ratio" on, it goes from 1024x768 to
+1280x720 in the middle of a frame, finds the cursor at (86, 423), beside its new picture, and puts it at the edge of
+this picture, to (160, 423). On a monitor of 1920x1080 this was a jump of 120 pixels to the left. So the DLL remembers
+where the game has seen the cursor last, and how large its screen was at that moment. If the screen has another size
+now, and the game asks for a place that has a coordinate in common with the old one, the cursor stays where it is.
+
 The cursor is confined to the picture while the game window is in the foreground and the overlay of Steam is closed.
 Windows lifts this limit whenever the foreground window changes, so `Present` renews it every 31 frames.
 

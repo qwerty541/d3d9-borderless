@@ -263,6 +263,48 @@ fn cursor_goes_where_made_up_input_wants_it() {
     }
 }
 
+/// Art of Murder looks at the cursor at the beginning of a frame. The setting "Save the aspect ratio"
+/// changes the mode in the middle of it, and the picture is only a part of the new screen. So the game
+/// finds its cursor beside the picture, and puts it back with the coordinates from the old screen.
+#[test]
+fn cursor_stays_if_the_game_has_seen_it_on_its_old_screen() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let mode = |(width, height)| unsafe {
+        change_display_settings_a(&mode_a(width, height), CDS_FULLSCREEN);
+    };
+    let place = |pixel: i32, size: i32| (pixel * 2 + 1) * 32768 / size;
+    mode((1024, 768));
+    let start = game.enter((1024, 768)).to_screen(POINT { x: 86, y: 423 });
+    let expect_no_move = || {
+        sleep(Duration::from_millis(50));
+        expect_position(GetCursorPos, (start.x, start.y));
+    };
+
+    unsafe { SetCursorPos(start.x, start.y) };
+    expect_position(get_cursor_pos, (86, 423));
+    mode((1280, 720));
+    let to_place = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+    unsafe { mouse_event(to_place, place(160, 1280), place(423, 720), 0, 0) };
+    expect_no_move();
+    // Others put it back where it was, because Windows moves the cursor when the mode changes
+    unsafe { set_cursor_pos(86, 423) };
+    expect_no_move();
+
+    // This has nothing to do with the old place
+    let view = window::current().unwrap();
+    let expect = |x, y| {
+        let there = view.to_screen(POINT { x, y });
+        expect_position(GetCursorPos, (there.x, there.y));
+    };
+    unsafe { set_cursor_pos(640, 360) };
+    expect(640, 360);
+    // And now the game has seen its new screen
+    expect_position(get_cursor_pos, (640, 360));
+    unsafe { set_cursor_pos(86, 360) };
+    expect(86, 360);
+}
+
 /// Windows has less than 65536 pixels along one axis
 #[test]
 fn every_pixel_has_a_place_on_the_scale() {

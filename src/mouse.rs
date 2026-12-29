@@ -6,6 +6,9 @@ use crate::view;
 use crate::view::View;
 use crate::window;
 use std::slice;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::POINT;
@@ -28,10 +31,64 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SM_YVIRTUALSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::core::BOOL;
 
+/// The cursor as the game has seen it the last time
+#[derive(Clone, Copy)]
+struct Look {
+    at: POINT,
+    /// How large the screen of the game was at this moment
+    screen: (i32, i32),
+}
+
+static LAST_LOOK: Mutex<Option<Look>> = Mutex::new(None);
+
+/// The game wants to know where the cursor is
+fn look(view: View, on_monitor: POINT) -> POINT {
+    let (at, screen) = (view.to_game(on_monitor), view.game);
+    *LAST_LOOK.lock().unwrap() = Some(Look { at, screen });
+    at
+}
+
+/// When the game changes the mode, the cursor stays where it is on the monitor, and so its place on the
+/// screen of the game is another one all of a sudden. A game that has not looked again may go on with
+/// the old one, for example to put the cursor back into its picture. This leaves at least one of the
+/// two coordinates as it was.
+fn is_from_an_old_screen(p: POINT, view: View) -> Option<Look> {
+    let look = *LAST_LOOK.lock().unwrap();
+    look.filter(|look| look.screen != view.game && (look.at.x == p.x || look.at.y == p.y))
+}
+
+/// Where the cursor has to go on the monitor if the game wants it at `p` on its screen
+pub unsafe fn target(view: View, p: POINT) -> POINT {
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    let mut now = POINT::default();
+    user32::GetCursorPos(&mut now);
+    let Some(look) = is_from_an_old_screen(p, view) else {
+        return view.cursor_target_from(now, p);
+    };
+    if LOGGED.fetch_add(1, Relaxed) < 10 {
+        crate::log!(
+            "the cursor stays where it is: ({}, {}) comes from ({}, {}) on the old screen of {}x{}",
+            p.x,
+            p.y,
+            look.at.x,
+            look.at.y,
+            look.screen.0,
+            look.screen.1
+        );
+    }
+    now
+}
+
+/// The next test has nothing to do with what the last one has seen
+#[cfg(test)]
+pub fn start_over() {
+    *LAST_LOOK.lock().unwrap() = None;
+}
+
 pub unsafe extern "system" fn get_cursor_pos(point: *mut POINT) -> BOOL {
     let ok = user32::GetCursorPos(point);
     if let (true, Some(view)) = (ok != 0, window::current()) {
-        *point = view.to_game(*point);
+        *point = look(view, *point);
     }
     ok
 }
@@ -39,7 +96,7 @@ pub unsafe extern "system" fn get_cursor_pos(point: *mut POINT) -> BOOL {
 pub unsafe extern "system" fn get_cursor_info(info: *mut CURSORINFO) -> BOOL {
     let ok = user32::GetCursorInfo(info);
     if let (true, Some(view)) = (ok != 0, window::current()) {
-        (*info).ptScreenPos = view.to_game((*info).ptScreenPos);
+        (*info).ptScreenPos = look(view, (*info).ptScreenPos);
     }
     ok
 }
@@ -55,7 +112,7 @@ pub unsafe extern "system" fn get_message_pos() -> u32 {
 
 pub unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> BOOL {
     let p = POINT { x, y };
-    let p = window::current().map_or(p, |view| view.cursor_target(p));
+    let p = window::current().map_or(p, |view| target(view, p));
     user32::SetCursorPos(p.x, p.y)
 }
 
@@ -126,10 +183,11 @@ unsafe fn on_the_monitor(flags: u32, x: i32, y: i32) -> (u32, i32, i32) {
     } else {
         [SM_CXSCREEN, SM_CYSCREEN].map(|size| (0, get_system_metrics(size)))
     };
-    let p = view.cursor_target(POINT {
+    let p = POINT {
         x: pixel_at(x, across),
         y: pixel_at(y, down),
-    });
+    };
+    let p = target(view, p);
     // The window may be on any of the monitors
     let [across, down] = spans(all_monitors(user32::GetSystemMetrics));
     let flags = flags | MOUSEEVENTF_VIRTUALDESK;
