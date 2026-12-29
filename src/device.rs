@@ -2,7 +2,8 @@
 //!
 //! The frames of one device go to the borderless window. Any other device is left alone: the game,
 //! or one of its libraries, may create a tiny device for its own needs while the main one is busy
-//! with the picture.
+//! with the picture. If another device covers the screen for a while, as that of a video, the first
+//! one gets the window back afterwards.
 
 use crate::back_buffer;
 use crate::back_buffer::BackBuffer;
@@ -68,12 +69,29 @@ struct Device {
     late_tried: bool,
     /// What the game has in the place of the real back buffer, if that is not the same
     back_buffer: Option<BackBuffer>,
-    /// Whether Direct3D has got other parameters than those that the game has asked for
-    in_disguise: bool,
+    /// How it covers the monitor. Direct3D has got other parameters then than those that the game has
+    /// asked for. Another device may have taken the monitor meanwhile.
+    cover: Option<Cover>,
     /// The swap chain that has come with the device
     chain: usize,
     /// What the game has to wait for after a frame, because `Present` does not do that
     clock: Option<Clock>,
+}
+
+/// How a device covers the monitor
+#[derive(Clone, Copy)]
+struct Cover {
+    /// The size of the screen in the eyes of the game
+    game: (i32, i32),
+    /// What the window is to the game
+    role: Role,
+}
+
+impl Cover {
+    /// The display mode that the device has brought along, in the eyes of the game
+    fn mode(self) -> Option<(i32, i32)> {
+        (self.role == Role::Fullscreen).then_some(self.game)
+    }
 }
 
 impl Device {
@@ -146,6 +164,21 @@ fn has_a_say(object: usize) -> bool {
     owner == 0 || owner == object
 }
 
+/// Whether this device may take the screen now. The screen belongs to the last device that has asked for
+/// it, until this one is gone or another window lies over its picture.
+fn may_take_the_screen(device: &Device) -> bool {
+    let has_it = |view: &View| OWNER.load(Relaxed) != 0 && window::is_visible(view.target);
+    window::current()
+        .filter(has_it)
+        .is_none_or(|view| window::is_in_front(device.window(), view.target))
+}
+
+/// How the last device that is still there covers the monitor, or would do if it had the screen
+fn last_cover() -> Option<Cover> {
+    let devices = DEVICES.lock().unwrap();
+    devices.iter().rev().find_map(|device| device.cover)
+}
+
 /// The size of the screen to emulate, if the device is meant to cover the whole screen. Not every
 /// such device is a fullscreen one: some games switch the display to `mode` themselves and create
 /// a windowed device of the same size.
@@ -173,9 +206,8 @@ fn is_large((w, h): (i32, i32)) -> bool {
     w >= 320 && h >= 200
 }
 
-/// The size of the game screen and what the window is to the game, or `None` if the device should be
-/// left alone
-unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
+/// How the device should cover the monitor, or `None` if it should be left alone
+unsafe fn cover_for(device: &Device) -> Option<Cover> {
     let asked = &device.asked;
     let mode = screen::game_mode();
     let target = device.window();
@@ -192,7 +224,7 @@ unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
         } else {
             Role::Screen
         };
-        return Some((size, role));
+        return Some(Cover { game: size, role });
     }
 
     // A window next to the borderless one must not take the screen away from it
@@ -202,10 +234,14 @@ unsafe fn game_screen(device: &Device) -> Option<((i32, i32), Role)> {
         (0, 0) => window(),
         size => size,
     };
-    (EXPAND_WINDOWS.load(Relaxed) && free && is_large(size)).then_some((size, Role::Window))
+    (EXPAND_WINDOWS.load(Relaxed) && free && is_large(size)).then_some(Cover {
+        game: size,
+        role: Role::Window,
+    })
 }
 
-unsafe fn enter(device: &Device, game: (i32, i32), role: Role, stretched: bool) -> Option<View> {
+unsafe fn enter(device: &Device, cover: Cover, stretched: bool) -> Option<View> {
+    let Cover { game, role } = cover;
     window::enter(device.window(), device.monitor(), game, role, stretched)
 }
 
@@ -242,10 +278,8 @@ fn windowed_for_us(asked: PresentParams, size: (i32, i32), window: HWND) -> Pres
 /// How the frames of a device get to the monitor
 #[derive(Clone, Copy, Default)]
 struct Way {
-    /// Whether they go to the borderless window
-    borderless: bool,
-    /// The display mode that the device has brought along, in the eyes of the game
-    mode: Option<(i32, i32)>,
+    /// By way of the borderless window, or as the game wants it
+    cover: Option<Cover>,
     back_buffer: Option<BackBuffer>,
     clock: Option<Clock>,
 }
@@ -277,8 +311,8 @@ unsafe fn with_borderless(
         asked.window,
         device.focus
     );
-    let as_asked = || call(params, None).map(|_| Way::default());
-    let Some((game, role)) = game_screen(device) else {
+    let as_asked = move || call(params, None).map(|_| Way::default());
+    let Some(cover) = cover_for(device) else {
         // A regular window. Only the device that draws into the borderless window, or the one that
         // comes after it, may turn that window back into a regular one.
         if has_a_say(device.object) {
@@ -287,12 +321,18 @@ unsafe fn with_borderless(
             window::leave();
         } else {
             crate::log!("not the main device, left alone");
+            let view = window::current().filter(|view| view.manages(device.window()));
+            if let (Some(view), (0, 0)) = (view, (asked.width, asked.height)) {
+                // It should be as large as the window, but the window is larger than the game knows
+                ((*params).width, (*params).height) = (view.game.0 as u32, view.game.1 as u32);
+            }
         }
         return as_asked();
     };
-    let Some(mut view) = enter(device, game, role, false) else {
+    let Some(mut view) = enter(device, cover, false) else {
         return as_asked();
     };
+    let game = cover.game;
     // Waiting is up to us if the game wants to wait at all
     let clock = (asked.interval != INTERVAL_IMMEDIATE)
         .then(|| Clock::of(device.monitor()))
@@ -325,8 +365,7 @@ unsafe fn with_borderless(
             ..asked
         };
         Way {
-            borderless: true,
-            mode: (role == Role::Fullscreen).then_some(game),
+            cover: Some(cover),
             back_buffer,
             clock,
         }
@@ -339,7 +378,7 @@ unsafe fn with_borderless(
             Err(DEVICE_LOST) => return not_now(name),
             Err(hr) => crate::log!("{name}: {hr:#010x}, no back buffer of the size of the monitor"),
         }
-        view = match enter(device, game, role, true) {
+        view = match enter(device, cover, true) {
             Some(view) => view,
             None => return as_asked(),
         };
@@ -405,7 +444,7 @@ pub unsafe fn create(
         asked: *params,
         late_tried: false,
         back_buffer: None,
-        in_disguise: false,
+        cover: None,
         chain: 0,
         clock: None,
     };
@@ -433,31 +472,41 @@ pub unsafe fn create(
     device.object = *out as usize;
     device.asked.format = (*params).format;
     device.back_buffer = way.back_buffer;
-    device.in_disguise = way.borderless;
+    device.cover = way.cover;
     device.clock = way.clock;
     device.chain = replace_chain_methods(*out);
     remember(device);
-    take_the_screen(&device, &way);
+    take_the_screen(device.object, way.cover);
     0
 }
 
-/// Direct3D has refused everything. If the window is a regular one by now, there is no fullscreen device
-/// any more that the display mode could belong to.
+/// Direct3D has refused everything. By now the borderless window may be a regular one, or that of a new
+/// device that has never come. Then the screen is free.
 unsafe fn failed(hr: HRESULT) -> HRESULT {
-    if OWNER.load(Relaxed) == 0 {
-        screen::set_device_mode(None);
+    let owner = find(OWNER.load(Relaxed) as Object);
+    let target = window::current().map(|view| view.target);
+    if owner.is_none_or(|owner| target != Some(owner.window())) {
+        OWNER.store(0, Relaxed);
+        leave_the_screen();
     }
     hr
 }
 
 /// The device is ready. Direct3D would have changed the display mode by now, or changed it back.
-unsafe fn take_the_screen(device: &Device, way: &Way) {
-    if way.borderless {
-        OWNER.store(device.object, Relaxed);
+unsafe fn take_the_screen(device: usize, cover: Option<Cover>) {
+    if let Some(cover) = cover {
+        OWNER.store(device, Relaxed);
+        screen::set_device_mode(cover.mode());
+    } else if has_a_say(device) {
+        leave_the_screen();
     }
-    if has_a_say(device.object) {
-        screen::set_device_mode(way.mode);
-    }
+}
+
+/// The display mode ends with its device. If there is another one that covers the monitor, it is going
+/// to get the window back with its next frame, so its mode is the current one from now on. Otherwise
+/// the window stays as it is: most likely the game is about to create the next device.
+unsafe fn leave_the_screen() {
+    screen::set_device_mode(last_cover().and_then(Cover::mode));
 }
 
 /// Gives a back buffer of its own to the game if there is a view
@@ -635,15 +684,9 @@ unsafe fn end(device: Object) {
                 ""
             }
         );
-        leave_the_screen(forget(device));
-    }
-}
-
-/// The display mode ends with its device. The window stays as it is: most likely the game is about
-/// to create the next one.
-unsafe fn leave_the_screen(had_it: bool) {
-    if had_it {
-        screen::set_device_mode(None);
+        if forget(device) {
+            leave_the_screen();
+        }
     }
 }
 
@@ -665,7 +708,7 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
         asked: *params,
         late_tried: false,
         back_buffer: None,
-        in_disguise: false,
+        cover: None,
         chain: 0,
         clock: None,
         ..old
@@ -688,10 +731,10 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
     let format = (*params).format;
     update(this, |d| {
         d.asked.format = format;
-        d.in_disguise = way.borderless;
+        d.cover = way.cover;
         (d.back_buffer, d.chain, d.clock) = (way.back_buffer, chain, way.clock)
     });
-    take_the_screen(&device, &way);
+    take_the_screen(device.object, way.cover);
     0
 }
 
@@ -791,7 +834,7 @@ unsafe extern "system" fn chain_get_display_mode(this: Object, out: *mut Display
 
 unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentParams) -> HRESULT {
     let hr = real_chain::get_parameters(this, out);
-    let device = known_to_game(device_of(this)).filter(|device| device.in_disguise);
+    let device = known_to_game(device_of(this)).filter(|device| device.cover.is_some());
     if let (0.., Some(device)) = (hr, device) {
         let real = *out;
         let (width, height) = match device.back_buffer {
@@ -859,19 +902,25 @@ unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) 
     real::set_viewport(this, viewport)
 }
 
-/// The game already has a windowed device and only now asked for a display mode, or the window can
-/// have the screen now
+/// Gives the screen to a device that is already there, if it may have it. Either another device had
+/// taken it, or the game has only now asked for a display mode as large as its window.
 unsafe fn enter_late(this: Object) -> Option<View> {
     let device = find(this)?;
-    if device.asked.windowed == 0 || device.late_tried || OWNER.load(Relaxed) != 0 {
+    if device.late_tried || !may_take_the_screen(&device) {
         return None;
     }
-    let (game, role) = game_screen(&device)?;
+    let cover = match device.cover {
+        None if device.asked.windowed != 0 => cover_for(&device)?,
+        // This one has had the screen before. The game may have hidden the window since then.
+        Some(cover) if window::is_visible(device.window()) => cover,
+        _ => return None,
+    };
     update(this, |d| d.late_tried = true);
-    crate::log!("expanding the window of a device that is already there");
-    // Its back buffer cannot get another size without a Reset
-    let view = enter(&device, game, role, true)?;
-    OWNER.store(device.object, Relaxed);
+    crate::log!("the window of a device that is already there gets the whole screen");
+    // The back buffer cannot get another size without a Reset
+    let view = enter(&device, cover, device.back_buffer.is_none())?;
+    update(this, |d| (d.late_tried, d.cover) = (false, Some(cover)));
+    take_the_screen(device.object, Some(cover));
     Some(view)
 }
 
@@ -882,8 +931,10 @@ unsafe fn prepare_frame(device: Object) -> Option<View> {
     static OVERLAY_WAS_OPEN: AtomicBool = AtomicBool::new(false);
     // These checks are not free, and twice a second is often enough
     let time_to_check = FRAMES.fetch_add(1, Relaxed).is_multiple_of(30);
+    // Without the screen, this one has no place for its picture
+    let is_waiting = || find(device).is_some_and(|device| device.cover.is_some());
     let view = match view_of(device) {
-        None if time_to_check => enter_late(device),
+        None if time_to_check || is_waiting() => enter_late(device),
         view => view,
     }?;
     if time_to_check {
@@ -913,16 +964,18 @@ unsafe fn show_frame(
     if back_buffer::is_behind_the_scenes() {
         return as_asked();
     }
-    let Some(view) = prepare_frame(device) else {
-        return behind_the_scenes(as_asked);
-    };
+    let view = prepare_frame(device);
     let known = find(device);
-    let hr = behind_the_scenes(|| match known.and_then(|device| device.back_buffer) {
-        Some(back_buffer) => back_buffer.show(device, &view, || whole(null_mut())),
+    let back_buffer = known.and_then(|device| device.back_buffer);
+    let hr = behind_the_scenes(|| match (back_buffer, &view) {
+        (Some(back_buffer), _) => back_buffer.show(device, view.as_ref(), || whole(null_mut())),
         // Direct3D itself stretches the whole frame to the size of the window
-        None => whole(view.window()),
+        (None, Some(view)) => whole(view.window()),
+        (None, None) => as_asked(),
     });
-    window::picture_shown();
+    if view.is_some() {
+        window::picture_shown();
+    }
     if hr < 0 && LAST_ERROR.swap(hr, Relaxed) != hr {
         crate::log!("Present: {hr:#010x}");
     }

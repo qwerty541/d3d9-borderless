@@ -16,6 +16,8 @@
 //! - `device=fullscreen:1024x768` or `device=windowed:1024x768` creates the device, `:4` at the end
 //!   asks for multisampling; `reset=` takes the same values;
 //! - `tiny-device` creates one more device, as some games do for their own needs;
+//! - `video=fullscreen:1024x768` or `video=windowed:1024x768` plays a short video with a device and a
+//!   child window of its own, as some libraries do;
 //! - `exports` looks for every function that `d3d9.dll` should have;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
 //! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain`, `loading` and
@@ -113,6 +115,7 @@ renderer! {
     fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
     fn count_adapters() -> u32;
     fn create_tiny_device(HWND) -> HRESULT;
+    fn play_video(HWND, HWND, u32, u32, bool) -> HRESULT;
     fn adopt_habit(PCSTR) -> bool;
     fn change_mode(&DEVMODEA) -> i32;
     fn draw(i32, i32, i32) -> HRESULT;
@@ -289,12 +292,26 @@ fn change_mode_by_name(mode: &DEVMODEA) -> DISP_CHANGE {
     }
 }
 
-/// `fullscreen:1024x768` or `windowed:1024x768:4`
-fn set_device(value: &str, reset: bool) -> HRESULT {
+/// `fullscreen:1024x768` or `windowed:1024x768:4`: whether it is a windowed device, how large it is,
+/// and the number of samples
+fn parse_device(value: &str) -> (bool, (i32, i32), i32) {
     let mut parts = value.split(':');
     let windowed = parts.next() == Some("windowed");
-    let (w, h) = size(parts.next().expect("a device needs a size"));
+    let size = size(parts.next().expect("a device needs a size"));
     let samples = parts.next().map_or(0, |n| n.parse().expect("not a number"));
+    (windowed, size, samples)
+}
+
+fn play_video(value: &str) -> HRESULT {
+    let (windowed, (w, h), _) = parse_device(value);
+    let window = create_window(Some(main_window()), WS_CHILD, (w, h));
+    let result = (renderer().play_video)(main_window(), window, w as u32, h as u32, windowed);
+    unsafe { DestroyWindow(window) }.unwrap();
+    result
+}
+
+fn set_device(value: &str, reset: bool) -> HRESULT {
+    let (windowed, (w, h), samples) = parse_device(value);
     if (w, h) != (0, 0) {
         set_picture_size((w, h));
     }
@@ -416,6 +433,7 @@ fn run(step: &str) -> String {
                 GetDesktopWindow()
             }));
         }
+        "video" => return result(play_video(value)),
         "exports" => {
             if let Some(missing) = EXPORTS.into_iter().find(|name| !has_export(name)) {
                 return format!("no {missing}");

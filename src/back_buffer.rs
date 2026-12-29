@@ -190,7 +190,7 @@ impl BackBuffer {
         // The game may show a frame before it has drawn one. And if this device cannot copy such a
         // surface, it is better to know it now.
         device::clear(device, BLACK);
-        self.copy(device, real, view)
+        self.copy(device, real, Some(view))
     }
 
     pub unsafe fn size(&self) -> (u32, u32) {
@@ -203,8 +203,9 @@ impl BackBuffer {
         self.target
     }
 
-    /// Puts the frame into its place on the real back buffer, black around it
-    unsafe fn copy(&self, device: Object, to: Object, view: &View) -> Result<(), HRESULT> {
+    /// Puts the frame into its place on the real back buffer, black around it. Without a view it fills
+    /// all of it, and Direct3D stretches that over the window.
+    unsafe fn copy(&self, device: Object, to: Object, view: Option<&View>) -> Result<(), HRESULT> {
         let mut from = self.target;
         if !self.resolved.is_null() {
             let whole = null();
@@ -218,15 +219,17 @@ impl BackBuffer {
             ))?;
             from = self.resolved;
         }
-        if view.has_bars() {
+        if view.is_some_and(View::has_bars) {
             check(device::color_fill(device, to, null(), BLACK))?;
         }
+        let place = view.map(View::picture_in_window);
+        let place = place.as_ref().map_or(null(), |place| &raw const *place);
         check(device::stretch_rect(
             device,
             from,
             null(),
             to,
-            &view.picture_in_window(),
+            place,
             FILTER_LINEAR,
         ))
     }
@@ -269,7 +272,7 @@ impl BackBuffer {
     pub unsafe fn show(
         &self,
         device: Object,
-        view: &View,
+        view: Option<&View>,
         present: impl FnOnce() -> HRESULT,
     ) -> HRESULT {
         // Nothing here works while the device is lost, but `present` is going to tell the game

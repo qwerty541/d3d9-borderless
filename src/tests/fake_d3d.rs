@@ -80,7 +80,7 @@ pub enum Call {
     /// With the render target
     Clear(Object),
     /// From one surface to another, into this part of it
-    StretchRect(Object, Object, Option<Edges>),
+    StretchRect(Object, Object, Edges),
     /// From this render target into the memory
     GetRenderTargetData(Object),
     /// With the number of references that are left
@@ -673,7 +673,7 @@ unsafe extern "system" fn present(
 unsafe fn show(device: Object, window: HWND) {
     let state = state(device);
     let place = match lock(&CALLS).last() {
-        Some((_, Call::StretchRect(_, to, place))) if *to == state.back_buffer => *place,
+        Some((_, Call::StretchRect(_, to, place))) if *to == state.back_buffer => Some(*place),
         _ => None,
     };
     // An overlay draws now. It asks for the back buffer, or it draws into the render target and
@@ -813,12 +813,13 @@ unsafe extern "system" fn stretch_rect(
     _: u32,
 ) -> HRESULT {
     let has_samples = desc_of(from).multisample != MULTISAMPLE_NONE;
-    desc_of(to);
+    let whole = desc_of(to);
     // Multisampling goes away in a copy of the same size only
     if is_refused(34) || (has_samples && !area.is_null()) {
         return INVALID_CALL;
     }
-    let area = area.as_ref().copied().map(edges);
+    let whole = (0, 0, whole.width as i32, whole.height as i32);
+    let area = area.as_ref().copied().map_or(whole, edges);
     write_down(this, Call::StretchRect(from, to, area));
     0
 }

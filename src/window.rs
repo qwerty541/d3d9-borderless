@@ -14,6 +14,7 @@ use crate::cursor;
 use crate::screen;
 use crate::steam;
 use std::cell::Cell;
+use std::iter::successors;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -41,6 +42,7 @@ use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::BOOL;
@@ -337,6 +339,39 @@ pub fn target(focus: HWND, device_window: HWND) -> HWND {
     }
 }
 
+/// Whether the window belongs to this process. That of the desktop does not, and a library may use it for
+/// a device that has nothing to do with the picture.
+fn is_ours(hwnd: HWND) -> bool {
+    let mut process = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut process);
+        process == GetCurrentProcessId()
+    }
+}
+
+/// Whether the window is not hidden, nor any window around it
+pub fn is_visible(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) != 0 }
+}
+
+/// Whether the first window lies over the second one, so that nobody can see the picture in there
+pub fn is_in_front(first: HWND, second: HWND) -> bool {
+    let above = |hwnd: &HWND| {
+        let next = unsafe { GetWindow(*hwnd, GW_HWNDPREV) };
+        (!next.is_null()).then_some(next)
+    };
+    let [first_root, second_root] =
+        [first, second].map(|hwnd| unsafe { GetAncestor(hwnd, GA_ROOT) });
+    let is_above = if first_root == second_root {
+        unsafe { IsChild(second, first) != 0 }
+    } else {
+        // The order may change at any time, and there would be no end if it became a circle
+        let windows = successors(above(&second_root), above).take(1000);
+        windows.into_iter().any(|hwnd| hwnd == first_root)
+    };
+    is_above && is_visible(first)
+}
+
 /// The real size of the client area
 pub fn client_size(hwnd: HWND) -> (i32, i32) {
     let mut rect = RECT::default();
@@ -373,7 +408,7 @@ pub unsafe fn enter(
     role: Role,
     stretched: bool,
 ) -> Option<View> {
-    if IsWindow(target) == 0 {
+    if !is_ours(target) {
         return None;
     }
     let root = GetAncestor(target, GA_ROOT);

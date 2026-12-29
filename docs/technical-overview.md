@@ -323,14 +323,19 @@ Direct3D may refuse. Then there are more attempts, each worse than the one befor
 
 ### More than one device
 
-A process can have several devices, for example a tiny one that the game or a library creates for its own needs. Exactly
-one device, the *owner*, draws into the borderless window. The rules are:
+A process can have several devices: a tiny one that the game or a library creates for its own needs, or a second one
+that plays a video. Exactly one device, the *owner*, draws into the borderless window. The rules are:
 
 - the last device created or reset for the whole screen becomes the owner;
 - other devices are left alone and cannot affect the window;
+- a device that has lost the screen to another one gets it back with its next frame as soon as the other one is gone,
+  its window is gone or hidden, or the window of the first one lies over it again. Until then its frames go to its own
+  window, and it waits for the monitor all the same: the game may not know that nobody can see it;
 - only the owner can turn the window back into a regular one, by a `Reset` to a windowed size;
-- after the owner is released, the next `CreateDevice` decides what becomes of the window. It is not restored right
-  away, because games often change the resolution by creating the device anew.
+- after the last of them is released, the next `CreateDevice` decides what becomes of the window. It is not restored
+  right away, because games often change the resolution by creating the device anew;
+- a window of another program never gets the screen. Some libraries create a device for the window of the desktop, which
+  belongs to Windows.
 
 ## The back buffer
 
