@@ -550,7 +550,8 @@ for the Puppeteer* looks once per frame. When the player switches "Save the aspe
 1280x720 in the middle of a frame, finds the cursor at (86, 423), beside its new picture, and puts it at the edge of
 this picture, to (160, 423). On a monitor of 1920x1080 this was a jump of 120 pixels to the left. So the DLL remembers
 where the game has seen the cursor last, and how large its screen was at that moment. If the screen has another size
-now, and the game asks for a place that has a coordinate in common with the old one, the cursor stays where it is.
+now, and the game asks for a place that has a coordinate in common with the old one, the cursor stays where it is. This
+works a few times only. A game that never looks at the cursor again has to be able to move it, too.
 
 The cursor is confined to the picture while the game window is in the foreground and the overlay of Steam is closed.
 Windows lifts this limit whenever the foreground window changes, so `Present` renews it every 31 frames.
