@@ -204,7 +204,7 @@ The methods are found by their indices from `d3d9.h`:
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
 | `IDirect3DDevice9::Release` | 2 | To notice when a device is about to end, see [references](#the-back-buffer) |
-| `IDirect3DSwapChain9::Present`, `GetFrontBufferData`, `GetBackBuffer`, `GetDisplayMode`, `GetPresentParameters` | 3, 4, 5, 7, 9 | The same for games that use the swap chain of the device |
+| `IDirect3DSwapChain9::Present`, `GetFrontBufferData`, `GetBackBuffer`, `GetDisplayMode`, `GetPresentParameters` | 3, 4, 5, 7, 9 | The same for games that use the swap chain of the device. `D3DPRESENT_DONOTWAIT` is ignored: the game waits after the frame anyway, and would do so twice if Direct3D refused the frame |
 
 ### Overlays
 
@@ -340,6 +340,7 @@ that plays a video. Exactly one device, the *owner*, draws into the borderless w
   its window is gone or hidden, or the window of the first one lies over it again. Until then its frames go to its own
   window, and it waits for the monitor all the same: the game may not know that nobody can see it;
 - only the owner can turn the window back into a regular one, by a `Reset` to a windowed size;
+- the display mode is that of the last device with a visible window. The others are not going to show anything;
 - after the last of them is released, the next `CreateDevice` decides what becomes of the window. It is not restored
   right away, because games often change the resolution by creating the device anew;
 - a window of another program never gets the screen. Some libraries create a device for the window of the desktop, which
@@ -694,6 +695,7 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
 - If the DLL cannot [wait for the monitor](#in-step-with-the-monitor) itself, a game that wants its frames to stay for
   more than one picture is too fast. In Wine it is always like that.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
+- A device for several monitors at once (`D3DCREATE_ADAPTERGROUP_DEVICE`) is left alone and runs in regular fullscreen.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.
 - Of the black bars that a game draws by itself, only those at the sides are kept free of the cursor. Above and below
   the picture there may be a text to click on. The bars are not noticed if the game sets its viewports with state

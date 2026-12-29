@@ -1,11 +1,13 @@
 //! The Direct3D object that the game gets, and the real one behind it.
 
+use crate::d3d9::FOR_ALL_MONITORS;
 use crate::d3d9::INVALID_CALL;
 use crate::tests::device::fullscreen;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::method;
+use crate::window;
 
 #[test]
 fn calls_go_on_to_the_real_object() {
@@ -30,6 +32,19 @@ fn real_object_stays_as_it_is() {
     assert!(device.is_ok());
     assert_eq!(methods(d3d.real), before);
     assert!(methods(d3d.object).iter().all(|m| !before.contains(m)));
+}
+
+/// Such a device has parameters for each of the monitors, and only Direct3D knows how many there are
+#[test]
+fn device_for_a_group_of_monitors_is_left_alone() {
+    let _guard = exclusive();
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = [800, 640].map(|width| fullscreen(width, 480, game.0));
+    let device = d3d.create_device_with(FOR_ALL_MONITORS, game.0, params.as_mut_ptr());
+    let got = d3d.requests()[0];
+    assert_eq!((got.width, got.windowed), (800, 0));
+    assert!(window::current().is_none());
+    assert_eq!(device.unwrap().release(), (0, 0));
 }
 
 #[test]

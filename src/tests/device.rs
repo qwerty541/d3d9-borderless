@@ -3,6 +3,7 @@
 use crate::clock::Clock;
 use crate::com::Object;
 use crate::d3d9::DEVICE_LOST;
+use crate::d3d9::DO_NOT_WAIT;
 use crate::d3d9::INTERVAL_DEFAULT;
 use crate::d3d9::INTERVAL_FOUR;
 use crate::d3d9::INTERVAL_IMMEDIATE;
@@ -14,6 +15,7 @@ use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
 use crate::d3d9::SWAP_EFFECT_DISCARD;
 use crate::d3d9::device as methods;
+use crate::device::CHECK_EVERY;
 use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
@@ -28,6 +30,7 @@ use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::Frame;
 use crate::tests::fake_d3d::Habit;
+use crate::tests::fake_d3d::STILL_DRAWING;
 use crate::tests::fake_d3d::STORY;
 use crate::tests::fake_d3d::X8R8G8B8;
 use crate::tests::fake_d3d::describe;
@@ -829,7 +832,7 @@ fn regular_window_is_left_alone() {
     assert!(window::current().is_none());
     let got = d3d.requests()[0];
     assert_eq!((got.width, got.height, got.window), (800, 600, game.0));
-    for _ in 0..40 {
+    for _ in 0..CHECK_EVERY {
         assert_eq!(device.present(), AS_IT_IS);
     }
     assert_eq!(device.set_cursor_position(10, 20), (10, 20));
@@ -894,13 +897,13 @@ fn only_one_window_gets_the_whole_screen() {
     let (second, view) = create(&other, 600);
     assert_eq!(view.unwrap().root, game.0);
     assert_eq!(main.present(), borderless());
-    for _ in 0..40 {
+    for _ in 0..CHECK_EVERY {
         assert_eq!(second.present(), AS_IT_IS);
     }
 
     // The screen is free again
     drop(main);
-    for _ in 0..30 {
+    for _ in 0..CHECK_EVERY {
         second.present();
     }
     let view = window::current().unwrap();
@@ -992,6 +995,42 @@ fn screen_goes_to_the_window_in_front() {
         }
         // The display mode has been the same all the time
         assert_eq!(game.received(WM_DISPLAYCHANGE).len(), 1);
+    }
+}
+
+/// The library of the video still has its device, but it is not going to show anything
+#[test]
+fn display_mode_of_a_hidden_window_does_not_count() {
+    let _guard = exclusive();
+    let (game, screen, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, screen.0);
+    let video = d3d.create_device(screen.0, &mut params).unwrap();
+    unsafe { ShowWindow(screen.0, SW_HIDE) };
+    let mut params = fullscreen(640, 480, game.0);
+    let main = d3d.create_device(game.0, &mut params).unwrap();
+    expect_screen(&d3d, Some(&main), (640, 480));
+    assert_eq!(main.reset(&mut windowed(640, 480, game.0)), 0);
+    expect_screen(&d3d, Some(&main), desktop());
+    assert_eq!(video.release(), (0, 0));
+}
+
+/// The two of them take turns, so it is always the same one that shows an even frame
+#[test]
+fn every_device_is_looked_after_from_time_to_time() {
+    let _guard = exclusive();
+    let (game, other, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
+    let mut params = windowed(300, 200, other.0);
+    let second = d3d.create_device(other.0, &mut params).unwrap();
+    for (width, height) in [(800, 600), (640, 480)] {
+        let mut params = windowed(width, height, game.0);
+        let main = d3d.create_device(game.0, &mut params).unwrap();
+        request_mode(width, height);
+        for _ in 0..CHECK_EVERY {
+            main.present();
+            second.present();
+        }
+        assert_eq!(main.present(), borderless());
+        // The next time they do it the other way around
     }
 }
 
@@ -1255,7 +1294,7 @@ fn real_fullscreen_is_the_last_resort() {
     assert_eq!((got.windowed, got.window), (0, game.0));
     assert_eq!((got.refresh_rate, got.format), (60, X8R8G8B8));
     // Now and then a device gets another chance, but only if it is a windowed one
-    for _ in 0..31 {
+    for _ in 0..CHECK_EVERY {
         assert_eq!(device.present(), AS_IT_IS);
     }
     assert!(window::current().is_none());
@@ -1324,6 +1363,24 @@ fn slow_game_does_not_get_faster() {
     }
 }
 
+/// It would come back with the same frame, and wait for the monitor each time
+#[test]
+fn game_that_does_not_want_to_wait_gets_rid_of_its_frame() {
+    let _guard = exclusive();
+    set_clock(Some(clock(every_picture)));
+    let (game, d3d) = (GameWindow::new(), Direct3D::new());
+    let mut params = fullscreen(800, 600, game.0);
+    let device = d3d.create_device(game.0, &mut params).unwrap();
+    let time = time_of(4, || {
+        assert_eq!(device.present_by_chain_if_not_busy(), borderless());
+    });
+    assert_eq!(time, PICTURE);
+
+    // In a regular window it is up to the game
+    device.reset(&mut windowed(300, 200, game.0));
+    assert_eq!(device.try_to_present(DO_NOT_WAIT), STILL_DRAWING);
+}
+
 #[test]
 fn display_mode_can_be_requested_after_the_device() {
     for present in [Device::present, Device::present_by_chain] {
@@ -1336,7 +1393,7 @@ fn display_mode_can_be_requested_after_the_device() {
         request_mode(1024, 768);
         expect_screen(&d3d, Some(&device), (1024, 768));
         // Noticed within half a second
-        for _ in 0..30 {
+        for _ in 0..CHECK_EVERY {
             present(&device);
         }
         // The back buffer remains what it is until the next Reset
@@ -1368,7 +1425,7 @@ fn bars_are_black_even_if_a_frame_comes_late() {
         };
         FillRect(dc, &whole, GetStockObject(WHITE_BRUSH));
         assert_eq!(GetPixel(dc, 5, 5), 0xffffff);
-        for _ in 0..60 {
+        for _ in 0..2 * CHECK_EVERY {
             device.present();
         }
         let color = GetPixel(dc, 5, 5);
@@ -1419,7 +1476,7 @@ fn cursor_area_follows_what_the_game_draws() {
     let mut params = fullscreen(1280, 720, game.0);
     let device = d3d.create_device(game.0, &mut params).unwrap();
     let area_after = |viewports: &[(u32, u32, u32, u32)]| {
-        for _ in 0..30 {
+        for _ in 0..CHECK_EVERY {
             viewports.iter().for_each(|&v| device.set_viewport(v));
             device.present();
         }
@@ -1453,8 +1510,8 @@ fn cursor_is_free_with_the_next_frame_after_the_overlay_has_opened() {
         return;
     }
     let limits = edges(window::current().unwrap().cursor_rect());
-    // Every 30th frame is a special one
-    for frame in 0..40 {
+    // Now and then a frame is a special one
+    for frame in 0..CHECK_EVERY + 10 {
         let is_open = frame % 2 == 1;
         set_overlay_of_steam(is_open);
         device.present();

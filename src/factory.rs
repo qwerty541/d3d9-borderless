@@ -7,6 +7,7 @@
 
 use crate::com::Object;
 use crate::d3d9::DisplayMode;
+use crate::d3d9::FOR_ALL_MONITORS;
 use crate::d3d9::PresentParams;
 use crate::d3d9::direct3d;
 use crate::device;
@@ -104,5 +105,10 @@ unsafe extern "system" fn create_device(
     params: *mut PresentParams,
     out: *mut Object,
 ) -> HRESULT {
-    device::create(real(this), this, adapter, kind, focus, flags, params, out)
+    let real = real(this);
+    if flags & FOR_ALL_MONITORS != 0 {
+        crate::log!("CreateDevice: for more than one monitor, left alone");
+        return direct3d::create_device(real, adapter, kind, focus, flags, params, out);
+    }
+    device::create(real, this, adapter, kind, focus, flags, params, out)
 }
