@@ -161,7 +161,7 @@ unsafe fn pretend(function: &str, mode: Option<Mode>, flags: u32) -> i32 {
         None => crate::log!("{function}: original mode requested, nothing to restore"),
     }
     // Without a size only the refresh rate or the colour depth changes
-    let has_size = mode.is_none_or(|mode| mode.size.0 != 0 && mode.size.1 != 0);
+    let has_size = mode.is_none_or(|mode| mode.size.0 > 0 && mode.size.1 > 0);
     if has_size && flags & Gdi::CDS_TEST == 0 {
         believe(|| {
             *DEVICE_MODE.lock().unwrap() = None;

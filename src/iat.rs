@@ -297,8 +297,8 @@ pub fn module_name(module: HMODULE) -> String {
 }
 
 pub fn is_inside(path: &Path, dir: &Path) -> bool {
-    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-    lower(path).starts_with(&(lower(dir) + "\\"))
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(dir))
 }
 
 /// Rewrites the import table of one loaded module. Returns the names of the replaced functions.

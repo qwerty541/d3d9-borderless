@@ -384,6 +384,9 @@ fn mode_without_a_size_keeps_the_last_one() {
         change_display_settings_a(&mode_a(800, 0), CDS_FULLSCREEN);
         change_display_settings_a(&mode_a(0, 600), CDS_FULLSCREEN);
         change_display_settings_a(&depth, CDS_FULLSCREEN);
+        // This is no size, either
+        change_display_settings_a(&mode_a(u32::MAX, 600), CDS_FULLSCREEN);
+        change_display_settings_a(&mode_a(800, u32::MAX), CDS_FULLSCREEN);
     }
     assert_eq!(screen::game_mode(), Some((1024, 768)));
 }
