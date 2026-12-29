@@ -58,6 +58,7 @@ changes.
 | [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
 | [src/clock.rs](src/clock.rs) | The monitor as a clock: the game waits for it after a frame, and not Direct3D before it |
 | [src/window.rs](src/window.rs) | The borderless window, its window procedure, and the mapping of coordinates (`View`) |
+| [src/messages.rs](src/messages.rs) | The messages of the mouse in the loop of the game, before its window gets them |
 | [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
 | [src/winmm.rs](src/winmm.rs) | The functions of `winmm.dll`, the second name of the DLL, which gets it into the game earlier |

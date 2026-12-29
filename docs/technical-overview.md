@@ -168,7 +168,9 @@ whose headers have been wiped, and an entry that cannot be written.
 | `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam). With `-d3d9-hide-cursor`, `SetCursor` does [nothing](#coordinates-and-the-cursor) |
 | `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
 | `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window and for that of the desktop, the truth for other windows. A regular window has its frame around that |
-| `GetWindowLong` (A and W) | The styles that the game has given to its regular window, the truth for everything else |
+| `GetWindowLong`, `SetWindowLong` (A and W) | The styles that the game has given to its regular window, and its own window procedure, although that of the DLL is [in front of it](#windows-on-the-monitor). The truth for everything else |
+| `PeekMessage`, `GetMessage` (A and W) | The message, with the coordinates of the mouse on the game screen |
+| `DispatchMessage`, `IsDialogMessage`, `SendMessage`, `PostMessage` (A and W) | The real thing, but with real coordinates of the mouse again: the message goes on to the window, and changes for the game there |
 | `LoadLibrary`, `…Ex` (A and W) | The module, with its imports already patched |
 | `GetProcAddress` | A replacement, if there is one |
 | `Direct3DCreate9` of `d3d9.dll` | A wrapper, see [Overlays](#overlays) |
@@ -492,6 +494,16 @@ From then on the window procedure also looks after the messages:
 | `WM_ERASEBKGND` | Black |
 | `WM_ACTIVATEAPP` | The cursor is released when the player switches to another program |
 | `WM_NCDESTROY` | The window is forgotten, because Windows will use the handle again |
+
+A game does not have to wait for its window procedure. Many have a loop that takes the messages out of the queue, and
+some of them look at the mouse right there. So a message of the mouse changes as soon as the game gets it, and changes
+back when the game passes it on to the window (*`messages.rs`*). The game may also send such a message by itself, and
+does so with the coordinates that it knows.
+
+Some libraries put a window procedure of their own in front of that of the game when there is a device already. In
+Windows they would come before this DLL then, and find the real monitor in the messages. If a game brought an old
+procedure back, that of the DLL would be gone. So `SetWindowLong` puts the new procedure into the place that the game
+knows, and the one of the DLL stays in front of it.
 
 ANSI and Unicode windows need different functions for subclassing, or their text gets garbled. The window is never
 topmost, even if the game wants it to be: Alt+Tab should work as with any other window.

@@ -335,20 +335,23 @@ def expect_pixel(case, game, desktop, what, x, y, color):
 
 
 def click(case, game, desktop, x, y):
-    """Click at a point of the monitor. Returns where the game believes it to be: by the message and
-    by the position of the cursor."""
-    pattern = r"click message (-?\d+),(-?\d+) (\w+) screen \S+ client (-?\d+),(-?\d+) (\w+)"
+    """Click at a point of the monitor. Returns where the game believes it to be, in every way that it
+    has to find that out: by the message in its loop, by the same one in its window procedure, and by
+    the position of the cursor."""
+    pattern = "click on (.+), screen"
     with game.answer(case, pattern, f"the click at {x},{y}"):
         cursor = desktop.ask("click", x, y)
         if cursor != f"{x} {y}":
             fail(f"[{case}] the cursor is moved from {x} {y} to {cursor}", game.output())
-    return game.find(pattern)[-1].groups()
+    places = re.findall(r"(-?\d+),(-?\d+) (\w+)", game.find(pattern)[-1][1])
+    if len(places) < 3:
+        fail(f"[{case}] the game has not found the click in every way", game.output())
+    return places
 
 
 def expect_click(case, game, desktop, square, x, y, expected):
     """Click at a point of the monitor and compare it with where the game believes it to be."""
-    found = click(case, game, desktop, x, y)
-    for got_x, got_y, hit in (found[:3], found[3:]):
+    for got_x, got_y, hit in click(case, game, desktop, x, y):
         near = abs(int(got_x) - expected[0]) <= 1 and abs(int(got_y) - expected[1]) <= 1
         if hit != square or not near:
             fail(f"[{case}] the click on the {square} square came to {got_x},{got_y} ({hit}), "
@@ -436,6 +439,10 @@ CASES = [
     ("mode change by a plug-in", (1024, 768),
      "window=1024x768 renderer plugin-mode=1024x768 device=windowed:1024x768"),
     ("another resolution later", (1280, 720), CHANGE_RESOLUTION),
+    ("new window procedure", (1024, 768),
+     "window=1024x768 renderer device=fullscreen:1024x768 procedure=new"),
+    ("old window procedure again", (1280, 720), "window=1024x768 procedure=new renderer"
+     " device=fullscreen:1024x768 procedure=old reset=fullscreen:1280x720"),
     ("first resolution again", (1024, 768), CHANGE_RESOLUTION
      + " frames=5 mode=1024x768 resize=1024x768 reset=windowed:1024x768"),
     ("tiny device next to the main one", (1024, 768),

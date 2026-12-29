@@ -11,6 +11,7 @@
 //! Meanwhile the game believes that it runs on, say, a 1024x768 screen with the origin at (0, 0).
 
 use crate::cursor;
+use crate::messages;
 use crate::screen;
 use crate::steam;
 use std::cell::Cell;
@@ -30,7 +31,6 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::WPARAM;
 use windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH;
-use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::Graphics::Gdi::FillRect;
 use windows_sys::Win32::Graphics::Gdi::GetDC;
 use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW;
@@ -818,6 +818,25 @@ unsafe fn subclass(hwnd: HWND) {
     }
 }
 
+/// The window procedure of the game, if ours is in front of it. ANSI and Unicode do not mix: Windows has
+/// to convert the messages then.
+pub fn procedure(hwnd: HWND, unicode: bool) -> Option<i32> {
+    let window = subclassed(hwnd).filter(|window| window.unicode == unicode)?;
+    window.proc.map(|procedure| procedure as *const () as i32)
+}
+
+/// The game puts another procedure into the place of its own. If it got in front of ours, it would find
+/// the real monitor there, and if it brought back an old one, ours would be gone. Returns whether that
+/// has been taken care of.
+pub fn change_procedure(hwnd: HWND, unicode: bool, procedure: i32) -> bool {
+    if self::procedure(hwnd, unicode).is_none() || procedure == 0 {
+        return false;
+    }
+    let procedure = unsafe { std::mem::transmute::<i32, WNDPROC>(procedure) };
+    update(hwnd, |window| window.proc = procedure);
+    true
+}
+
 /// The game gives another cursor to a window class
 pub unsafe fn set_class_cursor(hwnd: HWND, cursor: u32) {
     let class = |hwnd| GetClassLongW(hwnd, GCW_ATOM);
@@ -910,10 +929,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         // Mouse coordinates in messages. If the overlay of Steam is behind this procedure, it needs
         // the real ones.
         WM_MOUSEFIRST..=WM_MOUSELAST if !steam::overlay_is_open() => {
-            let mut p = unpack(lp);
-            if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL {
-                ClientToScreen(hwnd, &mut p);
-            }
+            let p = messages::place_on_monitor(hwnd, msg, lp);
             let g = view.to_game(p);
             if msg == WM_LBUTTONDOWN && CLICKS_LOGGED.fetch_add(1, Relaxed) < 10 {
                 crate::log!(

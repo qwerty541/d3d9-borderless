@@ -24,6 +24,8 @@
 //!   `direct3d-by-name`, before the device, make the renderer do something as other games do it (see
 //!   `Habits` in renderer.rs);
 //! - `hardware-cursor` lets Direct3D draw the cursor;
+//! - `procedure=new` puts another window procedure in front of that of the main window, as a library
+//!   may do when there is a device, and `procedure=old` takes it away again;
 //! - `hide-cursor=count`, `=shape` and `=class` are the ways to hide the cursor of Windows, for games
 //!   that draw their own: they stand for ShowCursor, SetCursor and SetClassLong;
 //! - `frames=30` draws some frames before the next step;
@@ -38,7 +40,9 @@
 //! What happens is written to the standard output, a line for each event.
 
 use std::env;
+use std::mem::take;
 use std::mem::transmute;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
@@ -196,16 +200,31 @@ fn square_at(x: i32, y: i32) -> &'static str {
     }
 }
 
+/// The coordinates in a message of the mouse
+fn point_in(lp: LPARAM) -> (i32, i32) {
+    (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32)
+}
+
+/// Where the last click was, for those who look at the message before the window procedure gets it
+static CLICK: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let (x, y) = point_in(lp);
     match msg {
         WM_LBUTTONDOWN => {
-            // A game may take the point from the message or ask for the position of the cursor
+            // A game may take the point from the message, in its window procedure or earlier, or ask
+            // for the position of the cursor
             let (screen, client) = mouse();
-            let (by_message, by_cursor) = (square_at(x, y), square_at(client.x, client.y));
+            let mut places = take(&mut *CLICK.lock().unwrap());
+            places.extend([(x, y), (client.x, client.y)]);
+            let places = places
+                .iter()
+                .map(|&(x, y)| format!("{x},{y} {}", square_at(x, y)));
             println!(
-                "click message {x},{y} {by_message} screen {},{} client {},{} {by_cursor}",
-                screen.x, screen.y, client.x, client.y
+                "click on {}, screen {},{}",
+                places.collect::<Vec<_>>().join(" and "),
+                screen.x,
+                screen.y,
             );
         }
         WM_SIZE if hwnd == main_window() => println!("message size {x}x{y}"),
@@ -226,6 +245,31 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         _ => {}
     }
     unsafe { DefWindowProcA(hwnd, msg, wp, lp) }
+}
+
+/// The procedure from before the step `procedure`
+static OLD_PROCEDURE: AtomicI32 = AtomicI32::new(0);
+
+unsafe extern "system" fn new_procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_LBUTTONDOWN {
+        CLICK.lock().unwrap().push(point_in(lp));
+    }
+    unsafe {
+        let old = transmute::<isize, WNDPROC>(OLD_PROCEDURE.load(Relaxed) as isize);
+        CallWindowProcA(old, hwnd, msg, wp, lp)
+    }
+}
+
+fn change_procedure(value: &str) {
+    let set = |procedure| unsafe { SetWindowLongA(main_window(), GWL_WNDPROC, procedure) };
+    if value == "new" {
+        let new = new_procedure as *const () as i32;
+        OLD_PROCEDURE.store(set(new), Relaxed);
+        let now = unsafe { GetWindowLongA(main_window(), GWL_WNDPROC) };
+        assert_eq!(now, new, "somebody else has another procedure");
+    } else {
+        set(OLD_PROCEDURE.load(Relaxed));
+    }
 }
 
 fn create_window(parent: Option<HWND>, style: WINDOW_STYLE, (w, h): (i32, i32)) -> HWND {
@@ -323,6 +367,9 @@ fn draw_frame() -> HRESULT {
     let mut message = MSG::default();
     unsafe {
         while PeekMessageA(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            if message.message == WM_LBUTTONDOWN {
+                *CLICK.lock().unwrap() = vec![point_in(message.lParam)];
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageA(&message);
         }
@@ -446,6 +493,7 @@ fn run(step: &str) -> String {
             HARDWARE_CURSOR.store(true, Relaxed);
             return result((renderer().enable_hardware_cursor)());
         }
+        "procedure" => change_procedure(value),
         "hide-cursor" => unsafe {
             match value {
                 "count" => while ShowCursor(false) >= 0 {},

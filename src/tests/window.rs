@@ -19,15 +19,20 @@ use crate::window::pack;
 use proptest::prelude::any;
 use proptest::prop_oneof;
 use proptest::strategy::Strategy;
+use std::mem::take;
 use std::ptr::null;
 use std::ptr::null_mut;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc;
 use std::thread;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::LPARAM;
+use windows_sys::Win32::Foundation::LRESULT;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::WPARAM;
 use windows_sys::Win32::Graphics::Gdi::DEVMODEA;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows_sys::Win32::Graphics::Gdi::DM_PELSWIDTH;
@@ -552,6 +557,103 @@ fn mouse_messages_carry_game_coordinates() {
     set_overlay_of_steam(true);
     unsafe { SendMessageA(game.0, WM_MOUSEMOVE, 0, client) };
     assert_eq!(game.received(WM_MOUSEMOVE)[0].1, client);
+}
+
+/// What a second window procedure has found in the messages of the mouse
+static SEEN: Mutex<Vec<LPARAM>> = Mutex::new(Vec::new());
+
+unsafe extern "system" fn look_at_mouse(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_MOUSEMOVE {
+        SEEN.lock().unwrap().push(lp);
+    }
+    DefWindowProcA(hwnd, msg, wp, lp)
+}
+
+type GetLong = unsafe extern "system" fn(HWND, WINDOW_LONG_PTR_INDEX) -> i32;
+type SetLong = unsafe extern "system" fn(HWND, WINDOW_LONG_PTR_INDEX, i32) -> i32;
+/// What the game calls: for ANSI, and for Unicode
+const LONGS: [(GetLong, SetLong); 2] = [
+    (screen::get_window_long_a, screen::set_window_long_a),
+    (screen::get_window_long_w, screen::set_window_long_w),
+];
+
+/// A library may do that when there is a device already. It must not find the real monitor, and the
+/// window has to stay a borderless one even if the game brings its first procedure back.
+#[test]
+fn game_can_change_its_window_procedure() {
+    let _guard = exclusive();
+    let games = [GameWindow::new(), GameWindow::unicode()];
+    for (game, (get, set)) in games.into_iter().zip(LONGS) {
+        let get = || unsafe { get(game.0, GWL_WNDPROC) };
+        let set = |procedure| unsafe { set(game.0, GWL_WNDPROC, procedure) };
+        let first = get();
+        let view = game.enter((1024, 768));
+        // It is nobody's business that there is one more
+        assert_eq!(get(), first);
+        let there = view.to_screen(POINT { x: 200, y: 100 });
+        let there = pack(there.x - view.monitor.left, there.y - view.monitor.top);
+
+        let new = look_at_mouse as *const () as i32;
+        assert_eq!((set(new), get()), (first, new));
+        unsafe { SendMessageA(game.0, WM_MOUSEMOVE, 0, there) };
+        assert_eq!(take(&mut *SEEN.lock().unwrap()), [pack(200, 100)]);
+        assert_eq!(game.received(WM_MOUSEMOVE), []);
+
+        assert_eq!((set(first), get()), (new, first));
+        unsafe { SendMessageA(game.0, WM_MOUSEMOVE, 0, there) };
+        assert_eq!(game.received(WM_MOUSEMOVE)[0].1, pack(200, 100));
+        unsafe { SetWindowPos(game.0, null_mut(), 5, 6, 700, 500, SWP_NOZORDER) };
+        assert_eq!(window_rect(game.0), edges(view.monitor));
+    }
+}
+
+/// Windows has to convert the messages for a procedure of the other kind, so this one gets in front of
+/// everything
+#[test]
+fn window_procedure_of_the_other_kind_is_up_to_windows() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter((1024, 768));
+    let (_, (get, set)) = (LONGS[0], LONGS[1]);
+    let new = look_at_mouse as *const () as i32;
+    unsafe {
+        let before = set(game.0, GWL_WNDPROC, new);
+        assert_eq!(get(game.0, GWL_WNDPROC), new);
+        SendMessageW(game.0, WM_MOUSEMOVE, 0, pack(5, 6));
+        assert_eq!(take(&mut *SEEN.lock().unwrap()), [pack(5, 6)]);
+        assert_eq!(set(game.0, GWL_WNDPROC, before), new);
+        SendMessageW(game.0, WM_MOUSEMOVE, 0, pack(5, 6));
+    }
+    assert_eq!(game.received(WM_MOUSEMOVE).len(), 1);
+}
+
+/// Many games keep the style of their window while they are in fullscreen, and bring it back later
+#[test]
+fn game_gets_the_style_from_before() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    game.enter_as(Role::Window, (640, 480));
+    for (get, set) in LONGS {
+        for (index, new) in [
+            (GWL_STYLE, WS_POPUP),
+            (GWL_EXSTYLE, WS_EX_DLGMODALFRAME),
+            (GWL_USERDATA, 5),
+        ] {
+            let get = || unsafe { get(game.0, index) };
+            let set = |value| unsafe { set(game.0, index, value) };
+            let before = get();
+            assert_eq!(set(new as i32), before);
+            let now = get();
+            assert_ne!(now, before);
+            assert_eq!(set(before), now);
+            assert_eq!(get(), before);
+        }
+        // Windows does not let anybody change the desktop, and zero is the sign for that
+        let desktop = unsafe { GetDesktopWindow() };
+        let style = unsafe { get(desktop, GWL_STYLE) };
+        assert_ne!(style, 0);
+        assert_eq!(unsafe { set(desktop, GWL_STYLE, style) }, 0);
+    }
 }
 
 #[test]
