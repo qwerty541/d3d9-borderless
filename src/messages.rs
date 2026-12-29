@@ -1,14 +1,15 @@
 //! The messages of the mouse, on their way to the game and back.
 //!
-//! A message tells where the mouse is, and `window::window_proc` puts it on the screen of the game
+//! A message tells where the mouse is, and `subclass::window_proc` puts it on the screen of the game
 //! before the window procedure of the game gets it. But a game does not have to wait for that. Many
 //! have a loop that takes the messages out of the queue, and some of them look at the mouse right
 //! there. So a message changes as soon as the game takes it out of the queue, and changes back when it
 //! goes on to its window. A message that the game sends by itself takes the same way.
 
 use crate::steam;
+use crate::view;
+use crate::view::View;
 use crate::window;
-use crate::window::View;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::LRESULT;
@@ -41,7 +42,7 @@ fn is_about_screen(msg: u32) -> bool {
 
 /// Where the mouse is on the monitor, as the message tells it
 pub unsafe fn place_on_monitor(hwnd: HWND, msg: u32, lp: LPARAM) -> POINT {
-    let mut p = window::unpack(lp);
+    let mut p = view::unpack(lp);
     if !is_about_screen(msg) {
         ClientToScreen(hwnd, &mut p);
     }
@@ -54,7 +55,7 @@ unsafe fn to_game(hwnd: HWND, msg: u32, lp: LPARAM) -> LPARAM {
         return lp;
     };
     let p = view.to_game(place_on_monitor(hwnd, msg, lp));
-    window::pack(p.x, p.y)
+    view::pack(p.x, p.y)
 }
 
 /// From the game to Windows
@@ -62,11 +63,11 @@ unsafe fn to_monitor(hwnd: HWND, msg: u32, lp: LPARAM) -> LPARAM {
     let Some(view) = view_for(hwnd, msg) else {
         return lp;
     };
-    let mut p = view.to_screen(window::unpack(lp));
+    let mut p = view.to_screen(view::unpack(lp));
     if !is_about_screen(msg) {
         ScreenToClient(hwnd, &mut p);
     }
-    window::pack(p.x, p.y)
+    view::pack(p.x, p.y)
 }
 
 /// The game has got a message, or an answer that there is none

@@ -19,6 +19,7 @@ use crate::device::CHECK_EVERY;
 use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
+use crate::mouse;
 use crate::screen;
 use crate::tests::clock::PICTURE;
 use crate::tests::clock::RATE;
@@ -31,14 +32,12 @@ use crate::tests::fake_d3d::Call;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::Frame;
-use crate::tests::fake_d3d::Habit;
 use crate::tests::fake_d3d::STILL_DRAWING;
-use crate::tests::fake_d3d::STORY;
 use crate::tests::fake_d3d::X8R8G8B8;
 use crate::tests::fake_d3d::describe;
-use crate::tests::fake_d3d::lock;
 use crate::tests::fake_d3d::viewport;
 use crate::tests::helpers::GameWindow;
+use crate::tests::helpers::desktop;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
@@ -46,9 +45,9 @@ use crate::tests::helpers::set_clock;
 use crate::tests::helpers::set_overlay_of_steam;
 use crate::tests::helpers::window_rect;
 use crate::tests::screen::sizes_of_the_screen;
+use crate::view::Role;
+use crate::view::pack;
 use crate::window;
-use crate::window::Role;
-use crate::window::pack;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering::Relaxed;
@@ -68,15 +67,10 @@ use windows_sys::Win32::Graphics::Gdi::ReleaseDC;
 use windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClipCursor;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongW;
-use windows_sys::Win32::UI::WindowsAndMessaging::HWND_TOP;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
-use windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
-use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE;
@@ -86,14 +80,14 @@ const D24S8: u32 = 75;
 const SWAP_EFFECT_COPY: u32 = 3;
 
 /// A frame of a device that is left alone
-const AS_IT_IS: Frame = Frame {
+pub const AS_IT_IS: Frame = Frame {
     window: null_mut(),
     place: None,
 };
 
 /// A frame of a device that covers the monitor, while another one has the screen. Direct3D stretches the
 /// whole back buffer over the window.
-fn in_its_window() -> Frame {
+pub fn in_its_window() -> Frame {
     let (width, height) = desktop();
     Frame {
         window: null_mut(),
@@ -103,7 +97,7 @@ fn in_its_window() -> Frame {
 
 /// A frame that gets into its place in the borderless window. A game in the resolution of the monitor
 /// does not need another back buffer, and tests do not know how large the monitor is.
-fn borderless() -> Frame {
+pub fn borderless() -> Frame {
     let view = window::current().expect("no borderless window");
     if view.stretched {
         return Frame {
@@ -163,7 +157,7 @@ pub fn request_mode_at(width: u32, height: u32, rate: u32) {
 
 /// Whatever the game asks Windows or Direct3D about its screen, the answer is this one
 #[track_caller]
-fn expect_screen(d3d: &Direct3D, device: Option<&Device>, expected: (i32, i32)) {
+pub fn expect_screen(d3d: &Direct3D, device: Option<&Device>, expected: (i32, i32)) {
     for (function, size) in sizes_of_the_screen() {
         assert_eq!(size, expected, "{function}");
     }
@@ -172,12 +166,6 @@ fn expect_screen(d3d: &Direct3D, device: Option<&Device>, expected: (i32, i32)) 
     if let Some(device) = device {
         assert_eq!(device.display_modes(), [expected; 2], "GetDisplayMode");
     }
-}
-
-/// The size of the monitor that all of this happens on
-fn desktop() -> (i32, i32) {
-    let monitor = primary_monitor().1;
-    (monitor.right, monitor.bottom)
 }
 
 #[test]
@@ -326,7 +314,7 @@ fn game_in_the_resolution_of_the_monitor_has_the_real_back_buffer() {
     assert_eq!(device.release(), (0, 0));
 }
 
-fn devices_released(d3d: &Direct3D) -> usize {
+pub fn devices_released(d3d: &Direct3D) -> usize {
     let released = |call| matches!(call, Call::ReleaseDevice(0)).then_some(());
     d3d.calls(|_, call| released(call)).len()
 }
@@ -476,36 +464,6 @@ fn fullscreen_device_brings_its_display_mode_along() {
     assert_eq!(told(), modes.map(|(w, h)| pack(w, h)));
 }
 
-/// The mode belongs to a fullscreen device, and there is none any more
-#[test]
-fn display_mode_does_not_outlive_the_device() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let create = || {
-        let device = d3d.create_device(game.0, &mut fullscreen(800, 600, game.0));
-        expect_screen(&d3d, device.as_ref().ok(), (800, 600));
-        device.unwrap()
-    };
-    // The window has become a regular one before Direct3D has refused the rest
-    for (mut params, refusals) in [
-        (windowed(300, 200, game.0), 1),
-        (fullscreen(640, 480, game.0), 4),
-    ] {
-        let device = create();
-        d3d.will_return(&vec![INVALID_CALL; refusals]);
-        assert_eq!(device.reset(&mut params), INVALID_CALL);
-        expect_screen(&d3d, None, desktop());
-    }
-
-    // An overlay holds the device, too, until it sees that the game is done
-    d3d.will_refuse(methods::create_render_target::INDEX);
-    d3d.will_meet_an_overlay(Habit::LooksAfter);
-    let device = create();
-    device.present();
-    assert_eq!(device.release(), (0, 0));
-    expect_screen(&d3d, None, desktop());
-}
-
 /// A device in the resolution of the monitor has nothing to change
 #[test]
 fn mode_of_the_monitor_is_not_worth_a_message() {
@@ -625,103 +583,6 @@ fn multisampled_frame_is_copied_in_two_steps() {
     assert_eq!(describe(real).2, 0);
 }
 
-/// Our own surfaces hold the device, too, but the game must not notice that either
-#[test]
-fn device_ends_when_the_game_gives_it_back() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(800, 600, game.0);
-    params.multisample = 4;
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    device.present();
-    assert_eq!(device.reset(&mut params), 0);
-    device.present();
-    assert_eq!(device.release(), (0, 0));
-
-    // The same after a change to a regular window
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    assert_eq!(device.reset(&mut windowed(300, 200, game.0)), 0);
-    assert_eq!(device.present(), AS_IT_IS);
-    assert_eq!(device.release(), (0, 0));
-}
-
-/// Runs a test with everybody who may count the references to a device: Direct3D of Windows and that
-/// of Wine, each of them without an overlay and with one of every kind
-fn in_any_company(test: impl Fn(&Direct3D, Option<Habit>)) {
-    let _guard = exclusive();
-    for windows in [false, true] {
-        for overlay in [
-            None,
-            Some(Habit::CountsBefore),
-            Some(Habit::LooksAfter),
-            Some(Habit::CountsAfter),
-        ] {
-            let d3d = Direct3D::new();
-            if windows {
-                d3d.is_that_of_windows();
-            }
-            if let Some(habit) = overlay {
-                d3d.will_meet_an_overlay(habit);
-            }
-            *lock(&STORY) = format!("the overlay {overlay:?}, windows: {windows}");
-            test(&d3d, overlay);
-        }
-    }
-    lock(&STORY).clear();
-}
-
-/// The game gets many things from the device and gives them back, and the DLL must not mistake that
-/// for the end of the device. It once kept an account of the references that did not belong to the
-/// game, and the overlay of Steam made it wrong: it takes one by way of the vtable, to see how many
-/// there are, but gives it back in another way.
-#[test]
-fn device_stays_until_the_game_is_done() {
-    in_any_company(|d3d, overlay| {
-        let game = GameWindow::new();
-        let mut params = fullscreen(800, 600, game.0);
-        let device = d3d.create_device(game.0, &mut params).unwrap();
-        for _ in 0..3 {
-            for _ in 0..10 {
-                device.look_at_surfaces();
-            }
-            let back_buffer = device.back_buffer(0).unwrap();
-            assert_eq!(describe(back_buffer).0, (800, 600), "{overlay:?}");
-            assert_eq!(device.present(), borderless());
-            assert_eq!(device.reset(&mut params), 0);
-            let got = *d3d.requests().last().unwrap();
-            assert_eq!((got.width as i32, got.height as i32), desktop());
-        }
-        assert_eq!(device.release(), (0, 0));
-    });
-}
-
-/// Overlays create objects, too, and give them back as soon as nobody else holds the device. Our own
-/// surfaces must not be in the way of that, but have to go before the device does. The stand-in for
-/// Direct3D looks after that.
-#[test]
-fn overlay_can_see_that_the_game_is_done() {
-    // From a regular window to a borderless one and back, and the end can come at any time
-    let sizes: &[&[(u32, u32)]] = &[&[(800, 600)], &[(300, 200), (800, 600)], &[(800, 600); 2]];
-    in_any_company(|d3d, overlay| {
-        let game = GameWindow::new();
-        for sizes in sizes {
-            if let Some(habit) = overlay {
-                d3d.will_meet_an_overlay(habit);
-            }
-            let device = d3d.create_device(game.0, &mut windowed(300, 200, game.0));
-            let device = device.unwrap();
-            device.present();
-            for &(w, h) in *sizes {
-                assert_eq!(device.reset(&mut fullscreen(w, h, game.0)), 0);
-                device.present();
-                device.present();
-            }
-            assert_eq!(device.release(), (0, 0), "{overlay:?}");
-            expect_screen(d3d, None, desktop());
-        }
-    });
-}
-
 /// Nobody has seen a device without a swap chain yet, but that is no reason to crash
 #[test]
 fn device_can_do_without_a_swap_chain() {
@@ -733,55 +594,6 @@ fn device_can_do_without_a_swap_chain() {
     assert_eq!(device.reset(&mut params), 0);
     assert_eq!(device.present(), borderless());
     assert_eq!(device.release(), (0, 0));
-}
-
-/// Some overlays never give anything back, and the device does not end. The next one has to get along
-/// with that.
-#[test]
-fn next_device_takes_over_from_one_that_stays() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(800, 600, game.0);
-    for _ in 0..3 {
-        d3d.will_meet_an_overlay(Habit::Careless);
-        let device = d3d.create_device(game.0, &mut params).unwrap();
-        assert_eq!(device.present(), borderless());
-        assert_eq!(device.reset(&mut params), 0);
-        assert_eq!(device.present(), borderless());
-        let left = Habit::Careless.references();
-        assert_eq!(device.release(), (left, left));
-    }
-}
-
-/// Many games load textures on another thread while a frame is on its way to the monitor. These belong
-/// to the game, and must not be mistaken for something of an overlay: the device would end too early.
-#[test]
-fn objects_of_other_threads_belong_to_the_game() {
-    in_any_company(|d3d, overlay| {
-        let game = GameWindow::new();
-        d3d.will_load_on_another_thread();
-        let mut params = fullscreen(800, 600, game.0);
-        let device = d3d.create_device(game.0, &mut params).unwrap();
-        assert_eq!(device.count_references(), (2, 1));
-        // The game sees the overlay as well, as it would without this DLL
-        let others = 1 + overlay.map_or(0, Habit::references);
-        for frame in 1..=5 {
-            device.present();
-            let all = others + frame;
-            assert_eq!(device.count_references(), (all + 1, all));
-        }
-        assert_eq!(d3d.unload(), 5);
-        assert_eq!(device.count_references(), (others + 1, others));
-        let back_buffer = device.back_buffer(0).unwrap();
-        assert_eq!(describe(back_buffer).0, (800, 600));
-
-        // The last object of the game may go after the device
-        d3d.will_load_on_another_thread();
-        device.present();
-        assert_eq!(device.release(), (others, others));
-        assert_eq!((devices_released(d3d), d3d.unload()), (0, 1));
-        assert_eq!(devices_released(d3d), 1);
-    });
 }
 
 /// Direct3D of Windows brings back its own methods whenever a state block is recorded
@@ -889,239 +701,6 @@ fn tiny_window_does_not_get_the_whole_screen() {
     }
 }
 
-#[test]
-fn only_one_window_gets_the_whole_screen() {
-    let _guard = exclusive();
-    EXPAND_WINDOWS.store(true, Relaxed);
-    let (game, other, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
-    let create = |window: &GameWindow, size| {
-        let device = d3d.create_device(window.0, &mut windowed(size, size, window.0));
-        (device.unwrap(), window::current())
-    };
-    let (_tiny, view) = create(&game, 8);
-    assert!(view.is_none());
-
-    let (main, view) = create(&game, 0);
-    assert_eq!(view.expect("no borderless window").root, game.0);
-    let (_tiny, _) = create(&other, 8);
-    let (second, view) = create(&other, 600);
-    assert_eq!(view.unwrap().root, game.0);
-    assert_eq!(main.present(), borderless());
-    for _ in 0..CHECK_EVERY {
-        assert_eq!(second.present(), AS_IT_IS);
-    }
-
-    // The screen is free again
-    drop(main);
-    for _ in 0..CHECK_EVERY {
-        second.present();
-    }
-    let view = window::current().unwrap();
-    assert_eq!((view.root, view.game), (other.0, (600, 600)));
-    assert_eq!(second.present(), borderless());
-}
-
-/// A library that plays a video does that with a device of its own, which can look just like the main
-/// one. When the video is over, the game goes on with its first device.
-#[test]
-fn device_gets_the_screen_back() {
-    let _guard = exclusive();
-    // The main device covers the monitor because of the display mode, or because it is a fullscreen one.
-    // The other one is as large as the mode, or it brings its own along.
-    for (by_mode, size) in [(true, (800, 600)), (false, (640, 480))] {
-        let kind = if by_mode { windowed } else { fullscreen };
-        let (game, d3d) = (GameWindow::new(), Direct3D::new());
-        game.show();
-        if by_mode {
-            request_mode(800, 600);
-        }
-        let mut params = kind(800, 600, game.0);
-        let main = d3d.create_device(game.0, &mut params).unwrap();
-        let expected = borderless();
-        for is_child in [true, false] {
-            for end in [End::OfDevice, End::OfWindow, End::Hidden] {
-                let case = format!("{by_mode} {is_child} {end:?}");
-                let screen = if is_child {
-                    GameWindow::child_of(&game)
-                } else {
-                    GameWindow::new()
-                };
-                screen.show();
-                let mut params = kind(size.0, size.1, screen.0);
-                let video = d3d.create_device(game.0, &mut params).unwrap();
-                assert_eq!(video.present(), borderless(), "{case}");
-                // Nobody can see it, but the game may go on with its main device
-                assert_eq!(main.present(), in_its_window(), "{case}");
-                let view = window::current().unwrap();
-                assert_eq!((view.target, view.game), (screen.0, signed(size)), "{case}");
-
-                match end {
-                    End::OfDevice => drop(video),
-                    End::OfWindow => drop(screen),
-                    End::Hidden => _ = unsafe { ShowWindow(screen.0, SW_HIDE) },
-                }
-                // From the next frame on, or earlier
-                assert_eq!(main.present(), expected, "{case}");
-                let view = window::current().unwrap();
-                assert_eq!((view.target, view.game), (game.0, (800, 600)), "{case}");
-                expect_screen(&d3d, Some(&main), (800, 600));
-            }
-        }
-        assert_eq!(main.release(), (0, 0));
-    }
-}
-
-fn signed((width, height): (u32, u32)) -> (i32, i32) {
-    (width as i32, height as i32)
-}
-
-/// What happens to a device that plays a video, or to its window
-#[derive(Debug)]
-enum End {
-    OfDevice,
-    OfWindow,
-    Hidden,
-}
-
-/// The library keeps everything for the next video, and only hides its window
-#[test]
-fn screen_goes_to_the_window_in_front() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    game.show();
-    let mut params = fullscreen(800, 600, game.0);
-    let main = d3d.create_device(game.0, &mut params).unwrap();
-    for screen in [GameWindow::child_of(&game), GameWindow::new()] {
-        let mut params = fullscreen(800, 600, screen.0);
-        let video = d3d.create_device(game.0, &mut params).unwrap();
-        for _ in 0..3 {
-            unsafe { ShowWindow(screen.0, SW_HIDE) };
-            assert_eq!(main.present(), borderless());
-            assert_eq!(video.present(), in_its_window());
-            unsafe { SetWindowPos(screen.0, HWND_TOP, 0, 0, 0, 0, SWP_SHOWWINDOW) };
-            assert_eq!(video.present(), borderless());
-            assert_eq!(main.present(), in_its_window());
-            assert_eq!(window::current().unwrap().target, screen.0);
-        }
-        // The display mode has been the same all the time
-        assert_eq!(game.received(WM_DISPLAYCHANGE).len(), 1);
-    }
-}
-
-/// The library of the video still has its device, but it is not going to show anything
-#[test]
-fn display_mode_of_a_hidden_window_does_not_count() {
-    let _guard = exclusive();
-    let (game, screen, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(800, 600, screen.0);
-    let video = d3d.create_device(screen.0, &mut params).unwrap();
-    unsafe { ShowWindow(screen.0, SW_HIDE) };
-    let mut params = fullscreen(640, 480, game.0);
-    let main = d3d.create_device(game.0, &mut params).unwrap();
-    expect_screen(&d3d, Some(&main), (640, 480));
-    assert_eq!(main.reset(&mut windowed(640, 480, game.0)), 0);
-    expect_screen(&d3d, Some(&main), desktop());
-    assert_eq!(video.release(), (0, 0));
-}
-
-/// The two of them take turns, so it is always the same one that shows an even frame
-#[test]
-fn every_device_is_looked_after_from_time_to_time() {
-    let _guard = exclusive();
-    let (game, other, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
-    let mut params = windowed(300, 200, other.0);
-    let second = d3d.create_device(other.0, &mut params).unwrap();
-    for (width, height) in [(800, 600), (640, 480)] {
-        let mut params = windowed(width, height, game.0);
-        let main = d3d.create_device(game.0, &mut params).unwrap();
-        request_mode(width, height);
-        for _ in 0..CHECK_EVERY {
-            main.present();
-            second.present();
-        }
-        assert_eq!(main.present(), borderless());
-        // The next time they do it the other way around
-    }
-}
-
-/// A fullscreen device shows its window when it gets the screen for the first time. Later the game may
-/// have reasons to hide it.
-#[test]
-fn hidden_window_does_not_get_the_screen_back() {
-    let _guard = exclusive();
-    let (game, screen, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(800, 600, game.0);
-    let main = d3d.create_device(game.0, &mut params).unwrap();
-    let mut params = fullscreen(800, 600, screen.0);
-    let video = d3d.create_device(screen.0, &mut params).unwrap();
-    unsafe { ShowWindow(game.0, SW_HIDE) };
-    drop(video);
-    assert_eq!(main.present(), in_its_window());
-    assert!(!window::is_visible(game.0));
-    game.show();
-    assert_eq!(main.present(), borderless());
-}
-
-/// The window of the new device was already prepared when Direct3D refused
-#[test]
-fn device_that_never_comes_does_not_take_the_screen() {
-    let _guard = exclusive();
-    let (game, other, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(800, 600, game.0);
-    let main = d3d.create_device(game.0, &mut params).unwrap();
-    let expected = borderless();
-    for results in [&[DEVICE_LOST][..], &[INVALID_CALL; 4]] {
-        d3d.will_return(results);
-        let result = d3d.create_device(other.0, &mut fullscreen(640, 480, other.0));
-        assert!(result.is_err());
-        expect_screen(&d3d, Some(&main), (800, 600));
-        assert_eq!(main.present(), expected);
-        assert_eq!(window::current().unwrap().target, game.0);
-    }
-
-    // It has nothing to do with the screen, so nothing happens to the window
-    d3d.will_return(&[INVALID_CALL]);
-    let result = d3d.create_device(other.0, &mut windowed(8, 8, other.0));
-    assert!(result.is_err());
-    assert_eq!(window::current().unwrap().target, game.0);
-    assert_eq!(main.present(), expected);
-}
-
-/// While the screen belongs to another one, its frames go to its own window, and the game still relies
-/// on the monitor for its speed
-#[test]
-fn device_without_the_screen_waits_as_well() {
-    let _guard = exclusive();
-    set_clock(clock(every_picture));
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let screen = GameWindow::new();
-    screen.show();
-    let create = |window: &GameWindow| {
-        let mut params = fullscreen(800, 600, window.0);
-        d3d.create_device(window.0, &mut params).unwrap()
-    };
-    let (main, _video) = (create(&game), create(&screen));
-    let time = time_of(4, || assert_eq!(main.present(), in_its_window()));
-    assert_eq!(time, PICTURE);
-}
-
-/// Some libraries look at Direct3D with a device that has the desktop for a window
-#[test]
-fn window_of_another_program_does_not_get_the_screen() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    request_mode(800, 600);
-    let mut params = windowed(800, 600, game.0);
-    let main = d3d.create_device(game.0, &mut params).unwrap();
-    let expected = borderless();
-    let desktop = unsafe { GetDesktopWindow() };
-    let mut params = windowed(800, 600, null_mut());
-    let other = d3d.create_device(desktop, &mut params).unwrap();
-    assert_eq!(other.present(), AS_IT_IS);
-    assert_eq!(window::current().unwrap().target, game.0);
-    assert_eq!(main.present(), expected);
-}
-
 /// What the player of Virtools does: it switches the display mode and creates a windowed device
 #[test]
 fn windowed_device_of_the_requested_mode_covers_the_screen() {
@@ -1160,56 +739,6 @@ fn device_without_a_size_follows_the_requested_mode() {
     request_mode(1280, 720);
     device.reset(&mut windowed(0, 0, game.0));
     assert_eq!(window::current().unwrap().game, (1280, 720));
-}
-
-/// Games and their libraries create devices for their own needs: Art of Murder does it when the
-/// menu gives way to the game itself. The picture used to go black at that moment.
-#[test]
-fn tiny_device_does_not_disturb_the_main_one() {
-    let _guard = exclusive();
-    let (game, other, d3d) = (GameWindow::new(), GameWindow::new(), Direct3D::new());
-    request_mode(1024, 768);
-    let mut params = windowed(1024, 768, game.0);
-    let main = d3d.create_device(game.0, &mut params).unwrap();
-    let expected = borderless();
-
-    for (focus, window, size) in [
-        (game.0, null_mut(), 8),
-        (other.0, null_mut(), 8),
-        (other.0, other.0, 0),
-    ] {
-        let mut params = windowed(size, size, window);
-        let tiny = d3d.create_device(focus, &mut params).unwrap();
-        let got = *d3d.requests().last().unwrap();
-        assert_eq!((got.width, got.window), (size, window));
-
-        let now = window::current().expect("the borderless window is gone");
-        assert_eq!((now.root, now.game), (game.0, (1024, 768)));
-        assert_eq!(main.present(), expected);
-        // The tiny device goes on by itself
-        assert_eq!(tiny.present(), AS_IT_IS);
-        assert_eq!(tiny.set_cursor_position(5, 5), (5, 5));
-        tiny.reset(&mut params);
-        drop(tiny);
-        assert_eq!(main.present(), expected);
-    }
-}
-
-#[test]
-fn main_device_can_go_back_to_a_regular_window() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(1024, 768, game.0);
-    let device = d3d.create_device(game.0, &mut params).unwrap();
-    assert!(window::current().is_some());
-
-    device.reset(&mut windowed(800, 600, game.0));
-    assert!(window::current().is_none());
-    assert_eq!(d3d.requests()[1].window, game.0);
-    assert_eq!(device.present(), AS_IT_IS);
-
-    device.reset(&mut params);
-    assert!(window::current().is_some());
 }
 
 /// Direct3D resizes the window of a fullscreen device without a WM_SIZE. There are games that answer
@@ -1252,28 +781,6 @@ fn window_is_a_regular_one_after_fullscreen() {
     d3d.will_return(&[INVALID_CALL; 4]);
     assert_eq!(device.reset(&mut params), INVALID_CALL);
     assert_eq!(style(), before | WS_VISIBLE);
-}
-
-/// Many games change the resolution by creating the device anew
-#[test]
-fn next_device_decides_what_becomes_of_the_window() {
-    let _guard = exclusive();
-    let (game, d3d) = (GameWindow::new(), Direct3D::new());
-    let mut params = fullscreen(1024, 768, game.0);
-    let first = d3d.create_device(game.0, &mut params).unwrap();
-    drop(first);
-    assert!(window::current().is_some(), "too early to give up");
-
-    let mut params = fullscreen(1280, 720, game.0);
-    let second = d3d.create_device(game.0, &mut params).unwrap();
-    assert_eq!(window::current().unwrap().game, (1280, 720));
-    assert_eq!(second.present(), borderless());
-    drop(second);
-
-    let mut params = windowed(800, 600, game.0);
-    let third = d3d.create_device(game.0, &mut params).unwrap();
-    assert!(window::current().is_none());
-    assert_eq!(third.present(), AS_IT_IS);
 }
 
 /// Windowed mode does not take every format of the back buffer
@@ -1568,7 +1075,7 @@ fn hardware_cursor_is_put_where_the_game_wants_it() {
     let view = window::current().unwrap();
 
     // Somewhere else first, or the cursor may happen to be there already
-    unsafe { screen::set_cursor_pos(700, 500) };
+    unsafe { mouse::set_cursor_pos(700, 500) };
     let expected = view.to_screen(POINT { x: 100, y: 200 });
     let got = device.set_cursor_position(100, 200);
     assert_eq!(got, (expected.x, expected.y));

@@ -126,7 +126,7 @@ which fixes are there.
 
 ## Replacing Windows functions
 
-*`iat.rs`, the replacements are in `screen.rs`*
+*`iat.rs` and `hooks.rs`. The replacements are in `screen.rs`, `mouse.rs`, `messages.rs` and `cursor.rs`*
 
 A call of a Windows function goes through the import address table (IAT) of the module that makes it: the loader fills
 the table with the addresses of the functions, and the code calls whatever is there. Writing another address into the
@@ -179,7 +179,7 @@ whose headers have been wiped, and an entry that cannot be written.
 
 ## Replacing Direct3D methods
 
-*`factory.rs`, `com.rs` and `device.rs`*
+*`factory.rs`, `com.rs`, `device.rs` and `release.rs`*
 
 A Direct3D object starts with a pointer to a table of its methods, the vtable. Two kinds of objects matter here:
 
@@ -282,7 +282,7 @@ game has hidden is hidden again.
 
 Any other device belongs to a regular window and is created as requested, unless the player wants something else.
 
-Some games create a windowed device first and change the display mode later. `Present` notices that within 30 frames and
+Some games create a windowed device first and change the display mode later. `Present` notices that within 31 frames and
 makes the window borderless then.
 
 ### Regular windows
@@ -332,6 +332,8 @@ Direct3D may refuse. Then there are more attempts, each worse than the one befor
 3. Real fullscreen: an ugly mode change is better than a game that does not start.
 
 ### More than one device
+
+*`owner.rs`*
 
 A process can have several devices: a tiny one that the game or a library creates for its own needs, or a second one
 that plays a video. Exactly one device, the *owner*, draws into the borderless window. The rules are:
@@ -451,7 +453,7 @@ only gets to them by taking the first mode from the list that has the right size
 
 ## Windows on the monitor
 
-*`window.rs`*
+*`window.rs`, `subclass.rs` and `view.rs`*
 
 ```text
 ┌─ root ───────────────────────────────────────────┐  root: the top-level window of the game,
@@ -543,7 +545,7 @@ knows, and Windows takes them for the real one. So the DLL finds out which pixel
 the matching point of the monitor.
 
 The cursor is confined to the picture while the game window is in the foreground and the overlay of Steam is closed.
-Windows lifts this limit whenever the foreground window changes, so `Present` renews it every 30 frames.
+Windows lifts this limit whenever the foreground window changes, so `Present` renews it every 31 frames.
 
 Some games ask for a wide mode and draw a 4:3 picture in the middle of it, with black bars of their own. To the game
 these bars are a part of the screen, but the cursor has nothing to do there: in *Art of Murder: Hunt for the Puppeteer*
@@ -552,7 +554,7 @@ between the bars, and the positions that the game gets are limited in the same w
 
 `SetViewport` tells where that part is. A viewport as high as the screen, in the middle of it and at least 5:4 wide
 means a picture between two bars. The game also uses the whole screen in the same frame, to clear the bars and to draw
-sprites, so one such viewport within 30 frames is enough.
+sprites, so one such viewport within 31 frames is enough.
 
 Many games draw a cursor of their own. In fullscreen they hide that of Windows, but in a window some of them do not: the
 player would have a hard time getting out of it. Nobody has to get out of a window that covers the whole monitor, so

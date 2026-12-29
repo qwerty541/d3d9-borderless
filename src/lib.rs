@@ -4,16 +4,27 @@
 //! by asking Direct3D for exclusive fullscreen. This DLL swallows the first, turns the second into
 //! a borderless window, and lets the game believe that it got the screen it asked for.
 //!
-//! - `screen`: the Windows functions as the game sees them (display mode, window size, mouse);
-//! - `factory`: the Direct3D object that the game gets instead of the real one;
-//! - `device`: the Direct3D methods that turn fullscreen into a window;
+//! The functions of Windows that the game gets:
+//! - `hooks`: the list of them, and those that load more modules;
+//! - `screen`: the display mode, the screen and the window as the game sees them;
+//! - `mouse`: where the cursor is, and which point of a window is which point of the screen;
+//! - `messages`: what a game finds when it looks at a message before its window gets it;
+//! - `cursor`: the cursor of Windows, which has to stay as the game has left it.
+//!
+//! Direct3D:
+//! - `factory`: the object that the game gets instead of the real one;
+//! - `device`: the methods that turn fullscreen into a window;
+//! - `owner`: what is known about the devices, and which of them has the screen;
+//! - `release`: the end of a device;
 //! - `back_buffer`: what the game draws into, while the real back buffer is as large as the monitor;
 //! - `clock`: the monitor, which the game waits for after a frame;
-//! - `window`: the borderless window and the mapping of coordinates;
-//! - `messages`: what a game finds when it looks at a message before its window gets it;
-//! - `cursor`: the cursor of Windows, which has to stay as the game has left it;
+//! - `d3d9`: the structures and methods of Direct3D 9.
+//!
+//! The rest:
+//! - `window`: the borderless window;
+//! - `subclass`: our window procedure in front of that of the game;
+//! - `view`: the mapping between the monitor and the screen of the game;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
-//! - `d3d9`: the structures and methods of Direct3D 9;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
 //! - `winmm`: the second name of this DLL, which gets it into the game earlier;
 //! - `log`: the log file.
@@ -34,13 +45,19 @@ mod cursor;
 mod d3d9;
 mod device;
 mod factory;
+mod hooks;
 mod iat;
 mod log;
 mod messages;
+mod mouse;
+mod owner;
+mod release;
 mod screen;
 mod steam;
+mod subclass;
 #[cfg(test)]
 mod tests;
+mod view;
 mod window;
 mod winmm;
 
@@ -115,7 +132,7 @@ unsafe fn begin(module: HMODULE) {
     SetProcessDPIAware();
     read_options();
 
-    let mut hooks = screen::hooks();
+    let mut hooks = hooks::all();
     let ours = direct3d_create9 as *const ();
     let create9 = Hook::new(c"d3d9.dll", c"Direct3DCreate9", ours);
     hooks.push(create9);

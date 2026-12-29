@@ -50,14 +50,20 @@ changes.
 | --- | --- |
 | [src/lib.rs](src/lib.rs) | `DllMain`, the exports, and two functions for `Direct3DCreate9`: `create9` for everybody, `direct3d_create9` for the modules of the game |
 | [src/iat.rs](src/iat.rs) | The import tables of the modules of the game, the export table of this DLL, and who else is in the process |
-| [src/screen.rs](src/screen.rs) | The functions of Windows as the game sees them: display mode, window size, mouse. `hooks()` lists them all |
+| [src/hooks.rs](src/hooks.rs) | The list of all functions of Windows that the game gets from us, and those that load more modules |
+| [src/screen.rs](src/screen.rs) | The display mode, the size of the screen and the window in the eyes of the game |
+| [src/mouse.rs](src/mouse.rs) | The place of the cursor, made-up mouse input, and which point of a window is which point of the screen |
 | [src/factory.rs](src/factory.rs) | The wrapper around `IDirect3D9` that only the game gets |
 | [src/com.rs](src/com.rs) | A vtable of our own for a single COM object |
 | [src/d3d9.rs](src/d3d9.rs) | Structures of Direct3D 9, and its methods, called past our replacements |
-| [src/device.rs](src/device.rs) | `CreateDevice`, `Reset`, `Present` and more: which device gets the screen, and what Direct3D is asked for |
+| [src/device.rs](src/device.rs) | `CreateDevice`, `Reset`, `Present` and more: what Direct3D is asked for, and what the game gets |
+| [src/owner.rs](src/owner.rs) | What is known about each device, and which of them has the screen |
+| [src/release.rs](src/release.rs) | The last reference to a device, which overlays hold as well |
 | [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
 | [src/clock.rs](src/clock.rs) | The monitor as a clock: the game waits for it after a frame, and not Direct3D before it |
-| [src/window.rs](src/window.rs) | The borderless window, its window procedure, and the mapping of coordinates (`View`) |
+| [src/window.rs](src/window.rs) | The borderless window: where everything is, and how it gets there |
+| [src/subclass.rs](src/subclass.rs) | Our window procedure in front of that of the game, and what is known about its windows |
+| [src/view.rs](src/view.rs) | The mapping of coordinates between the monitor and the screen of the game (`View`) |
 | [src/messages.rs](src/messages.rs) | The messages of the mouse in the loop of the game, before its window gets them |
 | [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
@@ -253,8 +259,9 @@ leaves a question open, improve the log.
 
 This is true for the overlay of Steam above all: ours is only a guess at it. Version 0.2.0 had passed every test, and
 lost the picture of the game as soon as Steam was there. So nothing is ready for a release before a player has started a
-game by way of Steam with it, no matter how small the change of `device.rs`, `back_buffer.rs`, `com.rs` or `factory.rs`
-has been.
+game by way of Steam with it, no matter how small the change of `device.rs`, `owner.rs`, `release.rs`, `back_buffer.rs`,
+`com.rs` or `factory.rs` has been.
+
 
 ## Continuous integration
 
