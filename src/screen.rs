@@ -1,5 +1,6 @@
 //! The display mode, the screen and the window as the game sees them.
 
+use crate::view;
 use crate::window;
 use std::ffi::c_void;
 use std::ptr::null;
@@ -414,7 +415,7 @@ pub unsafe extern "system" fn get_device_caps(dc: HDC, index: i32) -> i32 {
 pub unsafe extern "system" fn get_client_rect(hwnd: HWND, rect: *mut RECT) -> BOOL {
     match window::current() {
         Some(view) if view.manages(hwnd) => {
-            *rect = window::whole(view.game);
+            *rect = view::whole(view.game);
             1
         }
         _ => show_desktop(hwnd, user32::GetClientRect(hwnd, rect), rect),

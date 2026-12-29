@@ -2,8 +2,9 @@
 //! which point of the screen.
 
 use crate::screen::get_system_metrics;
+use crate::view;
+use crate::view::View;
 use crate::window;
-use crate::window::View;
 use std::slice;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
@@ -47,8 +48,8 @@ pub unsafe extern "system" fn get_cursor_info(info: *mut CURSORINFO) -> BOOL {
 pub unsafe extern "system" fn get_message_pos() -> u32 {
     let packed = user32::GetMessagePos();
     window::current().map_or(packed, |view| {
-        let p = view.to_game(window::unpack(packed as LPARAM));
-        window::pack(p.x, p.y) as u32
+        let p = view.to_game(view::unpack(packed as LPARAM));
+        view::pack(p.x, p.y) as u32
     })
 }
 
@@ -104,12 +105,12 @@ fn spans(rect: RECT) -> [Span; 2] {
 /// The coordinates of made-up input go from 0 to 65535, whatever the size of the screen is. This is
 /// the pixel that such a coordinate stands for, as Windows calculates it.
 pub fn pixel_at(place: i32, (from, size): Span) -> i32 {
-    from + window::scale(place, size, 65536)
+    from + view::scale(place, size, 65536)
 }
 
 /// The way back, to the middle of the pixel
 pub fn place_of(pixel: i32, (from, size): Span) -> i32 {
-    window::scale(pixel - from, 65536, size) + 32768 / size.max(1)
+    view::scale(pixel - from, 65536, size) + 32768 / size.max(1)
 }
 
 /// The game has calculated with the size that it knows, and Windows does so with the real one
@@ -211,7 +212,7 @@ pub unsafe extern "system" fn map_window_points(
         if !to.is_null() {
             screen_to_client(to, point);
         }
-        moved = window::pack(point.x - before.x, point.y - before.y) as i32;
+        moved = view::pack(point.x - before.x, point.y - before.y) as i32;
     }
     moved
 }

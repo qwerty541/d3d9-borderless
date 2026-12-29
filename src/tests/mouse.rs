@@ -9,8 +9,9 @@ use crate::tests::helpers::exclusive;
 use crate::tests::helpers::for_any;
 use crate::tests::helpers::rect;
 use crate::tests::screen::mode_a;
+use crate::view;
+use crate::view::Role;
 use crate::window;
-use crate::window::Role;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::thread::sleep;
@@ -137,7 +138,7 @@ fn points_get_from_one_window_to_another() {
             let (points, moved) = map(from.0, to.map_or(null_mut(), |window| window.0));
             assert_eq!(points, expected);
             let last = (points[1].0 - start[1].x, points[1].1 - start[1].y);
-            assert_eq!(moved, window::pack(last.0, last.1) as i32);
+            assert_eq!(moved, view::pack(last.0, last.1) as i32);
         }
         let expected = convert(&[(to_client, &dialog)]);
         assert_eq!(map(null_mut(), dialog.0).0, expected);
@@ -292,7 +293,7 @@ fn window_under_a_point_of_the_game_screen_is_found() {
 fn messages_come_from_a_point_on_the_game_screen() {
     let _guard = exclusive();
     let place = |packed: u32| {
-        let p = window::unpack(packed as LPARAM);
+        let p = view::unpack(packed as LPARAM);
         (p.x, p.y)
     };
     unsafe {

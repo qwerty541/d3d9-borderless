@@ -8,7 +8,7 @@ use crate::tests::helpers::desktop;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
-use crate::window::Role;
+use crate::view::Role;
 use std::ptr::null;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::HWND;

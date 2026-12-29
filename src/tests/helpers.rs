@@ -12,9 +12,10 @@ use crate::screen;
 use crate::steam::IS_USING_MOUSE;
 use crate::steam::overlay_has_been_closed;
 use crate::tests::clock::WITHOUT_TICK;
+use crate::view;
+use crate::view::Role;
+use crate::view::View;
 use crate::window;
-use crate::window::Role;
-use crate::window::View;
 use proptest::strategy::Strategy;
 use proptest::test_runner::Config;
 use proptest::test_runner::TestRunner;
@@ -152,8 +153,8 @@ pub fn view(monitor: RECT, game: (i32, i32)) -> View {
         role: Role::Screen,
         game,
         monitor,
-        picture: window::fit(monitor, game),
-        area: window::whole(game),
+        picture: view::fit(monitor, game),
+        area: view::whole(game),
     }
 }
 

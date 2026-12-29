@@ -29,4 +29,5 @@ mod mouse;
 mod screen;
 mod steam;
 pub mod time;
+mod view;
 mod window;

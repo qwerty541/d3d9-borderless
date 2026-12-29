@@ -37,9 +37,10 @@ use crate::iat;
 use crate::screen;
 use crate::screen::Mode;
 use crate::steam;
+use crate::view;
+use crate::view::Role;
+use crate::view::View;
 use crate::window;
-use crate::window::Role;
-use crate::window::View;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::null;
@@ -913,7 +914,7 @@ unsafe extern "system" fn set_viewport(this: Object, viewport: *const Viewport) 
         match between_bars(*viewport, view.game) {
             Some(area) => *drawn = Some((view.game, area)),
             None => {
-                drawn.get_or_insert((view.game, window::whole(view.game)));
+                drawn.get_or_insert((view.game, view::whole(view.game)));
             }
         }
     }

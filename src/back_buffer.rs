@@ -22,7 +22,7 @@ use crate::d3d9::check;
 use crate::d3d9::device;
 use crate::d3d9::surface;
 use crate::d3d9::unknown;
-use crate::window::View;
+use crate::view::View;
 use std::cell::Cell;
 use std::ptr::null;
 use std::ptr::null_mut;

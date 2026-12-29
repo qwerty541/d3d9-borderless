@@ -43,6 +43,7 @@ mod screen;
 mod steam;
 #[cfg(test)]
 mod tests;
+mod view;
 mod window;
 mod winmm;
 
