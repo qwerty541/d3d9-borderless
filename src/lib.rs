@@ -113,7 +113,7 @@ unsafe fn begin(module: HMODULE) {
 
     let exe = iat::module_path(null_mut());
     let Some(dir) = exe.parent() else { return };
-    log::init(dir);
+    log::init(dir, iat::module_name(null_mut()));
     log!(
         "d3d9-borderless {} loaded into {}{}",
         env!("CARGO_PKG_VERSION"),
