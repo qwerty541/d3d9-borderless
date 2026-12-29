@@ -158,16 +158,17 @@ whose headers have been wiped, and an entry that cannot be written.
 | Function | What the game gets |
 | --- | --- |
 | `ChangeDisplaySettings`, `…Ex` (A and W) | Success. The size is remembered as the mode of the game. `CDS_TEST` is not remembered, and `NULL` clears it |
-| `EnumDisplaySettings`, `…Ex` (A and W), `GetMonitorInfo` (A and W), `SystemParametersInfo` (A and W), `GetDeviceCaps` | The [mode of the game](#what-the-game-believes) in the place of the current one, the truth for everything else |
+| `EnumDisplaySettings`, `…Ex` (A and W), `GetMonitorInfo` (A and W), `EnumDisplayMonitors`, `SystemParametersInfo` (A and W), `GetDeviceCaps` | The [mode of the game](#what-the-game-believes) in the place of the current one, the truth for everything else |
 | `GetSystemMetrics` | The mode of the game for `SM_CXSCREEN`, `SM_CYSCREEN` and all other values that end at the edge of the screen, the truth for everything else |
 | `GetCursorPos`, `GetCursorInfo`, `GetMessagePos` | The position on the game screen |
 | `SetCursorPos` | Moves the cursor to the matching point of the monitor |
 | `mouse_event`, `SendInput` | The same if the input has absolute coordinates, the real thing for everything else |
 | `WindowFromPoint` | The window at the matching point of the monitor |
 | `ClipCursor` | Nothing while the window is borderless: the DLL confines the cursor by itself |
+| `GetClipCursor` | The whole screen of the game while the window is borderless |
 | `ShowCursor`, `SetCursor`, `SetClassLong` (A and W) | The real thing. The DLL remembers what the game has done to the cursor, see [The overlay of Steam](#the-overlay-of-steam). With `-d3d9-hide-cursor`, `SetCursor` does [nothing](#coordinates-and-the-cursor) |
-| `ScreenToClient`, `ClientToScreen` | The same point for the game window, which fills the game screen. A conversion through the picture for other windows |
-| `GetClientRect`, `GetWindowRect` | (0, 0) and the resolution of the game for the game window and for that of the desktop, the truth for other windows. A regular window has its frame around that |
+| `ScreenToClient`, `ClientToScreen`, `MapWindowPoints` | The same point for the game window and for that of the desktop, which fill the game screen. A conversion through the picture for other windows |
+| `GetClientRect`, `GetWindowRect`, `GetWindowPlacement` | (0, 0) and the resolution of the game for the game window and for that of the desktop, the truth for other windows. A regular window has its frame around that |
 | `GetWindowLong`, `SetWindowLong` (A and W) | The styles that the game has given to its regular window, and its own window procedure, although that of the DLL is [in front of it](#windows-on-the-monitor). The truth for everything else |
 | `PeekMessage`, `GetMessage` (A and W) | The message, with the coordinates of the mouse on the game screen |
 | `DispatchMessage`, `IsDialogMessage`, `SendMessage`, `PostMessage` (A and W) | The real thing, but with real coordinates of the mouse again: the message goes on to the window, and changes for the game there |

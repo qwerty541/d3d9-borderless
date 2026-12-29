@@ -9,6 +9,7 @@ use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::for_any;
 use crate::tests::helpers::primary_monitor;
+use crate::tests::helpers::rect;
 use crate::window;
 use crate::window::Role;
 use std::collections::BTreeSet;
@@ -43,6 +44,7 @@ use windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsW;
 use windows_sys::Win32::Graphics::Gdi::GetDC;
 use windows_sys::Win32::Graphics::Gdi::GetDeviceCaps;
 use windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA;
+use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::HORZRES;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
@@ -61,6 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::AdjustWindowRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClipCursor;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessagePos;
@@ -92,6 +95,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
+use windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_ACCEPTFILES;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
@@ -143,6 +147,26 @@ pub fn sizes_of_the_screen() -> Vec<(&'static str, (i32, i32))> {
         assert_ne!(unsafe { info_of(primary_monitor().0, &mut info) }, 0);
         (info.rcMonitor.right, info.rcMonitor.bottom)
     };
+    let monitors = || {
+        unsafe extern "system" fn add(_: HMONITOR, _: HDC, rect: *mut RECT, list: LPARAM) -> BOOL {
+            unsafe { (*(list as *mut Vec<RECT>)).push(*rect) };
+            1
+        }
+        let mut list: Vec<RECT> = Vec::new();
+        let data = &raw mut list as LPARAM;
+        assert_ne!(
+            unsafe { enum_display_monitors(null_mut(), null(), Some(add), data) },
+            0
+        );
+        let first = list.iter().find(|rect| (rect.left, rect.top) == (0, 0));
+        let first = first.expect("no monitor");
+        (first.right, first.bottom)
+    };
+    let clip = || {
+        let mut rect = RECT::default();
+        assert_ne!(unsafe { get_clip_cursor(&mut rect) }, 0);
+        (rect.right, rect.bottom)
+    };
     macro_rules! current_mode {
         ($function:ident, $empty:expr $(, $flags:expr)?) => {{
             let mut mode = $empty;
@@ -163,6 +187,8 @@ pub fn sizes_of_the_screen() -> Vec<(&'static str, (i32, i32))> {
         ("GetClientRect of the desktop", desktop(get_client_rect)),
         ("GetMonitorInfoA", monitor(get_monitor_info_a)),
         ("GetMonitorInfoW", monitor(get_monitor_info_w)),
+        ("EnumDisplayMonitors", monitors()),
+        ("GetClipCursor", clip()),
         (
             "EnumDisplaySettingsA",
             current_mode!(enum_display_settings_a, empty_a()),
@@ -417,11 +443,65 @@ fn game_window_fills_the_game_screen() {
     assert_eq!(seen(get_window_rect), (0, 0, 1024, 768));
     assert_eq!(seen(get_client_rect), (0, 0, 1024, 768));
 
-    // Screen coordinates equal client coordinates
-    let mut p = POINT { x: 12, y: 34 };
-    unsafe { screen_to_client(game.0, &mut p) };
-    unsafe { client_to_screen(game.0, &mut p) };
-    assert_eq!((p.x, p.y), (12, 34));
+    // Screen coordinates equal client coordinates, and the desktop is as large as the screen, too
+    for window in [game.0, unsafe { GetDesktopWindow() }] {
+        for convert in [screen_to_client, client_to_screen] {
+            let mut p = POINT { x: 12, y: 34 };
+            assert_ne!(unsafe { convert(window, &mut p) }, 0);
+            assert_eq!((p.x, p.y), (12, 34));
+        }
+    }
+}
+
+/// Without a borderless window, the cursor is confined to what the game wants
+#[test]
+fn game_finds_the_area_that_it_has_confined_the_cursor_to() {
+    let _guard = exclusive();
+    unsafe { change_display_settings_a(&mode_a(800, 600), CDS_FULLSCREEN) };
+    let clip = || {
+        let mut rect = RECT::default();
+        unsafe { get_clip_cursor(&mut rect) };
+        edges(rect)
+    };
+    let area = rect(100, 100, 300, 200);
+    unsafe { clip_cursor(&area) };
+    // Windows does not let everybody do that
+    let mut real = RECT::default();
+    unsafe { GetClipCursor(&mut real) };
+    if edges(real) == edges(area) {
+        assert_eq!(clip(), edges(area));
+    }
+    unsafe { clip_cursor(null()) };
+    assert_eq!(clip(), (0, 0, 800, 600));
+}
+
+/// A game may save the place of its window for the next time
+#[test]
+fn window_has_the_same_place_for_everybody_who_asks() {
+    let _guard = exclusive();
+    let (game, dialog) = (GameWindow::new(), GameWindow::unicode());
+    let places = |window: &GameWindow| {
+        let mut rect = RECT::default();
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            get_window_rect(window.0, &mut rect);
+            assert_ne!(get_window_placement(window.0, &mut placement), 0);
+        }
+        [edges(rect), edges(placement.rcNormalPosition)]
+    };
+    let regular = [(30, 40, 670, 520); 2];
+    assert_eq!(places(&game), regular);
+    game.enter((1024, 768));
+    assert_eq!(places(&game), [(0, 0, 1024, 768); 2]);
+    assert_eq!(places(&dialog), regular);
+    game.enter_as(Role::Window, (1024, 768));
+    let [rect, placement] = places(&game);
+    assert_eq!(rect, placement);
+    // There is a frame around it
+    assert!(rect.1 < 0 && rect.3 > 768, "{rect:?}");
 }
 
 /// A game that knows nothing about a borderless window finds the one that it has created
@@ -490,6 +570,58 @@ fn other_windows_convert_through_the_picture() {
     unsafe { get_window_rect(dialog.0, &mut r) };
     assert_eq!(edges(r), (30, 40, 670, 520));
 }
+
+/// There is another function that does the same for several points at once
+#[test]
+fn points_get_from_one_window_to_another() {
+    let _guard = exclusive();
+    let (game, dialog) = (GameWindow::new(), GameWindow::unicode());
+    let start = [POINT { x: 512, y: 384 }, POINT { x: 12, y: 34 }];
+    let map = |from, to| {
+        let mut points = start;
+        let moved = unsafe { map_window_points(from, to, points.as_mut_ptr(), 2) };
+        (points.map(|p| (p.x, p.y)), moved)
+    };
+    let convert = |functions: &[(ConvertPoint, &GameWindow)]| {
+        start.map(|mut point| {
+            for (convert, window) in functions {
+                unsafe { convert(window.0, &mut point) };
+            }
+            (point.x, point.y)
+        })
+    };
+    let to_screen: ConvertPoint = client_to_screen;
+    let to_client: ConvertPoint = screen_to_client;
+    for is_borderless in [false, true] {
+        if is_borderless {
+            game.enter((1024, 768));
+            let (points, moved) = map(game.0, null_mut());
+            assert_eq!((points, moved), (start.map(|p| (p.x, p.y)), 0));
+        }
+        for (from, to, expected) in [
+            (&dialog, None, convert(&[(to_screen, &dialog)])),
+            (
+                &dialog,
+                Some(&game),
+                convert(&[(to_screen, &dialog), (to_client, &game)]),
+            ),
+            (
+                &game,
+                Some(&dialog),
+                convert(&[(to_screen, &game), (to_client, &dialog)]),
+            ),
+        ] {
+            let (points, moved) = map(from.0, to.map_or(null_mut(), |window| window.0));
+            assert_eq!(points, expected);
+            let last = (points[1].0 - start[1].x, points[1].1 - start[1].y);
+            assert_eq!(moved, window::pack(last.0, last.1) as i32);
+        }
+        let expected = convert(&[(to_client, &dialog)]);
+        assert_eq!(map(null_mut(), dialog.0).0, expected);
+    }
+}
+
+type ConvertPoint = unsafe extern "system" fn(HWND, *mut POINT) -> BOOL;
 
 type Position = unsafe extern "system" fn(*mut POINT) -> BOOL;
 
