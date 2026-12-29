@@ -70,6 +70,21 @@ pub struct SurfaceDesc {
     pub height: u32,
 }
 
+/// D3DADAPTER_IDENTIFIER9. The texts end with a zero.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AdapterIdentifier {
+    pub driver: [u8; 512],
+    /// The name of the graphics card
+    pub description: [u8; 512],
+    pub device_name: [u8; 32],
+    /// The four numbers of the version, the last one first
+    pub driver_version: [u16; 4],
+    pub vendor_device_subsystem_revision: [u32; 4],
+    pub id: [u32; 4],
+    pub whql_level: u32,
+}
+
 pub const FORMAT_UNKNOWN: u32 = 0;
 pub const A8R8G8B8: u32 = 21;
 pub const MULTISAMPLE_NONE: u32 = 0;
@@ -143,6 +158,7 @@ pub mod direct3d {
 
     methods! {
         0 query_interface(id: *const c_void, out: *mut Object) -> HRESULT;
+        5 get_adapter_identifier(adapter: u32, flags: u32, out: *mut AdapterIdentifier) -> HRESULT;
         8 get_adapter_display_mode(adapter: u32, out: *mut DisplayMode) -> HRESULT;
         15 get_adapter_monitor(adapter: u32) -> HMONITOR;
         16 create_device(adapter: u32, kind: i32, focus: HWND, flags: u32, params: *mut PresentParams, out: *mut Object) -> HRESULT;

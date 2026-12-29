@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The log has a last line for the end of the game, such as `game.exe has ended`. If it is missing, the game has crashed or was ended by force.
+- The log tells the version of Windows and the graphics card, so nobody has to ask for them in a bug report.
 
 ### Fixed
 

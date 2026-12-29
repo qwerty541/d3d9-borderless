@@ -69,6 +69,7 @@ changes.
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
 | [src/winmm.rs](src/winmm.rs) | The functions of `winmm.dll`, the second name of the DLL, which gets it into the game earlier |
 | [src/log.rs](src/log.rs) | `d3d9_borderless.log` and the `log!` macro |
+| [src/pc.rs](src/pc.rs) | The version of Windows and the graphics card, for the log |
 | [src/tests/](src/tests/mod.rs) | The unit tests: those of a module are in the file of the same name, and those of `lib.rs` in `exports.rs`. `any_game.rs` is a game that does whatever comes to its mind. `helpers.rs`, `fake_d3d.rs` and `time.rs` are for all of them |
 | [tests/mock_game/](tests/mock_game/src) | `player`, its plug-in `renderer` with an `overlay` inside, `launcher`, and `observer`, the eyes and hands of the test |
 | [scripts/integration_test.py](scripts/integration_test.py) | Starts the mock game with the compiled DLL and looks at the desktop from outside |

@@ -132,7 +132,7 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | [`src/steam.rs`](src/steam.rs) | The overlay of Steam, if it has got lost on the way |
 | [`src/winmm.rs`](src/winmm.rs) | The second name of the DLL, which gets it into the game earlier |
 | [`src/cursor.rs`](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
-| [`src/log.rs`](src/log.rs) | The log file |
+| [`src/log.rs`](src/log.rs), [`src/pc.rs`](src/pc.rs) | The log file, and what it tells about the PC |
 
 ## Building and testing
 

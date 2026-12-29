@@ -27,6 +27,7 @@ mod log;
 mod messages;
 mod mouse;
 mod owner;
+mod pc;
 mod release;
 mod screen;
 mod steam;

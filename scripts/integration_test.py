@@ -332,7 +332,9 @@ class Game:
         steps = [found[1] for found in self.find(r"step ([\w-]+)")]
         devices = sum(steps.count(name) for name in ("device", "tiny-device", "video"))
         resets = steps.count("reset") + len(self.find("the device is back"))
-        for line, expected in ((r"CreateDevice: \d+x\d+, ", devices),
+        for line, expected in ((r"Windows 1\d, build \d+$", 1),
+                               (r"graphics card: .+, driver \d+\.\d+\.\d+\.\d+$", min(devices, 1)),
+                               (r"CreateDevice: \d+x\d+, ", devices),
                                (r"Reset: \d+x\d+, ", resets),
                                (r"the device is gone$", devices)):
             count = len(re.findall(r"\] " + line, log, re.MULTILINE))
