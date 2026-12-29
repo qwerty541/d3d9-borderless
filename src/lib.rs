@@ -34,9 +34,11 @@ mod cursor;
 mod d3d9;
 mod device;
 mod factory;
+mod hooks;
 mod iat;
 mod log;
 mod messages;
+mod mouse;
 mod screen;
 mod steam;
 #[cfg(test)]
@@ -115,7 +117,7 @@ unsafe fn begin(module: HMODULE) {
     SetProcessDPIAware();
     read_options();
 
-    let mut hooks = screen::hooks();
+    let mut hooks = hooks::all();
     let ours = direct3d_create9 as *const ();
     let create9 = Hook::new(c"d3d9.dll", c"Direct3DCreate9", ours);
     hooks.push(create9);

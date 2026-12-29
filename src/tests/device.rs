@@ -19,6 +19,7 @@ use crate::device::CHECK_EVERY;
 use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
+use crate::mouse;
 use crate::screen;
 use crate::tests::clock::PICTURE;
 use crate::tests::clock::RATE;
@@ -39,6 +40,7 @@ use crate::tests::fake_d3d::describe;
 use crate::tests::fake_d3d::lock;
 use crate::tests::fake_d3d::viewport;
 use crate::tests::helpers::GameWindow;
+use crate::tests::helpers::desktop;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::primary_monitor;
@@ -172,12 +174,6 @@ fn expect_screen(d3d: &Direct3D, device: Option<&Device>, expected: (i32, i32)) 
     if let Some(device) = device {
         assert_eq!(device.display_modes(), [expected; 2], "GetDisplayMode");
     }
-}
-
-/// The size of the monitor that all of this happens on
-fn desktop() -> (i32, i32) {
-    let monitor = primary_monitor().1;
-    (monitor.right, monitor.bottom)
 }
 
 #[test]
@@ -1568,7 +1564,7 @@ fn hardware_cursor_is_put_where_the_game_wants_it() {
     let view = window::current().unwrap();
 
     // Somewhere else first, or the cursor may happen to be there already
-    unsafe { screen::set_cursor_pos(700, 500) };
+    unsafe { mouse::set_cursor_pos(700, 500) };
     let expected = view.to_screen(POINT { x: 100, y: 200 });
     let got = device.set_cursor_position(100, 200);
     assert_eq!(got, (expected.x, expected.y));

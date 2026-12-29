@@ -121,6 +121,12 @@ pub fn set_overlay_of_steam(open: bool) {
     IS_USING_MOUSE.store(answer as usize, Relaxed);
 }
 
+/// The size of the monitor that all of this happens on
+pub fn desktop() -> (i32, i32) {
+    let monitor = primary_monitor().1;
+    (monitor.right, monitor.bottom)
+}
+
 /// (left, top, right, bottom), because `RECT` can neither be compared nor printed
 pub fn edges(r: RECT) -> (i32, i32, i32, i32) {
     (r.left, r.top, r.right, r.bottom)
