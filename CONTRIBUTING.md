@@ -144,7 +144,7 @@ The editor checks the code for the target in `.cargo/config.toml`. So on Windows
 - `scripts/install_cargo_mutants.sh` — installs cargo-mutants for [this kind of code](#testing)
 - `docs/technical-overview.md` — how everything works and why
 - `docs/tested-games.md` — games that somebody has tried
-- `.github/` — CI, the release workflow, Dependabot, and the issue forms
+- `.github/` — CI, the release workflow, Dependabot, the issue forms, and who gets to review a pull request
 - `.vscode/` and `.prettierrc` — settings for the [editor](#editor)
 - `CLAUDE.md` — guidance for AI agents. The rules in there hold for people, too
 - `CHANGELOG.md` — release notes

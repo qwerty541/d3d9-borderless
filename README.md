@@ -1,6 +1,38 @@
-# d3d9-borderless
+# d3d9-borderless <!-- omit in toc -->
 
-[![check](https://github.com/qwerty541/d3d9-borderless/actions/workflows/check.yml/badge.svg)](https://github.com/qwerty541/d3d9-borderless/actions/workflows/check.yml)
+[![Release][release-badge]][release-url]
+[![Downloads][downloads-badge]][release-url]
+[![License][license-badge]][license-url]
+[![Workflow Status][workflow-badge]][workflow-url]
+[![Lines count][sloc-badge]][scc-repo-url]
+[![Cocomo][cocomo-badge]][scc-repo-url]
+
+[release-badge]: https://img.shields.io/github/v/release/qwerty541/d3d9-borderless
+[downloads-badge]: https://img.shields.io/github/downloads/qwerty541/d3d9-borderless/total
+[release-url]: https://github.com/qwerty541/d3d9-borderless/releases/latest
+[license-badge]: https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue
+[license-url]: #license
+[workflow-badge]: https://github.com/qwerty541/d3d9-borderless/actions/workflows/check.yml/badge.svg
+[workflow-url]: https://github.com/qwerty541/d3d9-borderless/actions/workflows/check.yml
+[sloc-badge]: https://sloc.xyz/github/qwerty541/d3d9-borderless/?badge-bg-color=2081C2
+[cocomo-badge]: https://sloc.xyz/github/qwerty541/d3d9-borderless/?badge-bg-color=2081C2&category=cocomo
+[scc-repo-url]: https://github.com/boyter/scc
+
+<details>
+<summary>Table of contents</summary>
+
+- [Description](#description)
+- [Installation](#installation)
+  - [Options](#options)
+- [Tested games](#tested-games)
+- [Troubleshooting](#troubleshooting)
+- [How it works](#how-it-works)
+- [Building and testing](#building-and-testing)
+- [License](#license)
+- [Contribution](#contribution)
+</details>
+
+## Description
 
 A `d3d9.dll` for old 32-bit Direct3D 9 games that insist on changing the display mode. The game runs in a borderless
 window that covers the whole monitor instead:
