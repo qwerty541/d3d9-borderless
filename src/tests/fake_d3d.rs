@@ -1,7 +1,8 @@
 //! A stand-in for Direct3D 9: COM objects that write down how they are called.
 //!
 //! A test plays the part of the game. It calls methods through the vtable and so gets into the
-//! replacements from `device.rs`, which call the methods below as if they were the real ones.
+//! replacements from `device.rs` and `release.rs`, which call the methods below as if they were the
+//! real ones.
 //!
 //! The objects keep the rules of Direct3D that are easy to break: everything has to be released
 //! before a reset and before the device goes, nothing may be used after that, a new render target

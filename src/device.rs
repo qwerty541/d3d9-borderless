@@ -183,6 +183,44 @@ struct Way {
 type Call<'a> =
     &'a dyn Fn(*mut PresentParams, Option<&View>) -> Result<Option<BackBuffer>, HRESULT>;
 
+fn log_request(name: &str, device: &Device) {
+    let asked = &device.asked;
+    let kind = if asked.windowed == 0 {
+        "fullscreen"
+    } else {
+        "windowed"
+    };
+    let rate = match asked.refresh_rate {
+        0 => String::new(),
+        rate => format!(" at {rate} Hz"),
+    };
+    crate::log!(
+        "{name}: {}x{}, {kind}{rate}, format {}, multisampling {}, window {:p}, focus {:#x}",
+        asked.width,
+        asked.height,
+        asked.format,
+        asked.multisample,
+        asked.window,
+        device.focus
+    );
+}
+
+/// The device gets a regular window. Only the one that draws into the borderless window, or the one that
+/// comes after it, may turn that window back into a regular one.
+unsafe fn leave_alone(device: &Device, params: &mut PresentParams) {
+    if has_a_say(device.object) {
+        crate::log!("a regular window, left alone (see {OPTION} in the README)");
+        owner::give_the_window_back();
+        return;
+    }
+    crate::log!("not the main device, left alone");
+    let view = window::current().filter(|view| view.manages(device.window()));
+    if let (Some(view), (0, 0)) = (view, (params.width, params.height)) {
+        // It should be as large as the window, but the window is larger than the game knows
+        (params.width, params.height) = (view.game.0 as u32, view.game.1 as u32);
+    }
+}
+
 /// Prepares the window and the parameters and makes the call, in more than one way if necessary
 unsafe fn with_borderless(
     name: &str,
@@ -191,39 +229,10 @@ unsafe fn with_borderless(
     call: Call,
 ) -> Result<Way, HRESULT> {
     let asked = device.asked;
-    crate::log!(
-        "{name}: {}x{}, {}{}, format {}, multisampling {}, window {:p}, focus {:#x}",
-        asked.width,
-        asked.height,
-        if asked.windowed == 0 {
-            "fullscreen"
-        } else {
-            "windowed"
-        },
-        match asked.refresh_rate {
-            0 => String::new(),
-            rate => format!(" at {rate} Hz"),
-        },
-        asked.format,
-        asked.multisample,
-        asked.window,
-        device.focus
-    );
+    log_request(name, device);
     let as_asked = move || call(params, None).map(|_| Way::default());
     let Some(cover) = cover_for(device) else {
-        // A regular window. Only the device that draws into the borderless window, or the one that
-        // comes after it, may turn that window back into a regular one.
-        if has_a_say(device.object) {
-            crate::log!("a regular window, left alone (see {OPTION} in the README)");
-            owner::give_the_window_back();
-        } else {
-            crate::log!("not the main device, left alone");
-            let view = window::current().filter(|view| view.manages(device.window()));
-            if let (Some(view), (0, 0)) = (view, (asked.width, asked.height)) {
-                // It should be as large as the window, but the window is larger than the game knows
-                ((*params).width, (*params).height) = (view.game.0 as u32, view.game.1 as u32);
-            }
-        }
+        leave_alone(device, &mut *params);
         return as_asked();
     };
     let Some(mut view) = enter(device, cover, false) else {

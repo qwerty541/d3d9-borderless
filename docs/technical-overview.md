@@ -126,7 +126,7 @@ which fixes are there.
 
 ## Replacing Windows functions
 
-*`iat.rs`, the replacements are in `screen.rs`*
+*`iat.rs` and `hooks.rs`. The replacements are in `screen.rs`, `mouse.rs`, `messages.rs` and `cursor.rs`*
 
 A call of a Windows function goes through the import address table (IAT) of the module that makes it: the loader fills
 the table with the addresses of the functions, and the code calls whatever is there. Writing another address into the
@@ -179,7 +179,7 @@ whose headers have been wiped, and an entry that cannot be written.
 
 ## Replacing Direct3D methods
 
-*`factory.rs`, `com.rs` and `device.rs`*
+*`factory.rs`, `com.rs`, `device.rs` and `release.rs`*
 
 A Direct3D object starts with a pointer to a table of its methods, the vtable. Two kinds of objects matter here:
 
@@ -333,6 +333,8 @@ Direct3D may refuse. Then there are more attempts, each worse than the one befor
 
 ### More than one device
 
+*`owner.rs`*
+
 A process can have several devices: a tiny one that the game or a library creates for its own needs, or a second one
 that plays a video. Exactly one device, the *owner*, draws into the borderless window. The rules are:
 
@@ -451,7 +453,7 @@ only gets to them by taking the first mode from the list that has the right size
 
 ## Windows on the monitor
 
-*`window.rs`*
+*`window.rs` and `view.rs`*
 
 ```text
 ┌─ root ───────────────────────────────────────────┐  root: the top-level window of the game,

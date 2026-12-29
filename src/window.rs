@@ -34,6 +34,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::LRESULT;
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::WPARAM;
 use windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH;
@@ -697,10 +698,57 @@ fn our_message() -> u32 {
 }
 
 /// The first few clicks are logged to show whether the coordinates are mapped correctly
-static CLICKS_LOGGED: AtomicU32 = AtomicU32::new(0);
+fn log_click(on_monitor: POINT, in_game: POINT) {
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    if LOGGED.fetch_add(1, Relaxed) < 10 {
+        crate::log!(
+            "click: monitor ({}, {}) -> game ({}, {}), the cursor of Windows is {}",
+            on_monitor.x,
+            on_monitor.y,
+            in_game.x,
+            in_game.y,
+            if cursor::is_visible() {
+                "visible"
+            } else {
+                "hidden"
+            }
+        );
+    }
+}
 
 /// Undocumented: the window is being minimised or restored
 const SWP_STATECHANGED: u32 = 0x8000;
+
+/// The game wants to move or to resize a window that covers the monitor. It stays where it is, but the
+/// game gets the size that it expects, and a regular window will need its place later.
+unsafe fn keep_in_place(view: View, hwnd: HWND, pos: &mut WINDOWPOS) {
+    if pos.flags & SWP_STATECHANGED != 0 {
+        return;
+    }
+    let m = view.monitor;
+    let (moves, resizes) = (pos.flags & SWP_NOMOVE == 0, pos.flags & SWP_NOSIZE == 0);
+    if resizes && covers(hwnd, m) {
+        if view.role == Role::Window && hwnd == view.root {
+            resize_window(view, (pos.cx, pos.cy));
+        }
+        // Nothing is going to change, but the game expects a new size
+        tell_size(hwnd, current().unwrap_or(view).game);
+    }
+    update(hwnd, |s| {
+        if moves {
+            s.place.corner = Some((pos.x, pos.y));
+        }
+        if resizes {
+            s.place.size = Some((pos.cx, pos.cy));
+        }
+    });
+    (pos.x, pos.y) = if hwnd == view.root {
+        (m.left, m.top)
+    } else {
+        (0, 0)
+    };
+    (pos.cx, pos.cy) = view.monitor_size();
+}
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: LPARAM) -> LRESULT {
     let Some(window) = subclassed(hwnd) else {
@@ -765,19 +813,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         WM_MOUSEFIRST..=WM_MOUSELAST if !steam::overlay_is_open() => {
             let p = messages::place_on_monitor(hwnd, msg, lp);
             let g = view.to_game(p);
-            if msg == WM_LBUTTONDOWN && CLICKS_LOGGED.fetch_add(1, Relaxed) < 10 {
-                crate::log!(
-                    "click: monitor ({}, {}) -> game ({}, {}), the cursor of Windows is {}",
-                    p.x,
-                    p.y,
-                    g.x,
-                    g.y,
-                    if cursor::is_visible() {
-                        "visible"
-                    } else {
-                        "hidden"
-                    }
-                );
+            if msg == WM_LBUTTONDOWN {
+                log_click(p, g);
             }
             lp = pack(g.x, g.y);
         }
@@ -800,31 +837,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, mut lp: 
         // Attempts to move or resize the window
         WM_WINDOWPOSCHANGING => {
             let result = pass(lp);
-            let pos = &mut *(lp as *mut WINDOWPOS);
-            if pos.flags & SWP_STATECHANGED == 0 {
-                let m = view.monitor;
-                if pos.flags & SWP_NOSIZE == 0 && covers(hwnd, m) {
-                    if view.role == Role::Window && hwnd == view.root {
-                        resize_window(view, (pos.cx, pos.cy));
-                    }
-                    // Nothing is going to change, but the game expects a new size
-                    tell_size(hwnd, current().unwrap_or(view).game);
-                }
-                update(hwnd, |s| {
-                    if pos.flags & SWP_NOMOVE == 0 {
-                        s.place.corner = Some((pos.x, pos.y));
-                    }
-                    if pos.flags & SWP_NOSIZE == 0 {
-                        s.place.size = Some((pos.cx, pos.cy));
-                    }
-                });
-                (pos.x, pos.y) = if hwnd == view.root {
-                    (m.left, m.top)
-                } else {
-                    (0, 0)
-                };
-                (pos.cx, pos.cy) = (m.right - m.left, m.bottom - m.top);
-            }
+            keep_in_place(view, hwnd, &mut *(lp as *mut WINDOWPOS));
             return result;
         }
         // Attempts to make the window topmost, which would keep it over every other program.
