@@ -5,6 +5,8 @@
 //!
 //! - `mode`: the current display mode, such as `1920x1080`;
 //! - `modes`: every mode that there has been since the last `modes`;
+//! - `switch 1280x1024`: changes the mode, as another game in fullscreen does, `switch back`: brings
+//!   the old one back;
 //! - `pixel X Y`: the color of a point on the monitor, such as `ff0000`;
 //! - `cursor`: where the cursor is;
 //! - `visible`: whether it is visible. Without a mouse Windows does not show it before the first
@@ -27,13 +29,19 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::thread::sleep;
 use std::time::Duration;
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
+use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
+use windows::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
+use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
+use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
 use windows::Win32::Graphics::Gdi::EnumDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::GetDC;
@@ -79,6 +87,23 @@ fn mode() -> String {
     };
     let _ = unsafe { EnumDisplaySettingsA(None, ENUM_CURRENT_SETTINGS, &mut mode) };
     format!("{}x{}", mode.dmPelsWidth, mode.dmPelsHeight)
+}
+
+/// Windows takes it back when this program ends, at the latest
+fn switch_mode(wanted: &str) -> Result<String> {
+    let mode = wanted.split_once('x').map(|(width, height)| DEVMODEA {
+        dmSize: size_of::<DEVMODEA>() as u16,
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+        dmPelsWidth: width.parse().expect("not a width"),
+        dmPelsHeight: height.parse().expect("not a height"),
+        ..Default::default()
+    });
+    let result =
+        unsafe { ChangeDisplaySettingsA(mode.as_ref().map(|mode| mode as _), CDS_FULLSCREEN) };
+    if result != DISP_CHANGE_SUCCESSFUL {
+        return Err(Error::new(E_FAIL, "this monitor does not have the mode"));
+    }
+    Ok(self::mode())
 }
 
 /// Windows tells every window about a new mode. Nobody has to look at the right moment, so a mode that
@@ -307,6 +332,7 @@ fn main() {
                 modes.drain(..last);
                 Ok(answer)
             }
+            "switch" => switch_mode(words[1]),
             "pixel" => Ok(pixel(number(1), number(2))),
             "cursor" => cursor(),
             "visible" => is_cursor_visible(),

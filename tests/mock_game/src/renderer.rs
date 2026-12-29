@@ -368,6 +368,25 @@ extern "system" fn set_device(
     })
 }
 
+/// The device was lost, and may come back now
+const D3DERR_DEVICENOTRESET: HRESULT = HRESULT(0x8876_0869_u32 as i32);
+
+/// Whether the device is lost. That happens if another program has changed the display mode. Then every
+/// game has to wait until the device may come back, and to reset it.
+#[unsafe(no_mangle)]
+extern "system" fn bring_back() -> HRESULT {
+    with_renderer(|renderer| {
+        match unsafe { renderer.device().TestCooperativeLevel() } {
+            Err(error) if error.code() == D3DERR_DEVICENOTRESET => {}
+            other => return other,
+        }
+        let device = renderer.device().clone();
+        unsafe { device.Reset(&mut renderer.params)? };
+        println!("the device is back");
+        renderer.look_around()
+    })
+}
+
 /// Creates one more device, 8x8 and without a window, and keeps it
 #[unsafe(no_mangle)]
 extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {

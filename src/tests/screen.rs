@@ -423,6 +423,8 @@ fn mode_without_a_size_keeps_the_last_one() {
     unsafe {
         change_display_settings_a(&mode_a(1024, 768), CDS_FULLSCREEN);
         change_display_settings_a(&mode_a(0, 0), CDS_FULLSCREEN);
+        change_display_settings_a(&mode_a(800, 0), CDS_FULLSCREEN);
+        change_display_settings_a(&mode_a(0, 600), CDS_FULLSCREEN);
         change_display_settings_a(&depth, CDS_FULLSCREEN);
     }
     assert_eq!(screen::game_mode(), Some((1024, 768)));

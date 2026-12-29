@@ -133,6 +133,7 @@ renderer! {
     fn play_video(HWND, HWND, u32, u32, bool) -> HRESULT;
     fn adopt_habit(PCSTR) -> bool;
     fn change_mode(&DEVMODEA) -> i32;
+    fn bring_back() -> HRESULT;
     fn draw(i32, i32, i32) -> HRESULT;
     fn look(HWND);
     fn release() -> u32;
@@ -403,7 +404,10 @@ fn draw_frame() -> HRESULT {
         (renderer().move_hardware_cursor)(p.x, p.y);
     }
     let (w, h) = picture_size();
-    let result = (renderer().draw)(w, h, bar_width());
+    let mut result = (renderer().draw)(w, h, bar_width());
+    if result.is_err() {
+        result = (renderer().bring_back)();
+    }
     if !HURRY.load(Relaxed) {
         sleep(Duration::from_millis(10));
     }
@@ -411,11 +415,14 @@ fn draw_frame() -> HRESULT {
 }
 
 /// Everything that games may import from `d3d9.dll`
-const EXPORTS: [&str; 11] = [
+const EXPORTS: [&str; 14] = [
     "Direct3DCreate9",
     "Direct3DCreate9Ex",
     "Direct3DShaderValidatorCreate9",
+    "DebugSetLevel",
     "DebugSetMute",
+    "PSGPError",
+    "PSGPSampleTexture",
     "D3DPERF_BeginEvent",
     "D3DPERF_EndEvent",
     "D3DPERF_GetStatus",

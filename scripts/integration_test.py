@@ -180,6 +180,9 @@ class Desktop:
 
     def __init__(self, start, folder):
         self.observer = start([os.path.join(folder, "observer.exe")], stderr=subprocess.DEVNULL)
+        self.look_at_mode()
+
+    def look_at_mode(self):
         self.mode = self.ask("mode")
         self.width, self.height = (int(n) for n in self.mode.split("x"))
 
@@ -311,8 +314,9 @@ class Game:
         log = self.log()
         steps = [found[1] for found in self.find(r"step ([\w-]+)")]
         devices = sum(steps.count(name) for name in ("device", "tiny-device", "video"))
+        resets = steps.count("reset") + len(self.find("the device is back"))
         for line, expected in ((r"CreateDevice: \d+x\d+, ", devices),
-                               (r"Reset: \d+x\d+, ", steps.count("reset")),
+                               (r"Reset: \d+x\d+, ", resets),
                                (r"the device is gone$", devices)):
             count = len(re.findall(r"\] " + line, log, re.MULTILINE))
             if count != expected:
@@ -863,6 +867,24 @@ class Test:
             desktop.ask("return")
             check_picture(case, game, desktop, size)
 
+    def test_another_game(self):
+        """Another game changes the display mode, and later it ends. Direct3D takes the device away
+        both times, so the game resets it. The DLL must not bring the old mode back, but has to get
+        along with what there is. In Wine a device in a window does not mind."""
+        case = "another game changes the mode"
+        if not WINDOWS or not self.wanted(case):
+            return
+        desktop, size = self.desktop, (1024, 768)
+        modes = [desktop.mode, "1280x1024", desktop.mode]
+        with self.game(case, "window=1024x768 renderer device=fullscreen:1024x768",
+                       modes=modes) as game:
+            check_picture(case, game, desktop, size)
+            for mode in ("1280x1024", "back"):
+                with game.answer(case, "the device is back", f"the mode {mode}"):
+                    desktop.ask("switch", mode)
+                desktop.look_at_mode()
+                check_picture(case, game, desktop, size)
+
     def test_regular_window(self):
         """Without the option, a game that wants a window gets a window, as if the DLL were not
         there."""
@@ -918,6 +940,7 @@ def main():
             test.test_state_blocks()
             test.test_hardware_cursor()
             test.test_switching_to_another_window()
+            test.test_another_game()
             test.test_regular_window()
             desktop.close()
     if not test.passed:
