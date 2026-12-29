@@ -1,6 +1,6 @@
 //! The messages of the mouse, on their way to the game and back.
 //!
-//! A message tells where the mouse is, and `window::window_proc` puts it on the screen of the game
+//! A message tells where the mouse is, and `subclass::window_proc` puts it on the screen of the game
 //! before the window procedure of the game gets it. But a game does not have to wait for that. Many
 //! have a loop that takes the messages out of the queue, and some of them look at the mouse right
 //! there. So a message changes as soon as the game takes it out of the queue, and changes back when it

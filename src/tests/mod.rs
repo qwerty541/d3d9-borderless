@@ -30,6 +30,7 @@ mod owner;
 mod release;
 mod screen;
 mod steam;
+mod subclass;
 pub mod time;
 mod view;
 mod window;

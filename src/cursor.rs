@@ -9,6 +9,7 @@
 //! remembers what the game has done, and does it again after the overlay is closed.
 
 use crate::steam;
+use crate::subclass;
 use crate::window;
 use std::cell::Cell;
 use std::ptr::null_mut;
@@ -105,7 +106,7 @@ unsafe fn remember_class_cursor(hwnd: HWND, index: GET_CLASS_LONG_INDEX, value: 
         log_call(format_args!(
             "SetClassLong: the class of window {hwnd:p} gets cursor {value:#x}"
         ));
-        window::set_class_cursor(hwnd, value as u32);
+        subclass::set_class_cursor(hwnd, value as u32);
     }
 }
 
@@ -113,7 +114,7 @@ unsafe fn remember_class_cursor(hwnd: HWND, index: GET_CLASS_LONG_INDEX, value: 
 /// window, after the overlay has been closed.
 pub unsafe fn put_back(hwnd: HWND) {
     let arrow = user32::GetClassLongW(hwnd, GCL_HCURSOR) as HCURSOR;
-    if window::put_class_cursors_back() {
+    if subclass::put_class_cursors_back() {
         crate::log!("the overlay has left cursor {arrow:p} in the window class, taking it away");
         if let Some(shape) = SHAPE.get().filter(|_| user32::GetCursor() == arrow) {
             user32::SetCursor(shape);

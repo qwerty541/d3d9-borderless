@@ -1,6 +1,7 @@
 //! What a game finds in a message that it takes out of the queue, and what becomes of the message then.
 
 use crate::messages;
+use crate::subclass;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::set_overlay_of_steam;
@@ -110,7 +111,7 @@ fn messages_get_to_the_window_as_the_game_knows_them() {
         // The coordinates of a window and those of the screen are not the same if the monitor is not the
         // first one. There is only one here, so the window gets to another place.
         let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-        window::unnoticed(|| unsafe { SetWindowPos(game.0, null_mut(), 50, 70, 0, 0, flags) });
+        subclass::unnoticed(|| unsafe { SetWindowPos(game.0, null_mut(), 50, 70, 0, 0, flags) });
         let take = |msg| {
             let mut found = MSG::default();
             unsafe { (functions.peek)(&mut found, game.0, msg, msg, PM_REMOVE) };

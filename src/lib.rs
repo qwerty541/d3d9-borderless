@@ -22,6 +22,7 @@
 //!
 //! The rest:
 //! - `window`: the borderless window;
+//! - `subclass`: our window procedure in front of that of the game;
 //! - `view`: the mapping between the monitor and the screen of the game;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
@@ -53,6 +54,7 @@ mod owner;
 mod release;
 mod screen;
 mod steam;
+mod subclass;
 #[cfg(test)]
 mod tests;
 mod view;

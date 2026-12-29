@@ -1,5 +1,6 @@
 //! The display mode, the screen and the window as the game sees them.
 
+use crate::subclass;
 use crate::view;
 use crate::window;
 use std::ffi::c_void;
@@ -425,7 +426,7 @@ pub unsafe extern "system" fn get_client_rect(hwnd: HWND, rect: *mut RECT) -> BO
 pub unsafe extern "system" fn get_window_rect(hwnd: HWND, rect: *mut RECT) -> BOOL {
     match window::current() {
         Some(view) if view.manages(hwnd) => {
-            *rect = window::window_rect(view, hwnd);
+            *rect = subclass::window_rect(view, hwnd);
             1
         }
         _ => show_desktop(hwnd, user32::GetWindowRect(hwnd, rect), rect),
@@ -440,7 +441,7 @@ pub unsafe extern "system" fn get_window_placement(
     let ok = user32::GetWindowPlacement(hwnd, placement);
     let view = window::current().filter(|view| view.manages(hwnd));
     if let (true, Some(view)) = (ok != 0, view) {
-        (*placement).rcNormalPosition = window::window_rect(view, hwnd);
+        (*placement).rcNormalPosition = subclass::window_rect(view, hwnd);
     }
     ok
 }
@@ -464,10 +465,11 @@ pub unsafe extern "system" fn get_window_long_w(hwnd: HWND, index: WINDOW_LONG_P
 /// A game that is about to resize its window asks for the style, to know how large the frame is. The
 /// procedure is that of the game, although ours is in front of it.
 fn window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, unicode: bool, real: i32) -> i32 {
-    match (window::current(), index) {
-        (_, GWL_WNDPROC) => window::procedure(hwnd, unicode).unwrap_or(real),
-        (Some(view), GWL_STYLE) => window::style(view, hwnd, real as u32) as i32,
-        (Some(view), GWL_EXSTYLE) => window::ex_style(view, hwnd, real as u32) as i32,
+    let framed = || window::current().and_then(|view| subclass::with_a_frame(view, hwnd));
+    match index {
+        GWL_WNDPROC => subclass::procedure(hwnd, unicode).unwrap_or(real),
+        GWL_STYLE => framed().map_or(real, |window| window.style(real as u32) as i32),
+        GWL_EXSTYLE => framed().map_or(real, |window| window.ex_style(real as u32) as i32),
         _ => real,
     }
 }
@@ -478,7 +480,7 @@ pub unsafe extern "system" fn set_window_long_a(
     value: i32,
 ) -> i32 {
     let before = get_window_long_a(hwnd, index);
-    if index == GWL_WNDPROC && window::change_procedure(hwnd, false, value) {
+    if index == GWL_WNDPROC && subclass::change_procedure(hwnd, false, value) {
         return before;
     }
     value_before(index, before, || user32::SetWindowLongA(hwnd, index, value))
@@ -490,7 +492,7 @@ pub unsafe extern "system" fn set_window_long_w(
     value: i32,
 ) -> i32 {
     let before = get_window_long_w(hwnd, index);
-    if index == GWL_WNDPROC && window::change_procedure(hwnd, true, value) {
+    if index == GWL_WNDPROC && subclass::change_procedure(hwnd, true, value) {
         return before;
     }
     value_before(index, before, || user32::SetWindowLongW(hwnd, index, value))

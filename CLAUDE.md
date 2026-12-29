@@ -61,7 +61,8 @@ changes.
 | [src/release.rs](src/release.rs) | The last reference to a device, which overlays hold as well |
 | [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
 | [src/clock.rs](src/clock.rs) | The monitor as a clock: the game waits for it after a frame, and not Direct3D before it |
-| [src/window.rs](src/window.rs) | The borderless window and its window procedure |
+| [src/window.rs](src/window.rs) | The borderless window: where everything is, and how it gets there |
+| [src/subclass.rs](src/subclass.rs) | Our window procedure in front of that of the game, and what is known about its windows |
 | [src/view.rs](src/view.rs) | The mapping of coordinates between the monitor and the screen of the game (`View`) |
 | [src/messages.rs](src/messages.rs) | The messages of the mouse in the loop of the game, before its window gets them |
 | [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
