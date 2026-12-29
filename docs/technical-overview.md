@@ -438,7 +438,14 @@ second from 60. If more than 5 of 100 pictures are lost, the game goes by the ti
 
 A game that asks for `IMMEDIATE` by itself does not want to wait, and nobody does. Others want each of their frames to
 stay for up to four pictures, and may be too fast without that. Direct3D cannot do it in a window, but the DLL waits for
-as many as the game wants.
+as many as the game wants, or for the time that they take.
+
+A display mode has a refresh rate as well. If a game asks for 1024x768 at 60 Hz, the monitor would show 60 pictures per
+second without this DLL, and many old games go by that. On a monitor with 144 Hz they would be more than twice as fast.
+So if the monitor is faster than the mode that the game has asked for, the game waits longer: for every second picture,
+for example, if that comes out even, or else by the time. Rates below 50 Hz do not count. They are for films, and a game
+only gets to them by taking the first mode from the list that has the right size.
+
 
 ## Windows on the monitor
 
@@ -567,7 +574,8 @@ with those that the same game gets without the DLL.
 | Device | Windowed | As requested | As requested |
 
 The display mode is the one that a fullscreen device has brought along, for as long as this device is there, or else the
-one that the game has set with `ChangeDisplaySettings`.
+one that the game has set with `ChangeDisplaySettings`. If the game has asked for a refresh rate, that belongs to it, but
+nobody makes a monitor faster than it is.
 
 The messages come as on a real screen, too, although nothing has changed there: `WM_DISPLAYCHANGE` before
 `ChangeDisplaySettings`, `CreateDevice` or `Reset` returns, and before the last `Release` does, because the mode ends
@@ -692,8 +700,8 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
   window. Such a video keeps its size and is in the upper left corner of the monitor.
 - The brightness that a game sets with `SetGammaRamp` has no effect, as in any other window.
 - A function pointer that a game got before the DLL was loaded leads to the real function.
-- If the DLL cannot [wait for the monitor](#in-step-with-the-monitor) itself, a game that wants its frames to stay for
-  more than one picture is too fast. In Wine it is always like that.
+- A game that leaves the refresh rate to Windows gets that of the monitor. Without the DLL it would most likely be 60 Hz,
+  so a game that relies on that is too fast on a faster monitor.
 - The rectangles that a game passes to `Present` are ignored, and additional swap chains are not handled.
 - A device for several monitors at once (`D3DCREATE_ADAPTERGROUP_DEVICE`) is left alone and runs in regular fullscreen.
 - `Direct3DCreate9Ex` is passed through, so games that use Direct3D 9Ex are not affected at all.

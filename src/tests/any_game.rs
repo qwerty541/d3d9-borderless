@@ -12,8 +12,9 @@ use crate::d3d9::device::create_render_target;
 use crate::d3d9::device::stretch_rect;
 use crate::device::EXPAND_WINDOWS;
 use crate::screen;
+use crate::tests::clock::RATE;
 use crate::tests::device::fullscreen;
-use crate::tests::device::request_mode;
+use crate::tests::device::request_mode_at;
 use crate::tests::device::windowed;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
@@ -29,6 +30,7 @@ use crate::tests::helpers::for_any;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::start_over;
 use crate::tests::helpers::window_rect;
+use crate::tests::screen::refresh_rates_of_the_screen;
 use crate::tests::screen::sizes_of_the_screen;
 use crate::window;
 use proptest::collection::vec;
@@ -56,6 +58,9 @@ use windows_sys::core::HRESULT;
 
 type Size = (u32, u32);
 
+/// A size and a refresh rate. Zero stands for whatever Windows likes best.
+type Mode = (Size, u32);
+
 const R5G6B5: u32 = 23;
 
 /// What the frames should go to
@@ -72,6 +77,8 @@ enum Target {
 struct Wish {
     fullscreen: bool,
     size: Size,
+    /// Only a fullscreen device may have one
+    rate: u32,
     format: u32,
     samples: u32,
     back_buffers: u32,
@@ -85,7 +92,7 @@ struct Wish {
 #[derive(Clone, Debug)]
 enum Step {
     /// ChangeDisplaySettings, or the mode of the desktop again
-    Mode(Option<Size>),
+    Mode(Option<Mode>),
     /// The old device goes first
     CreateDevice(Wish),
     Reset(Wish),
@@ -146,6 +153,10 @@ fn any_size() -> impl Strategy<Value = Size> {
     select(vec![(640, 480), (800, 600), (1152, 864), (1280, 720)])
 }
 
+fn any_rate() -> impl Strategy<Value = u32> {
+    select(vec![0, RATE / 2, RATE * 2 / 3, RATE, RATE * 2])
+}
+
 fn any_wish() -> impl Strategy<Value = Wish> {
     let size = prop_oneof![4 => any_size(), 1 => Just((0, 0))];
     let refusals = prop_oneof![
@@ -158,6 +169,7 @@ fn any_wish() -> impl Strategy<Value = Wish> {
         select(vec![0, 4]),
         0..4u32,
         select(vec![0, 1, 2, 4, 8, 0x8000_0000]),
+        any_rate(),
     );
     let target = select(vec![
         Target::Nothing,
@@ -166,7 +178,7 @@ fn any_wish() -> impl Strategy<Value = Wish> {
     ]);
     (any::<[bool; 2]>(), size, numbers, target, refusals).prop_map(
         |([fullscreen, depth], size, numbers, target, refusals)| {
-            let (format, samples, back_buffers, interval) = numbers;
+            let (format, samples, back_buffers, interval, rate) = numbers;
             Wish {
                 fullscreen,
                 // Direct3D does not let a fullscreen device do without them
@@ -175,6 +187,7 @@ fn any_wish() -> impl Strategy<Value = Wish> {
                 } else {
                     size
                 },
+                rate: if fullscreen { rate } else { 0 },
                 format: if fullscreen {
                     format.max(X8R8G8B8)
                 } else {
@@ -193,7 +206,7 @@ fn any_wish() -> impl Strategy<Value = Wish> {
 
 fn any_step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        2 => any_size().prop_map(|size| Step::Mode(Some(size))),
+        2 => (any_size(), any_rate()).prop_map(|mode| Step::Mode(Some(mode))),
         1 => Just(Step::Mode(None)),
         3 => any_wish().prop_map(Step::CreateDevice),
         4 => any_wish().prop_map(Step::Reset),
@@ -235,14 +248,15 @@ struct Game {
     /// Whether the format may be another one, because Direct3D has refused too much
     any_format: bool,
     /// The display modes that the game and its fullscreen device have asked for
-    mode: Option<Size>,
-    mode_of_device: Option<Size>,
+    mode: Option<Mode>,
+    mode_of_device: Option<Mode>,
     tiny: Vec<Device>,
     video: Option<Video>,
     /// Whether the screen may belong to a video. The main device gets it back with a frame.
     may_be_video: bool,
-    /// The size of the picture, and whether the device is a fullscreen one, if it covers the monitor
-    cover: Option<(Size, bool)>,
+    /// The size of the picture and the refresh rate, and whether the device is a fullscreen one, if it
+    /// covers the monitor
+    cover: Option<(Mode, bool)>,
     /// How many objects the game has loaded
     loaded: u32,
     is_loading: bool,
@@ -299,6 +313,7 @@ impl Game {
             multisample: wish.samples,
             auto_depth_stencil: wish.depth.into(),
             interval: wish.interval,
+            refresh_rate: wish.rate,
             ..kind(width, height, window)
         }
     }
@@ -342,7 +357,7 @@ impl Game {
         match step {
             Step::Mode(mode) => {
                 match *mode {
-                    Some((w, h)) => request_mode(w, h),
+                    Some(((w, h), rate)) => request_mode_at(w, h, rate),
                     None => _ = unsafe { screen::change_display_settings_a(null(), 0) },
                 }
                 (self.mode, self.mode_of_device) = (*mode, None);
@@ -489,18 +504,17 @@ impl Game {
         let video = self.video.as_ref();
         let is_playing = video.is_some_and(|video| window::is_visible(video.window.0));
         let target = self.target(&self.expected.unwrap());
-        if let Some((size, fullscreen)) = self.cover
+        if let Some((mode, fullscreen)) = self.cover
             && self.may_be_video
             && !is_playing
             && window::is_visible(target)
         {
             let view = window::current().expect("no borderless window");
-            assert_eq!(
-                (view.target, view.game),
-                (target, (size.0 as i32, size.1 as i32))
-            );
+            let (width, height) = mode.0;
+            assert_eq!(view.target, target);
+            assert_eq!(view.game, (width as i32, height as i32));
             self.may_be_video = false;
-            self.mode_of_device = fullscreen.then_some(size);
+            self.mode_of_device = fullscreen.then_some(mode);
         }
     }
 
@@ -519,8 +533,9 @@ impl Game {
         let target = self.target(&params);
         let is_borderless = window::current().is_some_and(|view| view.target == target);
         assert!(!wish.fullscreen || is_borderless || wish.refusals.len() >= 2);
-        self.mode_of_device = (wish.fullscreen && is_borderless).then_some(size);
-        self.cover = is_borderless.then_some((size, wish.fullscreen));
+        let mode = (size, wish.rate);
+        self.mode_of_device = (wish.fullscreen && is_borderless).then_some(mode);
+        self.cover = is_borderless.then_some((mode, wish.fullscreen));
     }
 
     /// The parameters after the call: as before, with the values that Direct3D has filled in
@@ -565,13 +580,21 @@ impl Game {
     fn check_screen(&self) {
         let monitor = primary_monitor().1;
         let mode = self.mode_of_device.or(self.mode);
-        let mode = mode.unwrap_or(desktop_size());
+        let (mode, rate) = mode.unwrap_or((desktop_size(), 0));
         for (function, size) in sizes_of_the_screen() {
             assert_eq!(size, (mode.0 as i32, mode.1 as i32), "{function}");
         }
+        // A monitor cannot be faster than it is
+        let expected_rate = |real: u32| if rate == 0 { real } else { rate.min(real) };
+        for (function, found, real) in refresh_rates_of_the_screen() {
+            assert_eq!(found, expected_rate(real), "{function}");
+        }
+        let rate = expected_rate(RATE);
         assert_eq!(self.d3d.display_mode(), mode, "GetAdapterDisplayMode");
+        assert_eq!(self.d3d.refresh_rate(), rate, "GetAdapterDisplayMode");
         if let (Some(device), Some(_)) = (&self.device, self.expected) {
             assert_eq!(device.display_modes(), [mode; 2], "GetDisplayMode");
+            assert_eq!(device.refresh_rates(), [rate; 2], "GetDisplayMode");
         }
 
         let real = window_rect(self.window.0);

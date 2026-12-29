@@ -21,11 +21,12 @@ use crate::d3d9::SurfaceDesc;
 use crate::d3d9::Viewport;
 use crate::d3d9::Z_ENABLE;
 use crate::factory;
+use crate::tests::clock::RATE;
+use crate::tests::clock::every_picture;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
-use crate::tests::time::sleep;
 use crate::window;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -41,7 +42,6 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::thread;
-use std::time::Duration;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::NTSTATUS;
@@ -362,10 +362,9 @@ fn desc_of(surface: Object) -> SurfaceDesc {
 }
 
 /// Stands in for the function that waits for the monitor
-pub unsafe extern "system" fn wait(_: *const D3DKMT_WAITFORVERTICALBLANKEVENT) -> NTSTATUS {
+pub unsafe extern "system" fn wait(output: *const D3DKMT_WAITFORVERTICALBLANKEVENT) -> NTSTATUS {
     write_down(null_mut(), Call::Wait);
-    sleep(Duration::from_millis(1));
-    0
+    every_picture(output)
 }
 
 /// Ends the whole run: a panic cannot leave a method of Direct3D, and Wine would wait for a debugger
@@ -547,7 +546,7 @@ unsafe extern "system" fn get_adapter_display_mode(
     *out = DisplayMode {
         width,
         height,
-        refresh_rate: 60,
+        refresh_rate: RATE,
         format: X8R8G8B8,
     };
     0
@@ -1070,6 +1069,15 @@ impl Direct3D {
 
     /// The display mode of the first monitor
     pub fn display_mode(&self) -> (u32, u32) {
+        let mode = self.mode();
+        (mode.width, mode.height)
+    }
+
+    pub fn refresh_rate(&self) -> u32 {
+        self.mode().refresh_rate
+    }
+
+    fn mode(&self) -> DisplayMode {
         let mut mode = DisplayMode::default();
         let get = || unsafe {
             call!(direct3d::get_adapter_display_mode(
@@ -1079,7 +1087,7 @@ impl Direct3D {
             ))
         };
         assert_eq!({ get }(), 0);
-        (mode.width, mode.height)
+        mode
     }
 
     pub fn create_device(
@@ -1278,6 +1286,14 @@ impl Device {
 
     /// The display mode as the device tells it, and then its swap chain
     pub fn display_modes(&self) -> [(u32, u32); 2] {
+        self.modes().map(|mode| (mode.width, mode.height))
+    }
+
+    pub fn refresh_rates(&self) -> [u32; 2] {
+        self.modes().map(|mode| mode.refresh_rate)
+    }
+
+    fn modes(&self) -> [DisplayMode; 2] {
         let [mut of_device, mut of_chain] = [DisplayMode::default(); 2];
         unsafe {
             let hr = call!(device::get_display_mode(self.0, 0, &mut of_device));
@@ -1287,7 +1303,7 @@ impl Device {
             let hr = call!(swap_chain::get_display_mode(chain, &mut of_chain));
             assert_eq!(hr, 0);
         });
-        [of_device, of_chain].map(|mode| (mode.width, mode.height))
+        [of_device, of_chain]
     }
 
     /// A picture of the screen, as games take it for their saves. The game creates a surface of this

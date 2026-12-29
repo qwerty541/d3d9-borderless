@@ -11,10 +11,12 @@
 //!   the game has loaded. `windows` instead of `game` means the one of Windows, `both` means both.
 //!   `slots` instead of `jumps` is another way to replace methods (see overlay.rs);
 //! - `mode=1024x768` calls ChangeDisplaySettings, `dynamic-mode=` looks the function up by name,
-//!   `plugin-mode=` loads one more plug-in and leaves the call to it;
+//!   `plugin-mode=` loads one more plug-in and leaves the call to it. `mode=1024x768@50` also asks for
+//!   a refresh rate;
 //! - `resize=1280x720` resizes the main window, `topmost` puts it over all others;
 //! - `device=fullscreen:1024x768` or `device=windowed:1024x768` creates the device, `:4` at the end
-//!   asks for multisampling; `reset=` takes the same values;
+//!   asks for multisampling, and `fullscreen:1024x768@50` for a refresh rate; `reset=` takes the same
+//!   values;
 //! - `tiny-device` creates one more device, as some games do for their own needs;
 //! - `video=fullscreen:1024x768` or `video=windowed:1024x768` plays a short video with a device and a
 //!   child window of its own, as some libraries do;
@@ -65,6 +67,7 @@ use windows::Win32::Graphics::Gdi::CDS_TYPE;
 use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::DISP_CHANGE;
+use windows::Win32::Graphics::Gdi::DM_DISPLAYFREQUENCY;
 use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
@@ -78,6 +81,7 @@ use windows::Win32::Graphics::Gdi::MONITORINFO;
 use windows::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
 use windows::Win32::Graphics::Gdi::VERTRES;
+use windows::Win32::Graphics::Gdi::VREFRESH;
 use windows::Win32::Media::timeGetTime;
 use windows::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows::Win32::System::LibraryLoader::GetProcAddress;
@@ -116,7 +120,7 @@ macro_rules! renderer {
 }
 
 renderer! {
-    fn set_device(HWND, HWND, u32, u32, bool, i32, bool) -> HRESULT;
+    fn set_device(HWND, HWND, &DEVMODEA, bool, i32, bool) -> HRESULT;
     fn count_adapters() -> u32;
     fn create_tiny_device(HWND) -> HRESULT;
     fn play_video(HWND, HWND, u32, u32, bool) -> HRESULT;
@@ -316,13 +320,23 @@ fn size(value: &str) -> (i32, i32) {
     )
 }
 
+/// The refresh rate is zero if the game does not care
 fn devmode(value: &str) -> DEVMODEA {
+    let (value, rate) = match value.split_once('@') {
+        Some((value, rate)) => (value, rate.parse().expect("not a refresh rate")),
+        None => (value, 0),
+    };
     let (w, h) = size(value);
+    let mut fields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    if rate != 0 {
+        fields |= DM_DISPLAYFREQUENCY;
+    }
     DEVMODEA {
         dmSize: size_of::<DEVMODEA>() as u16,
-        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+        dmFields: fields,
         dmPelsWidth: w as u32,
         dmPelsHeight: h as u32,
+        dmDisplayFrequency: rate,
         ..Default::default()
     }
 }
@@ -338,29 +352,32 @@ fn change_mode_by_name(mode: &DEVMODEA) -> DISP_CHANGE {
 
 /// `fullscreen:1024x768` or `windowed:1024x768:4`: whether it is a windowed device, how large it is,
 /// and the number of samples
-fn parse_device(value: &str) -> (bool, (i32, i32), i32) {
+/// Whether it is a windowed one, the size with the refresh rate, and the number of samples
+fn parse_device(value: &str) -> (bool, DEVMODEA, i32) {
     let mut parts = value.split(':');
     let windowed = parts.next() == Some("windowed");
-    let size = size(parts.next().expect("a device needs a size"));
+    let mode = devmode(parts.next().expect("a device needs a size"));
     let samples = parts.next().map_or(0, |n| n.parse().expect("not a number"));
-    (windowed, size, samples)
+    (windowed, mode, samples)
 }
 
 fn play_video(value: &str) -> HRESULT {
-    let (windowed, (w, h), _) = parse_device(value);
-    let window = create_window(Some(main_window()), WS_CHILD, (w, h));
-    let result = (renderer().play_video)(main_window(), window, w as u32, h as u32, windowed);
+    let (windowed, mode, _) = parse_device(value);
+    let (w, h) = (mode.dmPelsWidth, mode.dmPelsHeight);
+    let window = create_window(Some(main_window()), WS_CHILD, (w as i32, h as i32));
+    let result = (renderer().play_video)(main_window(), window, w, h, windowed);
     unsafe { DestroyWindow(window) }.unwrap();
     result
 }
 
 fn set_device(value: &str, reset: bool) -> HRESULT {
-    let (windowed, (w, h), samples) = parse_device(value);
-    if (w, h) != (0, 0) {
-        set_picture_size((w, h));
+    let (windowed, mode, samples) = parse_device(value);
+    let size = (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32);
+    if size != (0, 0) {
+        set_picture_size(size);
     }
     let (focus, window) = (main_window(), target_window());
-    (renderer().set_device)(focus, window, w as u32, h as u32, windowed, samples, reset)
+    (renderer().set_device)(focus, window, &mode, windowed, samples, reset)
 }
 
 fn draw_frame() -> HRESULT {
@@ -545,6 +562,8 @@ fn look() {
         let dc = GetDC(None);
         let caps = [HORZRES, VERTRES, BITSPIXEL].map(|index| GetDeviceCaps(Some(dc), index));
         println!("sees caps {caps:?}");
+        println!("sees {} Hz", mode.dmDisplayFrequency);
+        println!("sees {} Hz", GetDeviceCaps(Some(dc), VREFRESH));
         ReleaseDC(None, dc);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,

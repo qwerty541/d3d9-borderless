@@ -35,6 +35,7 @@ use crate::d3d9::swap_chain as real_chain;
 use crate::d3d9::unknown;
 use crate::iat;
 use crate::screen;
+use crate::screen::Mode;
 use crate::steam;
 use crate::window;
 use crate::window::Role;
@@ -82,15 +83,15 @@ struct Device {
 /// How a device covers the monitor
 #[derive(Clone, Copy)]
 struct Cover {
-    /// The size of the screen in the eyes of the game
-    game: (i32, i32),
+    /// The screen in the eyes of the game
+    game: Mode,
     /// What the window is to the game
     role: Role,
 }
 
 impl Cover {
     /// The display mode that the device has brought along, in the eyes of the game
-    fn mode(self) -> Option<(i32, i32)> {
+    fn mode(self) -> Option<Mode> {
         (self.role == Role::Fullscreen).then_some(self.game)
     }
 }
@@ -230,7 +231,8 @@ unsafe fn cover_for(device: &Device) -> Option<Cover> {
         } else {
             Role::Screen
         };
-        return Some(Cover { game: size, role });
+        let game = Mode::new(size, asked.refresh_rate);
+        return Some(Cover { game, role });
     }
 
     // A window next to the borderless one must not take the screen away from it
@@ -241,14 +243,20 @@ unsafe fn cover_for(device: &Device) -> Option<Cover> {
         size => size,
     };
     (EXPAND_WINDOWS.load(Relaxed) && free && is_large(size)).then_some(Cover {
-        game: size,
+        game: Mode::new(size, 0),
         role: Role::Window,
     })
 }
 
 unsafe fn enter(device: &Device, cover: Cover, stretched: bool) -> Option<View> {
     let Cover { game, role } = cover;
-    window::enter(device.window(), device.monitor(), game, role, stretched)
+    window::enter(
+        device.window(),
+        device.monitor(),
+        game.size,
+        role,
+        stretched,
+    )
 }
 
 /// The parameters of a windowed device with a back buffer of this size, for a game that has asked for
@@ -304,13 +312,17 @@ unsafe fn with_borderless(
 ) -> Result<Way, HRESULT> {
     let asked = device.asked;
     crate::log!(
-        "{name}: {}x{}, {}, format {}, multisampling {}, window {:p}, focus {:#x}",
+        "{name}: {}x{}, {}{}, format {}, multisampling {}, window {:p}, focus {:#x}",
         asked.width,
         asked.height,
         if asked.windowed == 0 {
             "fullscreen"
         } else {
             "windowed"
+        },
+        match asked.refresh_rate {
+            0 => String::new(),
+            rate => format!(" at {rate} Hz"),
         },
         asked.format,
         asked.multisample,
@@ -338,13 +350,11 @@ unsafe fn with_borderless(
     let Some(mut view) = enter(device, cover, false) else {
         return as_asked();
     };
-    let game = cover.game;
+    let game = cover.game.size;
     // Waiting is up to us if the game wants to wait at all
-    let clock = (asked.interval != INTERVAL_IMMEDIATE)
-        .then(|| Clock::of(device.monitor()))
-        .flatten();
+    let clock = (asked.interval != INTERVAL_IMMEDIATE).then(|| Clock::of(device.monitor()));
     let interval = |ours: PresentParams| PresentParams {
-        interval: if clock.is_some() {
+        interval: if clock.is_some_and(|clock| clock.tick.is_some()) {
             INTERVAL_IMMEDIATE
         } else {
             ours.interval
@@ -746,8 +756,10 @@ unsafe extern "system" fn reset(this: Object, params: *mut PresentParams) -> HRE
 
 /// Puts the display mode that the game believes in into the place of the real one
 pub unsafe fn show_mode(monitor: HMONITOR, mode: *mut DisplayMode) {
-    if let Some((width, height)) = screen::visible_size_of(monitor) {
-        ((*mode).width, (*mode).height) = (width as u32, height as u32);
+    if let Some(visible) = screen::visible_mode_of(monitor) {
+        let ((width, height), mode) = (visible.size, &mut *mode);
+        (mode.width, mode.height) = (width as u32, height as u32);
+        mode.refresh_rate = visible.rate_on(mode.refresh_rate);
     }
 }
 
@@ -989,7 +1001,7 @@ unsafe fn show_frame(
         crate::log!("Present: {hr:#010x}");
     }
     if let Some((device, clock)) = known.and_then(|device| Some((device, device.clock?))) {
-        clock.wait(device.pictures());
+        clock.wait(device.pictures(), screen::refresh_rate());
     }
     hr
 }

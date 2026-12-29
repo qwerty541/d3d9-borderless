@@ -23,8 +23,9 @@ use windows_sys::core::w;
 
 type Output = *const D3DKMT_WAITFORVERTICALBLANKEVENT;
 
-/// So long takes a picture of the monitor in `every_picture`
+/// So long takes a picture of the monitor in `every_picture`, and it shows so many of them per second
 pub const PICTURE: Duration = Duration::from_millis(10);
+pub const RATE: u32 = 100;
 
 /// A monitor goes on with its pictures, whether somebody waits for them or not
 pub unsafe extern "system" fn every_picture(_: Output) -> NTSTATUS {
@@ -63,12 +64,18 @@ unsafe extern "system" fn never(_: Output) -> NTSTATUS {
     -1
 }
 
+/// A monitor that one cannot wait for, so Direct3D has to do it
+pub const WITHOUT_TICK: Clock = Clock {
+    tick: None,
+    adapter: 1,
+    source: 0,
+    period: PICTURE,
+};
+
 pub fn clock(tick: Tick) -> Clock {
     Clock {
-        tick,
-        adapter: 1,
-        source: 0,
-        period: PICTURE,
+        tick: Some(tick),
+        ..WITHOUT_TICK
     }
 }
 
@@ -101,7 +108,7 @@ fn clock_has_to_be_as_fast_as_a_monitor() {
 fn game_waits_for_one_picture() {
     let _guard = exclusive();
     let clock = clock(every_picture);
-    assert_eq!(time_of(5, || unsafe { clock.wait(1) }), PICTURE);
+    assert_eq!(time_of(5, || unsafe { clock.wait(1, None) }), PICTURE);
 }
 
 /// A game may want each frame to stay for more than one picture. Some of them rely on that for their
@@ -112,8 +119,44 @@ fn game_waits_for_as_many_pictures_as_it_wants() {
     for tick in [every_picture as Tick, never] {
         let clock = clock(tick);
         for pictures in 1..=4 {
-            let time = time_of(4, || unsafe { clock.wait(pictures) });
+            let time = time_of(4, || unsafe { clock.wait(pictures, None) });
             assert_eq!(time, PICTURE * pictures);
+        }
+    }
+}
+
+/// Without the DLL, the game would have switched the monitor to that rate
+#[test]
+fn game_waits_for_the_monitor_that_it_believes_in() {
+    let _guard = exclusive();
+    // This one shows a hundred pictures per second
+    for (rate, pictures, expected) in [
+        (1000, 1, PICTURE),
+        (100, 1, PICTURE),
+        (50, 1, PICTURE * 2),
+        (50, 3, PICTURE * 6),
+        (25, 1, PICTURE * 4),
+        // Nearly the same rate, and nearly the half of it
+        (98, 1, PICTURE),
+        (49, 1, PICTURE * 2),
+        (51, 1, PICTURE * 2),
+        // It does not come out even
+        (80, 1, PICTURE * 5 / 4),
+        (80, 2, PICTURE * 5 / 2),
+        (40, 1, PICTURE * 5 / 2),
+        (96, 1, Duration::from_secs(1) / 96),
+        (47, 1, Duration::from_secs(1) / 47),
+    ] {
+        for clock in [clock(every_picture), clock(never), WITHOUT_TICK] {
+            // Direct3D would have waited before that
+            let by_direct3d = clock.tick.is_none() && expected == PICTURE;
+            let expected = if by_direct3d {
+                Duration::ZERO
+            } else {
+                expected
+            };
+            let time = time_of(4, || unsafe { clock.wait(pictures, Some(rate)) });
+            assert_eq!(time, expected, "{pictures} at {rate} Hz");
         }
     }
 }
@@ -126,7 +169,7 @@ fn pictures_that_are_gone_count_as_well() {
     for (busy, wanted, expected) in [(1, 4, 4), (3, 4, 4), (3, 2, 4), (5, 1, 6)] {
         let time = time_of(4, || unsafe {
             sleep(PICTURE * busy + PICTURE / 10);
-            clock.wait(wanted);
+            clock.wait(wanted, None);
         });
         assert_eq!(time, PICTURE * expected, "{busy} {wanted}");
     }
@@ -137,7 +180,7 @@ fn pictures_that_are_gone_count_as_well() {
 fn game_goes_by_the_time_if_the_clock_loses_pictures() {
     let _guard = exclusive();
     let clock = clock(almost_every_picture);
-    let wait = || unsafe { clock.wait(1) };
+    let wait = || unsafe { clock.wait(1, None) };
     // Every three of them take as long as four
     assert_eq!(time_of(99, wait), PICTURE * 4 / 3);
     assert_eq!(time_of(30, wait), PICTURE);
@@ -174,10 +217,10 @@ fn slow_game_does_not_blame_the_monitor() {
     for (busy, pictures) in [(0, 2), (2, 1)] {
         *PACE.lock().unwrap() = Pace::NEW;
         // Without any good picture there would be nothing to go by
-        (0..50).for_each(|_| unsafe { clock.wait(1) });
+        (0..50).for_each(|_| unsafe { clock.wait(1, None) });
         for _ in 0..60 {
             sleep(PICTURE * busy);
-            unsafe { clock.wait(pictures) };
+            unsafe { clock.wait(pictures, None) };
         }
         assert_eq!(PACE.lock().unwrap().by_time, None, "{busy} {pictures}");
     }
@@ -192,8 +235,8 @@ fn clock_that_does_not_work_any_more_is_forgotten() {
         (at_once, true),
         (never, false),
     ] {
-        set_clock(Some(clock(tick)));
-        unsafe { clock(tick).wait(1) };
+        set_clock(clock(tick));
+        unsafe { clock(tick).wait(1, None) };
         assert_eq!(KNOWN.lock().unwrap().is_some(), stays);
     }
 }
@@ -204,10 +247,9 @@ fn every_monitor_has_a_clock_of_its_own() {
     let monitor = primary_monitor().0 as usize;
     let clock = clock(every_picture);
     for (of, expected) in [(monitor, true), (monitor + 4, false)] {
-        *KNOWN.lock().unwrap() = Some((of, Some(clock)));
+        *KNOWN.lock().unwrap() = Some((of, clock));
         let found = unsafe { Clock::of(monitor as HMONITOR) };
-        let is_this_one = found.is_some_and(|found| found.adapter == clock.adapter);
-        assert_eq!(is_this_one, expected);
+        assert_eq!(found.period == PICTURE, expected);
     }
 }
 
@@ -217,7 +259,7 @@ fn game_never_runs_as_fast_as_it_can() {
     let _guard = exclusive();
     for tick in [at_once as Tick, never] {
         let clock = clock(tick);
-        assert_eq!(time_of(10, || unsafe { clock.wait(1) }), PICTURE);
+        assert_eq!(time_of(10, || unsafe { clock.wait(1, None) }), PICTURE);
     }
 }
 
@@ -233,12 +275,13 @@ fn monitor_of_windows_is_a_clock() {
     // A machine that is very busy may take the monitor for a slow one
     let clock = (0..100).find_map(|_| {
         *KNOWN.lock().unwrap() = None;
-        unsafe { Clock::of(primary_monitor().0) }
+        let clock = unsafe { Clock::of(primary_monitor().0) };
+        clock.tick.map(|_| clock)
     });
     assert_eq!(clock.is_some(), is_possible);
     if let Some(clock) = clock {
         // One wait may come back late and the next one soon after that, but not all of them
-        let times = [(); 30].map(|()| time_of(1, || unsafe { clock.wait(1) }));
+        let times = [(); 30].map(|()| time_of(1, || unsafe { clock.wait(1, None) }));
         let shortest = times.into_iter().min().unwrap();
         let average = times.iter().sum::<Duration>() / times.len() as u32;
         assert!(shortest < Duration::from_millis(50), "{times:?}");
