@@ -17,7 +17,6 @@ use std::ptr::null;
 use std::ptr::null_mut;
 use std::thread::sleep;
 use std::time::Duration;
-use std::time::Instant;
 use windows_sys::Win32::Foundation::ERROR_MOD_NOT_FOUND;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HWND;
@@ -416,15 +415,16 @@ type Position = unsafe extern "system" fn(*mut POINT) -> BOOL;
 /// Windows reports success at once, but now and then the cursor gets there up to 40 ms later
 #[track_caller]
 fn expect_position(position: Position, expected: (i32, i32)) {
-    let start = Instant::now();
-    loop {
-        let mut p = POINT::default();
+    let mut p = POINT::default();
+    // So many times, and not for so long: a busy machine may need the whole time for one of them
+    for _ in 0..1000 {
         assert_ne!(unsafe { position(&mut p) }, 0);
-        if (p.x, p.y) == expected || start.elapsed() > Duration::from_secs(1) {
-            return assert_eq!((p.x, p.y), expected);
+        if (p.x, p.y) == expected {
+            return;
         }
         sleep(Duration::from_millis(1));
     }
+    assert_eq!((p.x, p.y), expected);
 }
 
 #[test]
@@ -562,7 +562,7 @@ fn messages_come_from_a_point_on_the_game_screen() {
     unsafe {
         // Somewhere else than in the corner, where everybody would be right
         SetCursorPos(300, 400);
-        sleep(Duration::from_millis(50));
+        expect_position(GetCursorPos, (300, 400));
         let mut message = MSG::default();
         PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0);
         PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE);

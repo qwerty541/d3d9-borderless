@@ -18,9 +18,9 @@ use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
 use crate::screen;
+use crate::tests::clock::PICTURE;
 use crate::tests::clock::clock;
 use crate::tests::clock::every_picture;
-use crate::tests::clock::expect_pictures;
 use crate::tests::clock::time_of;
 use crate::tests::fake_d3d;
 use crate::tests::fake_d3d::Call;
@@ -1139,10 +1139,8 @@ fn slow_game_does_not_get_faster() {
         let mut params = fullscreen(800, 600, game.0);
         params.interval = interval;
         let device = d3d.create_device(game.0, &mut params).unwrap();
-        // From one frame to the next
-        device.present();
         let time = time_of(4, || _ = device.present());
-        expect_pictures(pictures, time);
+        assert_eq!(time, PICTURE * pictures);
     }
 }
 

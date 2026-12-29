@@ -6,6 +6,7 @@ use crate::clock::PACE;
 use crate::clock::Pace;
 use crate::com::Object;
 use crate::cursor::HIDE;
+use crate::device;
 use crate::device::EXPAND_WINDOWS;
 use crate::screen;
 use crate::steam::IS_USING_MOUSE;
@@ -70,6 +71,7 @@ pub fn start_over() {
     IS_USING_MOUSE.store(0, Relaxed);
     overlay_has_been_closed();
     set_clock(None);
+    device::start_over();
     unsafe {
         window::leave();
         screen::change_display_settings_a(null(), 0);

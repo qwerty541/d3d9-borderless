@@ -325,21 +325,30 @@ unsafe fn draw_overlay(this: Object) -> Result<()> {
     }
 }
 
-/// Opens or closes the overlay when the keys go down
+/// Opens or closes the overlay when the keys go down. It looks at them once per frame, and a frame may
+/// take long on a busy machine. So it tells what it has seen, and the test holds the keys until then.
 unsafe fn look_at_keyboard(device: Object) {
     static WERE_DOWN: AtomicBool = AtomicBool::new(false);
     static GAME: Mutex<Option<Cursor>> = Mutex::new(None);
     let is_down = |key| unsafe { GetAsyncKeyState(key) } < 0;
     let are_down = is_down(VK_SHIFT.0 as i32) && is_down(VK_TAB.0 as i32);
-    if are_down && !WERE_DOWN.load(Relaxed) {
-        let mut game = GAME.lock().unwrap();
-        match game.take() {
-            Some(cursor) => unsafe { cursor.put_back() },
-            None => *game = unsafe { window(device).ok().map(|window| Cursor::show(window)) },
-        }
-        OPEN.store(game.is_some(), Relaxed);
+    if WERE_DOWN.swap(are_down, Relaxed) == are_down {
+        return;
     }
-    WERE_DOWN.store(are_down, Relaxed);
+    if !are_down {
+        println!("the overlay may be opened or closed again");
+        return;
+    }
+    let mut game = GAME.lock().unwrap();
+    match game.take() {
+        Some(cursor) => unsafe { cursor.put_back() },
+        None => *game = unsafe { window(device).ok().map(|window| Cursor::show(window)) },
+    }
+    OPEN.store(game.is_some(), Relaxed);
+    println!(
+        "the overlay is {}",
+        if game.is_some() { "open" } else { "closed" }
+    );
 }
 
 /// The window that the device draws into

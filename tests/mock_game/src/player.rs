@@ -86,7 +86,7 @@ use windows::core::Result;
 use windows::core::s;
 
 /// A test that hangs should not leave the game behind. In milliseconds.
-const TIME_LIMIT: u32 = 60_000;
+const TIME_LIMIT: u32 = 300_000;
 
 /// The functions of `renderer.dll`, looked up by name
 macro_rules! renderer {
@@ -562,16 +562,20 @@ fn main() {
     println!("{}", describe_screen());
     println!("ready");
 
-    let (mut frames, mut result) = (0, HRESULT(0));
-    let begin = Instant::now();
+    let (mut times, mut result) = (Vec::new(), HRESULT(0));
     while !CLOSED.load(Relaxed) && unsafe { timeGetTime() } - start < TIME_LIMIT {
+        let begin = Instant::now();
         result = draw_frame();
-        frames += 1;
+        times.push(begin.elapsed());
     }
-    let speed = f64::from(frames) / begin.elapsed().as_secs_f64();
-    println!("speed {speed:.0} frames per second");
+    // A machine that is busy with something else for a moment does not make the game a slow one
+    times.sort();
+    if let Some(usual) = times.get(times.len() / 2) {
+        println!("a frame takes {:.1} ms", usual.as_secs_f64() * 1000.0);
+    }
     println!(
-        "drew {frames} frames, the last result is {:#010x}",
+        "drew {} frames, the last result is {:#010x}",
+        times.len(),
         result.0
     );
     if let Ok(module) = unsafe { GetModuleHandleA(s!("GameOverlayRenderer.dll")) } {
