@@ -1,11 +1,21 @@
-# Technical overview
+# Technical overview <!-- omit in toc -->
 
 This document explains how the DLL works and why it works that way. The [README](../README.md) is enough to use it.
 
+<details>
+<summary>Table of contents</summary>
+
 - [The problem](#the-problem)
 - [Getting into the process](#getting-into-the-process)
+  - [The second name](#the-second-name)
 - [Replacing Windows functions](#replacing-windows-functions)
 - [Replacing Direct3D methods](#replacing-direct3d-methods)
+  - [Overlays](#overlays)
+  - [The overlay of Steam](#the-overlay-of-steam)
+  - [Which device is meant for the whole screen](#which-device-is-meant-for-the-whole-screen)
+  - [Regular windows](#regular-windows)
+  - [What changes in the parameters](#what-changes-in-the-parameters)
+  - [More than one device](#more-than-one-device)
 - [The back buffer](#the-back-buffer)
 - [In step with the monitor](#in-step-with-the-monitor)
 - [Windows on the monitor](#windows-on-the-monitor)
@@ -15,6 +25,7 @@ This document explains how the DLL works and why it works that way. The [README]
 - [A real session, line by line](#a-real-session-line-by-line)
 - [Tests](#tests)
 - [Limitations](#limitations)
+</details>
 
 ## The problem
 
