@@ -26,6 +26,8 @@ mod iat;
 mod log;
 mod messages;
 mod mouse;
+mod owner;
+mod release;
 mod screen;
 mod steam;
 pub mod time;

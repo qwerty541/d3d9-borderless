@@ -1,14 +1,8 @@
 //! Direct3D 9 interception: a fullscreen device becomes a windowed one.
-//!
-//! The frames of one device go to the borderless window. Any other device is left alone: the game,
-//! or one of its libraries, may create a tiny device for its own needs while the main one is busy
-//! with the picture. If another device covers the screen for a while, as that of a video, the first
-//! one gets the window back afterwards.
 
 use crate::back_buffer;
 use crate::back_buffer::BackBuffer;
 use crate::back_buffer::behind_the_scenes;
-use crate::back_buffer::references;
 use crate::clock::Clock;
 use crate::com;
 use crate::com::Object;
@@ -18,11 +12,8 @@ use crate::d3d9::DO_NOT_WAIT;
 use crate::d3d9::DisplayMode;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INTERVAL_DEFAULT;
-use crate::d3d9::INTERVAL_FOUR;
 use crate::d3d9::INTERVAL_IMMEDIATE;
 use crate::d3d9::INTERVAL_ONE;
-use crate::d3d9::INTERVAL_THREE;
-use crate::d3d9::INTERVAL_TWO;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::MULTISAMPLE_NONE;
 use crate::d3d9::PresentParams;
@@ -34,6 +25,20 @@ use crate::d3d9::direct3d;
 use crate::d3d9::swap_chain as real_chain;
 use crate::d3d9::unknown;
 use crate::iat;
+use crate::owner;
+use crate::owner::Cover;
+use crate::owner::Device;
+use crate::owner::device_of;
+use crate::owner::failed;
+use crate::owner::find;
+use crate::owner::forget;
+use crate::owner::has_a_say;
+use crate::owner::may_take_the_screen;
+use crate::owner::remember;
+use crate::owner::take_the_screen;
+use crate::owner::update;
+use crate::owner::view_of;
+use crate::release::release;
 use crate::screen;
 use crate::screen::Mode;
 use crate::steam;
@@ -41,7 +46,6 @@ use crate::view;
 use crate::view::Role;
 use crate::view::View;
 use crate::window;
-use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::null;
 use std::ptr::null_mut;
@@ -49,7 +53,6 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::AtomicU32;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::POINT;
@@ -57,135 +60,12 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::core::HRESULT;
 
-/// What is known about one device
-#[derive(Clone, Copy)]
-struct Device {
-    object: usize,
-    /// The Direct3D object that the game has created it with
-    factory: usize,
-    /// Monitor and focus window from CreateDevice; Reset does not receive them
-    monitor: usize,
-    focus: usize,
-    /// What the game asked for last time
-    asked: PresentParams,
-    /// `enter_late` gets one attempt per CreateDevice or Reset
-    late_tried: bool,
-    /// What the game has in the place of the real back buffer, if that is not the same
-    back_buffer: Option<BackBuffer>,
-    /// How it covers the monitor. Direct3D has got other parameters then than those that the game has
-    /// asked for. Another device may have taken the monitor meanwhile.
-    cover: Option<Cover>,
-    /// The swap chain that has come with the device
-    chain: usize,
-    /// What the game has to wait for after a frame, because `Present` does not do that
-    clock: Option<Clock>,
-}
-
-/// How a device covers the monitor
-#[derive(Clone, Copy)]
-struct Cover {
-    /// The screen in the eyes of the game
-    game: Mode,
-    /// What the window is to the game
-    role: Role,
-}
-
-impl Cover {
-    /// The display mode that the device has brought along, in the eyes of the game
-    fn mode(self) -> Option<Mode> {
-        (self.role == Role::Fullscreen).then_some(self.game)
-    }
-}
-
-impl Device {
-    /// The window that the frames go to, as far as the game knows
-    fn window(&self) -> HWND {
-        window::target(self.focus as HWND, self.asked.window)
-    }
-
-    fn monitor(&self) -> HMONITOR {
-        window::monitor_of_device(self.monitor as HMONITOR, self.window())
-    }
-
-    /// How many pictures of the monitor each frame of the game has to last
-    fn pictures(&self) -> u32 {
-        match self.asked.interval {
-            INTERVAL_TWO => 2,
-            INTERVAL_THREE => 3,
-            INTERVAL_FOUR => 4,
-            _ => 1,
-        }
-    }
-}
-
-static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
-
-/// The device whose frames go to the borderless window, or zero
-static OWNER: AtomicUsize = AtomicUsize::new(0);
-
 /// The player adds this to the command line of the game to give the whole screen to a regular
 /// window. The game sees it too, so the name is one that no game has an option for.
 pub const OPTION: &str = "-d3d9-borderless";
 
 /// Whether the option is there
 pub static EXPAND_WINDOWS: AtomicBool = AtomicBool::new(false);
-
-fn find(object: Object) -> Option<Device> {
-    let devices = DEVICES.lock().unwrap();
-    devices
-        .iter()
-        .copied()
-        .find(|d| d.object == object as usize)
-}
-
-fn remember(device: Device) {
-    let mut devices = DEVICES.lock().unwrap();
-    devices.retain(|d| d.object != device.object);
-    devices.push(device);
-}
-
-/// Changes what is known about the device
-fn update(object: Object, change: impl FnMut(&mut Device)) {
-    let mut devices = DEVICES.lock().unwrap();
-    devices
-        .iter_mut()
-        .filter(|d| d.object == object as usize)
-        .for_each(change);
-}
-
-/// Returns whether the device has drawn into the borderless window
-fn forget(object: Object) -> bool {
-    let object = object as usize;
-    DEVICES.lock().unwrap().retain(|d| d.object != object);
-    let owner = OWNER.compare_exchange(object, 0, Relaxed, Relaxed);
-    owner.is_ok()
-}
-
-/// Whether this device, or the one that comes after the last one, decides what becomes of the screen
-fn has_a_say(object: usize) -> bool {
-    let owner = OWNER.load(Relaxed);
-    owner == 0 || owner == object
-}
-
-/// Whether this device may take the screen now. The screen belongs to the last device that has asked for
-/// it, until this one is gone or another window lies over its picture.
-fn may_take_the_screen(device: &Device) -> bool {
-    let has_it = |view: &View| OWNER.load(Relaxed) != 0 && window::is_visible(view.target);
-    window::current()
-        .filter(has_it)
-        .is_none_or(|view| window::is_in_front(device.window(), view.target))
-}
-
-/// How the last device that is still there covers the monitor, or would do if it had the screen. Without a
-/// window to show it does not get the screen.
-fn last_cover() -> Option<Cover> {
-    let devices = DEVICES.lock().unwrap();
-    let mut visible = devices
-        .iter()
-        .rev()
-        .filter(|d| window::is_visible(d.window()));
-    visible.find_map(|device| device.cover)
-}
 
 /// The size of the screen to emulate, if the device is meant to cover the whole screen. Not every
 /// such device is a fullscreen one: some games switch the display to `mode` themselves and create
@@ -237,8 +117,7 @@ unsafe fn cover_for(device: &Device) -> Option<Cover> {
     }
 
     // A window next to the borderless one must not take the screen away from it
-    let owner = OWNER.load(Relaxed);
-    let free = owner == 0 || owner == device.object || view.is_some();
+    let free = has_a_say(device.object) || view.is_some();
     let size = match (asked.width as i32, asked.height as i32) {
         (0, 0) => window(),
         size => size,
@@ -336,8 +215,7 @@ unsafe fn with_borderless(
         // comes after it, may turn that window back into a regular one.
         if has_a_say(device.object) {
             crate::log!("a regular window, left alone (see {OPTION} in the README)");
-            OWNER.store(0, Relaxed);
-            window::leave();
+            owner::give_the_window_back();
         } else {
             crate::log!("not the main device, left alone");
             let view = window::current().filter(|view| view.manages(device.window()));
@@ -412,8 +290,7 @@ unsafe fn with_borderless(
         }
     }
     crate::log!("{name}: falling back to real fullscreen");
-    OWNER.store(0, Relaxed);
-    window::leave();
+    owner::give_the_window_back();
     as_asked()
 }
 
@@ -497,35 +374,6 @@ pub unsafe fn create(
     0
 }
 
-/// Direct3D has refused everything. By now the borderless window may be a regular one, or that of a new
-/// device that has never come. Then the screen is free.
-unsafe fn failed(hr: HRESULT) -> HRESULT {
-    let owner = find(OWNER.load(Relaxed) as Object);
-    let target = window::current().map(|view| view.target);
-    if owner.is_none_or(|owner| target != Some(owner.window())) {
-        OWNER.store(0, Relaxed);
-        leave_the_screen();
-    }
-    hr
-}
-
-/// The device is ready. Direct3D would have changed the display mode by now, or changed it back.
-unsafe fn take_the_screen(device: usize, cover: Option<Cover>) {
-    if let Some(cover) = cover {
-        OWNER.store(device, Relaxed);
-        screen::set_device_mode(cover.mode());
-    } else if has_a_say(device) {
-        leave_the_screen();
-    }
-}
-
-/// The display mode ends with its device. If there is another one that covers the monitor, it is going
-/// to get the window back with its next frame, so its mode is the current one from now on. Otherwise
-/// the window stays as it is: most likely the game is about to create the next device.
-unsafe fn leave_the_screen() {
-    screen::set_device_mode(last_cover().and_then(Cover::mode));
-}
-
 /// Gives a back buffer of its own to the game if there is a view
 unsafe fn own_back_buffer(
     device: Object,
@@ -604,107 +452,6 @@ unsafe fn replace_chain_methods(device: Object) -> usize {
     // It stays where it is: it belongs to the device
     unknown::release(chain);
     chain as usize
-}
-
-/// A `Release` of a device that has not come back yet
-#[derive(Clone, Copy)]
-struct Releasing {
-    device: usize,
-    /// Nobody else holds the device any more
-    is_last: bool,
-    hold: Hold,
-}
-
-/// Whether we hold the device ourselves until a `Release` has come back
-#[derive(Clone, Copy, PartialEq)]
-enum Hold {
-    NotYet,
-    Now,
-    /// This is the call that gives our own reference back
-    NotAgain,
-}
-
-thread_local! {
-    /// What this thread is in the middle of
-    // It is `const` already, but clippy does not see that on this target
-    #[allow(clippy::missing_const_for_thread_local)]
-    static RELEASING: Cell<Option<Releasing>> = const { Cell::new(None) };
-}
-
-/// Direct3D ends a device with its last reference, and the surfaces of ours have to go before that.
-/// Nobody else knows about them, see `BackBuffer`, so this is not about who the others are and how
-/// they count: the last reference is the last one.
-///
-/// Everything that belongs to a device holds a reference to it, and Direct3D gives that one back by
-/// way of the vtable, so it comes through here as well.
-///
-/// The last reference of the game may not be the last one of all. An overlay notices it, though, and
-/// gives back what it has in the middle of this call. That comes through here, too, and from then on
-/// we hold the device ourselves. Otherwise it could end before we know.
-unsafe extern "system" fn release(this: Object) -> u32 {
-    let outer = RELEASING.get().filter(|call| call.device == this as usize);
-    if outer.is_some_and(|outer| outer.is_last) {
-        return unknown::release(this);
-    }
-    let (mut left, hold) = give_back(this, Hold::NotYet);
-    if hold == Hold::Now {
-        (left, _) = give_back(this, Hold::NotAgain);
-    }
-    match outer {
-        _ if left == 0 => end(this),
-        Some(outer) if outer.hold == Hold::NotYet => {
-            unknown::add_ref(this);
-            let hold = Hold::Now;
-            RELEASING.set(Some(Releasing { hold, ..outer }));
-        }
-        // Our reference is nobody's business
-        Some(outer) if outer.hold == Hold::Now => left -= 1,
-        _ => {}
-    }
-    left
-}
-
-/// Gives back one reference. Returns how many are left, and whether we hold the device by now.
-unsafe fn give_back(device: Object, hold: Hold) -> (u32, Hold) {
-    let is_last = references(device) == 1;
-    if is_last {
-        free_back_buffer(device);
-    }
-    let outer = RELEASING.replace(Some(Releasing {
-        device: device as usize,
-        is_last,
-        hold,
-    }));
-    let left = unknown::release(device);
-    let call = RELEASING.replace(outer);
-    (left, call.map_or(hold, |call| call.hold))
-}
-
-/// Nobody is going to use the back buffer any more
-unsafe fn free_back_buffer(device: Object) {
-    let mut back_buffer = None;
-    update(device, |d| back_buffer = d.back_buffer.take());
-    if let Some(back_buffer) = back_buffer {
-        back_buffer.release(device);
-    }
-}
-
-/// The device is gone
-unsafe fn end(device: Object) {
-    if let Some(known) = find(device) {
-        crate::log!(
-            "the device is gone{}",
-            if known.back_buffer.is_some() {
-                // They must not be touched any more: they would look for the device
-                ", but not the surfaces that the game has had for a back buffer"
-            } else {
-                ""
-            }
-        );
-        if forget(device) {
-            leave_the_screen();
-        }
-    }
 }
 
 unsafe extern "system" fn get_direct3d(this: Object, out: *mut Object) -> HRESULT {
@@ -813,12 +560,6 @@ unsafe extern "system" fn get_front_buffer_data(this: Object, chain: u32, to: Ob
     }
 }
 
-/// The device that this swap chain has come with
-fn device_of(chain: Object) -> Option<Device> {
-    let devices = DEVICES.lock().unwrap();
-    devices.iter().copied().find(|d| d.chain == chain as usize)
-}
-
 unsafe extern "system" fn chain_get_back_buffer(
     this: Object,
     index: u32,
@@ -869,11 +610,6 @@ unsafe extern "system" fn chain_get_parameters(this: Object, out: *mut PresentPa
         };
     }
     hr
-}
-
-/// The borderless window, if `device` draws into it
-fn view_of(device: Object) -> Option<View> {
-    window::current().filter(|_| OWNER.load(Relaxed) == device as usize)
 }
 
 /// The Direct3D hardware cursor: in windowed mode these coordinates go straight to SetCursorPos
@@ -1048,7 +784,6 @@ unsafe extern "system" fn chain_present(
 /// nothing to do with it.
 #[cfg(test)]
 pub fn start_over() {
-    DEVICES.lock().unwrap().clear();
-    OWNER.store(0, Relaxed);
+    owner::start_over();
     *DRAWN.lock().unwrap() = None;
 }
