@@ -121,6 +121,7 @@ The [technical overview](docs/technical-overview.md) describes everything in det
 | [`src/back_buffer.rs`](src/back_buffer.rs) | What the game draws into, and how it gets to the monitor |
 | [`src/clock.rs`](src/clock.rs) | The monitor, which the game waits for after a frame |
 | [`src/window.rs`](src/window.rs) | The borderless window and the mapping of coordinates |
+| [`src/messages.rs`](src/messages.rs) | What a game finds when it looks at a message before its window gets it |
 | [`src/iat.rs`](src/iat.rs), [`src/com.rs`](src/com.rs) | How functions and methods get replaced |
 | [`src/d3d9.rs`](src/d3d9.rs) | The structures and methods of Direct3D 9 |
 | [`src/steam.rs`](src/steam.rs) | The overlay of Steam, if it has got lost on the way |

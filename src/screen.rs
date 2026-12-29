@@ -3,6 +3,7 @@
 use crate::cursor;
 use crate::iat;
 use crate::iat::Hook;
+use crate::messages;
 use crate::steam;
 use crate::window;
 use std::ffi::c_void;
@@ -35,6 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as user32;
 use windows_sys::Win32::UI::WindowsAndMessaging::CURSORINFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
 use windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows_sys::Win32::UI::WindowsAndMessaging::GWL_WNDPROC;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXFULLSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXMAXIMIZED;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN;
@@ -88,7 +90,21 @@ pub fn hooks() -> Vec<Hook> {
             c"GetClientRect" => get_client_rect,
             c"GetWindowRect" => get_window_rect,
             c"GetWindowLongA" => get_window_long_a,
-            c"GetWindowLongW" => get_window_long_w;
+            c"GetWindowLongW" => get_window_long_w,
+            c"SetWindowLongA" => set_window_long_a,
+            c"SetWindowLongW" => set_window_long_w,
+            c"PeekMessageA" => messages::peek_message_a,
+            c"PeekMessageW" => messages::peek_message_w,
+            c"GetMessageA" => messages::get_message_a,
+            c"GetMessageW" => messages::get_message_w,
+            c"DispatchMessageA" => messages::dispatch_message_a,
+            c"DispatchMessageW" => messages::dispatch_message_w,
+            c"IsDialogMessageA" => messages::is_dialog_message_a,
+            c"IsDialogMessageW" => messages::is_dialog_message_w,
+            c"SendMessageA" => messages::send_message_a,
+            c"SendMessageW" => messages::send_message_w,
+            c"PostMessageA" => messages::post_message_a,
+            c"PostMessageW" => messages::post_message_w;
         c"gdi32.dll":
             c"GetDeviceCaps" => get_device_caps;
         c"kernel32.dll":
@@ -558,18 +574,56 @@ unsafe fn show_desktop(hwnd: HWND, ok: BOOL, rect: *mut RECT) -> BOOL {
 }
 
 pub unsafe extern "system" fn get_window_long_a(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> i32 {
-    window_long(hwnd, index, user32::GetWindowLongA(hwnd, index))
+    window_long(hwnd, index, false, user32::GetWindowLongA(hwnd, index))
 }
 
 pub unsafe extern "system" fn get_window_long_w(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> i32 {
-    window_long(hwnd, index, user32::GetWindowLongW(hwnd, index))
+    window_long(hwnd, index, true, user32::GetWindowLongW(hwnd, index))
 }
 
-/// A game that is about to resize its window asks for the style, to know how large the frame is
-fn window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, real: i32) -> i32 {
+/// A game that is about to resize its window asks for the style, to know how large the frame is. The
+/// procedure is that of the game, although ours is in front of it.
+fn window_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, unicode: bool, real: i32) -> i32 {
     match (window::current(), index) {
+        (_, GWL_WNDPROC) => window::procedure(hwnd, unicode).unwrap_or(real),
         (Some(view), GWL_STYLE) => window::style(view, hwnd, real as u32) as i32,
         (Some(view), GWL_EXSTYLE) => window::ex_style(view, hwnd, real as u32) as i32,
+        _ => real,
+    }
+}
+
+pub unsafe extern "system" fn set_window_long_a(
+    hwnd: HWND,
+    index: WINDOW_LONG_PTR_INDEX,
+    value: i32,
+) -> i32 {
+    let before = get_window_long_a(hwnd, index);
+    if index == GWL_WNDPROC && window::change_procedure(hwnd, false, value) {
+        return before;
+    }
+    value_before(index, before, || user32::SetWindowLongA(hwnd, index, value))
+}
+
+pub unsafe extern "system" fn set_window_long_w(
+    hwnd: HWND,
+    index: WINDOW_LONG_PTR_INDEX,
+    value: i32,
+) -> i32 {
+    let before = get_window_long_w(hwnd, index);
+    if index == GWL_WNDPROC && window::change_procedure(hwnd, true, value) {
+        return before;
+    }
+    value_before(index, before, || user32::SetWindowLongW(hwnd, index, value))
+}
+
+/// A game may keep the last style to bring it back later, so it has to be the one that the game knows
+unsafe fn value_before(index: WINDOW_LONG_PTR_INDEX, known: i32, set: impl FnOnce() -> i32) -> i32 {
+    // Zero may be the last value, or stand for an error
+    SetLastError(0);
+    let real = set();
+    let has_worked = real != 0 || GetLastError() == 0;
+    match index {
+        GWL_STYLE | GWL_EXSTYLE if has_worked => known,
         _ => real,
     }
 }

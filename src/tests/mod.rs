@@ -23,6 +23,7 @@ mod fake_d3d;
 mod helpers;
 mod iat;
 mod log;
+mod messages;
 mod screen;
 mod steam;
 pub mod time;

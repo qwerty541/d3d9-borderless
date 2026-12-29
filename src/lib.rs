@@ -10,6 +10,7 @@
 //! - `back_buffer`: what the game draws into, while the real back buffer is as large as the monitor;
 //! - `clock`: the monitor, which the game waits for after a frame;
 //! - `window`: the borderless window and the mapping of coordinates;
+//! - `messages`: what a game finds when it looks at a message before its window gets it;
 //! - `cursor`: the cursor of Windows, which has to stay as the game has left it;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
 //! - `d3d9`: the structures and methods of Direct3D 9;
@@ -35,6 +36,7 @@ mod device;
 mod factory;
 mod iat;
 mod log;
+mod messages;
 mod screen;
 mod steam;
 #[cfg(test)]
