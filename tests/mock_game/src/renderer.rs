@@ -386,6 +386,40 @@ extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {
     })
 }
 
+/// Plays a video of a few frames with a device of its own, as a library may do. The game does not stop
+/// drawing meanwhile.
+#[unsafe(no_mangle)]
+extern "system" fn play_video(
+    focus: HWND,
+    window: HWND,
+    width: u32,
+    height: u32,
+    windowed: bool,
+) -> HRESULT {
+    with_renderer(|renderer| {
+        let mut params = D3DPRESENT_PARAMETERS {
+            BackBufferWidth: width,
+            BackBufferHeight: height,
+            BackBufferFormat: D3DFMT_X8R8G8B8,
+            SwapEffect: D3DSWAPEFFECT_DISCARD,
+            hDeviceWindow: window,
+            Windowed: windowed.into(),
+            ..Default::default()
+        };
+        let video = renderer.create_device(focus, &mut params)?;
+        let video = video.expect("no device");
+        for _ in 0..5 {
+            unsafe {
+                video.Clear(0, null(), D3DCLEAR_TARGET as u32, GREEN, 1.0, 0)?;
+                video.Present(null(), null(), HWND::default(), null())?;
+            }
+            renderer.check_back_buffer()?;
+            renderer.present()?;
+        }
+        Ok(())
+    })
+}
+
 /// Draws a frame of the game that believes its screen to be this large. If `bar` is not zero, the
 /// game leaves so much of the screen black at each side.
 #[unsafe(no_mangle)]

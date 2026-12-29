@@ -42,9 +42,14 @@ use std::ptr::null_mut;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::WindowsAndMessaging::HWND_TOP;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_HIDEWINDOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows_sys::core::HRESULT;
@@ -93,6 +98,12 @@ enum Step {
     Unload,
     /// Another device, which has nothing to do with the picture
     CreateTinyDevice,
+    /// One more that covers the monitor for a while, in a window of its own: inside the main one or not
+    PlayVideo(Wish, bool),
+    PresentVideo,
+    ShowVideo(bool),
+    /// Whether the device goes first, or the window
+    EndVideo(bool),
     RecordStateBlock,
     ReleaseDevice,
 }
@@ -192,6 +203,10 @@ fn any_step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Load),
         1 => Just(Step::Unload),
         1 => Just(Step::CreateTinyDevice),
+        1 => (any_wish(), any::<bool>()).prop_map(|(wish, is_child)| Step::PlayVideo(wish, is_child)),
+        2 => Just(Step::PresentVideo),
+        1 => any::<bool>().prop_map(Step::ShowVideo),
+        1 => any::<bool>().prop_map(Step::EndVideo),
         1 => Just(Step::RecordStateBlock),
         1 => Just(Step::ReleaseDevice),
     ]
@@ -200,6 +215,13 @@ fn any_step() -> impl Strategy<Value = Step> {
 fn desktop_size() -> Size {
     let monitor = primary_monitor().1;
     (monitor.right as u32, monitor.bottom as u32)
+}
+
+/// A video that a library plays with a device and a window of its own
+struct Video {
+    device: Device,
+    window: GameWindow,
+    expected: PresentParams,
 }
 
 struct Game {
@@ -216,6 +238,11 @@ struct Game {
     mode: Option<Size>,
     mode_of_device: Option<Size>,
     tiny: Vec<Device>,
+    video: Option<Video>,
+    /// Whether the screen may belong to a video. The main device gets it back with a frame.
+    may_be_video: bool,
+    /// The size of the picture, and whether the device is a fullscreen one, if it covers the monitor
+    cover: Option<(Size, bool)>,
     /// How many objects the game has loaded
     loaded: u32,
     is_loading: bool,
@@ -245,6 +272,9 @@ impl Game {
             mode: None,
             mode_of_device: None,
             tiny: Vec::new(),
+            video: None,
+            may_be_video: false,
+            cover: None,
             loaded: 0,
             is_loading: false,
             overlay_is_there: false,
@@ -292,9 +322,11 @@ impl Game {
 
     fn release(&mut self) {
         self.unload();
-        (self.expected, self.mode_of_device) = (None, None);
+        (self.expected, self.mode_of_device, self.cover) = (None, None, None);
         if let Some(device) = self.device.take() {
             assert_eq!(device.release(), (0, 0), "references");
+            self.overlay_is_there = false;
+            self.may_be_video |= self.video.is_some();
         }
     }
 
@@ -314,6 +346,8 @@ impl Game {
                     None => _ = unsafe { screen::change_display_settings_a(null(), 0) },
                 }
                 (self.mode, self.mode_of_device) = (*mode, None);
+                // The picture gets another size, and the next `Reset` still another one
+                self.cover = None;
             }
             Step::CreateDevice(wish) => {
                 self.release();
@@ -323,6 +357,7 @@ impl Game {
                 let device = self.d3d.create_device(self.window.0, &mut params);
                 self.d3d.will_return_nothing();
                 self.device = device.ok();
+                self.may_be_video &= self.video.is_some();
                 self.check_params(wish, params);
             }
             Step::Reset(wish) => {
@@ -333,8 +368,9 @@ impl Game {
                 let result = device.reset(&mut params);
                 self.overlay_is_there = false;
                 self.d3d.will_return_nothing();
-                self.expected = None;
+                (self.expected, self.cover) = (None, None);
                 if result >= 0 {
+                    self.may_be_video &= self.video.is_some();
                     self.check_params(wish, params);
                 } else if window::current().is_none() {
                     self.mode_of_device = None;
@@ -354,11 +390,15 @@ impl Game {
                 assert_eq!(device.state(), before);
                 self.loaded += u32::from(self.is_loading);
                 self.overlay_is_there = self.world.overlay.is_some();
+                self.take_the_screen_back();
             }
-            Step::Resize((w, h)) => unsafe {
+            Step::Resize((w, h)) => {
                 let (hwnd, w, h) = (self.window.0, *w as i32, *h as i32);
-                SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOZORDER);
-            },
+                unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOZORDER) };
+                if self.world.option {
+                    self.cover = None;
+                }
+            }
             Step::ShowWindow(show) => unsafe {
                 ShowWindow(self.window.0, if *show { SW_SHOW } else { SW_HIDE });
             },
@@ -374,6 +414,46 @@ impl Game {
                 let device = self.d3d.create_device(self.window.0, &mut params);
                 self.tiny.push(device.unwrap());
             }
+            Step::PlayVideo(wish, is_child) => {
+                if self.video.is_none() {
+                    self.play_video(wish, *is_child);
+                }
+            }
+            Step::PresentVideo => {
+                // What the overlay and the other thread do is about the first device that they meet
+                let is_simple = self.world.overlay.is_none() || self.overlay_is_there;
+                if let Some(video) = &self.video
+                    && is_simple
+                    && !self.is_loading
+                {
+                    let before = video.device.state();
+                    video.device.present();
+                    assert_eq!(video.device.state(), before);
+                    self.may_be_video = true;
+                }
+            }
+            Step::ShowVideo(show) => {
+                if let Some(video) = &self.video {
+                    let show = if *show {
+                        SWP_SHOWWINDOW
+                    } else {
+                        SWP_HIDEWINDOW
+                    };
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | show;
+                    unsafe { SetWindowPos(video.window.0, HWND_TOP, 0, 0, 0, 0, flags) };
+                }
+            }
+            Step::EndVideo(device_first) => {
+                if let Some(Video { device, window, .. }) = self.video.take() {
+                    if *device_first {
+                        assert_eq!(device.release(), (0, 0));
+                        drop(window);
+                    } else {
+                        drop(window);
+                        assert_eq!(device.release(), (0, 0));
+                    }
+                }
+            }
             Step::RecordStateBlock => {
                 if let Some(device) = &self.device {
                     device.record_state_block();
@@ -383,11 +463,68 @@ impl Game {
         }
     }
 
+    fn play_video(&mut self, wish: &Wish, is_child: bool) {
+        let window = if is_child {
+            GameWindow::child_of(&self.window)
+        } else {
+            GameWindow::new()
+        };
+        window.show();
+        let mut params = PresentParams {
+            window: window.0,
+            ..self.params(wish)
+        };
+        let device = self.d3d.create_device(self.window.0, &mut params);
+        let expected = self.expected_params(wish, window.0, params);
+        self.may_be_video = true;
+        self.video = Some(Video {
+            device: device.unwrap(),
+            window,
+            expected,
+        });
+    }
+
+    /// Nobody can see the video any more, and the game has shown a frame of its own
+    fn take_the_screen_back(&mut self) {
+        let video = self.video.as_ref();
+        let is_playing = video.is_some_and(|video| window::is_visible(video.window.0));
+        let target = self.target(&self.expected.unwrap());
+        if let Some((size, fullscreen)) = self.cover
+            && self.may_be_video
+            && !is_playing
+            && window::is_visible(target)
+        {
+            let view = window::current().expect("no borderless window");
+            assert_eq!(
+                (view.target, view.game),
+                (target, (size.0 as i32, size.1 as i32))
+            );
+            self.may_be_video = false;
+            self.mode_of_device = fullscreen.then_some(size);
+        }
+    }
+
     /// The game finds what it has asked for, and what it has left to Direct3D
     fn check_params(&mut self, wish: &Wish, params: PresentParams) {
         if self.device.is_none() {
             return;
         }
+        let window = self.params(wish).window;
+        self.expected = Some(self.expected_params(wish, window, params));
+        let size = (params.width, params.height);
+        // The first refusal is about the real back buffer, if the game has another one. A window may be
+        // as large as the monitor, though, and then there is only one.
+        let has_its_own = size != desktop_size();
+        self.any_format = wish.refusals.len() > usize::from(has_its_own);
+        let target = self.target(&params);
+        let is_borderless = window::current().is_some_and(|view| view.target == target);
+        assert!(!wish.fullscreen || is_borderless || wish.refusals.len() >= 2);
+        self.mode_of_device = (wish.fullscreen && is_borderless).then_some(size);
+        self.cover = is_borderless.then_some((size, wish.fullscreen));
+    }
+
+    /// The parameters after the call: as before, with the values that Direct3D has filled in
+    fn expected_params(&self, wish: &Wish, window: HWND, params: PresentParams) -> PresentParams {
         let asked = self.params(wish);
         let size = if wish.size == (0, 0) {
             self.client_size(self.target(&params))
@@ -395,31 +532,37 @@ impl Game {
             wish.size
         };
         assert_eq!((params.width, params.height), size);
-        assert_eq!(
-            params.format,
-            if wish.format == 0 {
-                X8R8G8B8
-            } else {
-                wish.format
-            }
-        );
+        let format = if wish.format == 0 {
+            X8R8G8B8
+        } else {
+            wish.format
+        };
+        assert_eq!(params.format, format);
         assert_eq!(params.back_buffers, wish.back_buffers.max(1));
         assert_eq!(params.windowed, asked.windowed);
-        assert_eq!(params.window, asked.window);
+        assert_eq!(params.window, window);
         assert_eq!(params.interval, asked.interval);
         assert_eq!(params.refresh_rate, asked.refresh_rate);
-        self.expected = Some(params);
-        // The first refusal is about the real back buffer, if the game has another one. A window may be
-        // as large as the monitor, though, and then there is only one.
-        let has_its_own = size != desktop_size();
-        self.any_format = wish.refusals.len() > usize::from(has_its_own);
-        let is_borderless = window::current().is_some();
-        assert!(!wish.fullscreen || is_borderless || wish.refusals.len() >= 2);
-        self.mode_of_device = (wish.fullscreen && is_borderless).then_some(size);
+        params
     }
 
     /// What must always be true
     fn check(&self) {
+        if !self.may_be_video {
+            self.check_screen();
+        }
+        if let (Some(device), Some(expected)) = (&self.device, self.expected) {
+            // As many as there would be without this DLL. Every game can see the overlay.
+            let habit = self.world.overlay.filter(|_| self.overlay_is_there);
+            let references = 1 + self.loaded + habit.map_or(0, Habit::references);
+            self.check_device(device, expected, references);
+        }
+        if let Some(video) = &self.video {
+            self.check_device(&video.device, video.expected, 1);
+        }
+    }
+
+    fn check_screen(&self) {
         let monitor = primary_monitor().1;
         let mode = self.mode_of_device.or(self.mode);
         let mode = mode.unwrap_or(desktop_size());
@@ -427,6 +570,9 @@ impl Game {
             assert_eq!(size, (mode.0 as i32, mode.1 as i32), "{function}");
         }
         assert_eq!(self.d3d.display_mode(), mode, "GetAdapterDisplayMode");
+        if let (Some(device), Some(_)) = (&self.device, self.expected) {
+            assert_eq!(device.display_modes(), [mode; 2], "GetDisplayMode");
+        }
 
         let real = window_rect(self.window.0);
         match window::current() {
@@ -437,15 +583,9 @@ impl Game {
                 assert_eq!(edges(rect), real);
             }
         }
-
-        let (Some(device), Some(expected)) = (&self.device, self.expected) else {
-            return;
-        };
-        assert_eq!(device.display_modes(), [mode; 2], "GetDisplayMode");
-        self.check_device(device, expected);
     }
 
-    fn check_device(&self, device: &Device, expected: PresentParams) {
+    fn check_device(&self, device: &Device, expected: PresentParams, references: u32) {
         let size = (expected.width, expected.height);
         let back_buffer = device.back_buffer(0).unwrap();
         let (found, format, samples) = describe(back_buffer);
@@ -466,9 +606,6 @@ impl Game {
         assert!(chain.format == expected.format || self.any_format);
         assert_eq!(chain.windowed, expected.windowed);
         assert_eq!(chain.window, self.target(&expected));
-        // As many as there would be without this DLL. Every game can see the overlay.
-        let habit = self.world.overlay.filter(|_| self.overlay_is_there);
-        let references = 1 + self.loaded + habit.map_or(0, Habit::references);
         assert_eq!(device.count_references(), (references + 1, references));
     }
 }
@@ -484,6 +621,7 @@ fn game_finds_what_it_has_asked_for_whatever_it_does() {
             game.run(step);
             game.check();
         }
+        game.run(&Step::EndVideo(true));
         game.release();
         lock(&STORY).clear();
     });

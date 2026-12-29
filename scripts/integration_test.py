@@ -310,7 +310,7 @@ class Game:
             return
         log = self.log()
         steps = [found[1] for found in self.find(r"step ([\w-]+)")]
-        devices = steps.count("device") + steps.count("tiny-device")
+        devices = sum(steps.count(name) for name in ("device", "tiny-device", "video"))
         for line, expected in ((r"CreateDevice: \d+x\d+, ", devices),
                                (r"Reset: \d+x\d+, ", steps.count("reset")),
                                (r"the device is gone$", devices)):
@@ -440,6 +440,11 @@ CASES = [
      + " frames=5 mode=1024x768 resize=1024x768 reset=windowed:1024x768"),
     ("tiny device next to the main one", (1024, 768),
      "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5 tiny-device"),
+    ("video with a device of its own", (1024, 768),
+     "window=1024x768 renderer mode=1024x768 device=windowed:1024x768 frames=5"
+     " video=windowed:1024x768 frames=5 video=windowed:1024x768"),
+    ("video with a fullscreen device", (1024, 768),
+     "window=1024x768 renderer device=fullscreen:1024x768 frames=5 video=fullscreen:800x600"),
     ("16-bit colors", (800, 600), "window=800x600 renderer high-color device=fullscreen:800x600"),
     ("pure device", (1024, 768),
      "window=1024x768 renderer pure-device device=fullscreen:1024x768:4"),
