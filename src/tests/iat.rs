@@ -176,17 +176,19 @@ impl Image {
     }
 }
 
-/// Replacements paired with the addresses of the real functions, as `iat::init` prepares them
-fn hooks() -> Vec<(Hook, usize)> {
-    let hook = |dll, name, replacement| Hook {
+fn hooks() -> [Hook; 4] {
+    let hook = |dll, name, original, replacement| Hook {
         dll,
         name,
+        original,
         replacement,
     };
-    vec![
-        (hook(c"user32.dll", c"GetCursorPos", 0xA1), 0x11),
-        (hook(c"user32.dll", c"ClipCursor", 0xA2), 0x12),
-        (hook(c"kernel32.dll", c"LoadLibraryA", 0xA3), 0x13),
+    [
+        hook(c"user32.dll", c"GetCursorPos", 0x11, 0xA1),
+        hook(c"user32.dll", c"ClipCursor", 0x12, 0xA2),
+        // Some know this one by another address
+        hook(c"user32.dll", c"ClipCursor", 0x22, 0xA2),
+        hook(c"kernel32.dll", c"LoadLibraryA", 0x13, 0xA3),
     ]
 }
 
@@ -221,10 +223,10 @@ fn same_name_from_another_library_is_left_alone() {
 #[test]
 fn imports_without_a_name_are_replaced_by_address() {
     let mut image = Image::new();
-    let imports = [(Ordinal(5), 0x12), (Ordinal(6), 0x78)];
+    let imports = [(Ordinal(5), 0x12), (Ordinal(6), 0x78), (Ordinal(5), 0x22)];
     let slots = image.import(&[("user32.dll", &imports)], true);
-    assert_eq!(image.patch(), ["ClipCursor"]);
-    assert_eq!(image.values(&slots), [0xA2, 0x78]);
+    assert_eq!(image.patch(), ["ClipCursor"; 2]);
+    assert_eq!(image.values(&slots), [0xA2, 0x78, 0xA2]);
 
     // Some linkers and packers keep no table of names at all
     let mut image = Image::new();
@@ -302,16 +304,26 @@ fn export_gets_another_address() {
     let slots = image.export(&[0x10, 0x20, 0x30], &[(c"Create", 2), (c"Destroy", 0)]);
     let base = image.base();
     unsafe {
-        assert!(!replace_export(base, c"Creat", base as usize + 0x99));
+        let at = |distance| Some(base as usize + distance);
+        assert_eq!(replace_export(base, c"Creat", base as usize + 0x99), None);
         assert_eq!(image.values(&slots), [0x10, 0x20, 0x30]);
-        assert!(replace_export(base, c"Create", base as usize + 0x99));
+        assert_eq!(
+            replace_export(base, c"Create", base as usize + 0x99),
+            at(0x30)
+        );
         assert_eq!(image.values(&slots), [0x10, 0x20, 0x99]);
-        assert!(replace_export(base, c"Destroy", base as usize + 0x77));
+        assert_eq!(
+            replace_export(base, c"Destroy", base as usize + 0x77),
+            at(0x10)
+        );
         assert_eq!(image.values(&slots), [0x77, 0x20, 0x99]);
     }
     let mut image = Image::new();
     let base = image.base();
-    assert!(!unsafe { replace_export(base, c"Create", base as usize) });
+    assert_eq!(
+        unsafe { replace_export(base, c"Create", base as usize) },
+        None
+    );
 }
 
 #[test]

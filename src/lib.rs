@@ -98,7 +98,7 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
             if !is_winmm && let Some(reason) = winmm::why_not_first(dir) {
                 log!("winmm.dll of this folder: {reason}");
             }
-            take_the_place_of_direct3d(module, is_winmm);
+            let create9_before = take_the_place_of_direct3d(module, is_winmm);
             // Without this, Windows virtualises sizes and coordinates when display scaling is
             // above 100%
             SetProcessDPIAware();
@@ -116,11 +116,14 @@ unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) 
                 cursor::HIDE.store(true, Relaxed);
             }
             let mut hooks = screen::hooks();
-            hooks.push(Hook {
-                dll: c"d3d9.dll",
-                name: c"Direct3DCreate9",
-                replacement: direct3d_create9 as *const () as usize,
-            });
+            let ours = direct3d_create9 as *const ();
+            let create9 = Hook::new(c"d3d9.dll", c"Direct3DCreate9", ours);
+            hooks.push(create9);
+            // The modules that Windows has connected with Direct3D already know another address
+            hooks.extend(create9_before.map(|original| Hook {
+                original,
+                ..create9
+            }));
             iat::init(dir, hooks);
         }
     }
@@ -135,17 +138,18 @@ unsafe fn stay_loaded() {
     GetModuleHandleExW(flags, DllMain as *const () as *const u16, &mut null_mut());
 }
 
-/// From now on, whoever looks for `Direct3DCreate9` finds `create9`.
+/// From now on, whoever looks for `Direct3DCreate9` finds `create9`. Returns what the others have found
+/// before.
 ///
 /// Under the second name, the `d3d9.dll` of the game is another file: that of Windows, a second copy
 /// of this one, or another wrapper. It is loaded right now, before an overlay can look into it.
-unsafe fn take_the_place_of_direct3d(module: HMODULE, is_winmm: bool) {
+unsafe fn take_the_place_of_direct3d(module: HMODULE, is_winmm: bool) -> Option<usize> {
     let mut library = module;
     if is_winmm {
         library = LoadLibraryW(w!("d3d9.dll"));
         if library.is_null() {
             log!("d3d9.dll does not load, error {}", GetLastError());
-            return;
+            return None;
         }
         log!("Direct3D is in {}", iat::module_path(library).display());
         REAL_D3D9.get_or_init(|| library as usize);
@@ -155,7 +159,7 @@ unsafe fn take_the_place_of_direct3d(module: HMODULE, is_winmm: bool) {
         library.cast(),
         c"Direct3DCreate9",
         create9 as *const () as usize,
-    );
+    )
 }
 
 /// Whether this copy of the DLL does the work. The player may put it into the folder under both

@@ -87,11 +87,9 @@ def binaries():
     return folder
 
 
-def dependencies(dll):
-    """The DLLs that this one cannot be loaded without, from its import table."""
-    with open(dll, "rb") as file:
-        data = file.read()
-
+def imports(data):
+    """The import table of a DLL: its name for each other DLL that it cannot be loaded without, and the
+    place of the entry in the file."""
     def number(at, size=4):
         return int.from_bytes(data[at:at + size], "little")
 
@@ -110,8 +108,21 @@ def dependencies(dll):
     entry = offset(number(optional_header + 104))
     while number(entry + 12):
         name = offset(number(entry + 12))
-        yield data[name:data.index(b"\0", name)].decode()
+        yield data[name:data.index(b"\0", name)].decode(), entry
         entry += 20
+
+
+def take_the_names_away(dll):
+    """Old linkers write the names of the imported functions into one table instead of two. Windows
+    replaces them with addresses there, so nobody finds them once the DLL is loaded. In the place of
+    the other table there is nothing, or something without a meaning, which Wine does not like."""
+    with open(dll, "rb") as file:
+        data = bytearray(file.read())
+    for number, (_, entry) in enumerate(list(imports(data))):
+        address = 0x7FFF0000 if WINDOWS and number % 2 else 0
+        data[entry:entry + 4] = address.to_bytes(4, "little")
+    with open(dll, "wb") as file:
+        file.write(data)
 
 
 # --- Running Windows programs ---------------------------------------------------------------------
@@ -212,11 +223,11 @@ class Game:
     """One launch of the mock game, in a new folder. `steps` are the arguments of the player (see
     player.rs). With `launcher`, the game is started by a program that sets this mode first. With
     `steam`, it is started as if by Steam, which has not brought its overlay along. With `fix`,
-    Windows has a compatibility fix for it. `names` are those of the DLL in the folder of the
-    game."""
+    Windows has a compatibility fix for it. With `old_linker`, its import tables have no names.
+    `names` are those of the DLL in the folder of the game."""
 
     def __init__(self, start, binaries, folder, steps, launcher=None, steam=False, fix=False,
-                 names=("d3d9.dll",)):
+                 old_linker=False, names=("d3d9.dll",)):
         shutil.rmtree(folder, ignore_errors=True)
         player = os.path.join(folder, "player")
         os.makedirs(os.path.join(player, "plugins"))
@@ -232,6 +243,9 @@ class Game:
         files.update({"player/" + name: "d3d9.dll" for name in names})
         for destination, name in files.items():
             shutil.copy(os.path.join(binaries, name), os.path.join(folder, destination))
+        if old_linker:
+            take_the_names_away(os.path.join(player, "player.exe"))
+            take_the_names_away(os.path.join(player, "plugins", "renderer.dll"))
 
         self.names = names
         self.log_path = os.path.join(player, "d3d9_borderless.log")
@@ -536,7 +550,8 @@ class Test:
         case = "no dependencies"
         if not self.wanted(case):
             return
-        needed = list(dependencies(os.path.join(self.binaries, "d3d9.dll")))
+        with open(os.path.join(self.binaries, "d3d9.dll"), "rb") as file:
+            needed = [name for name, _ in imports(file.read())]
         extra = [name for name in needed if re.match("vcruntime|msvcp|lib", name, re.IGNORECASE)]
         if extra or "kernel32.dll" not in map(str.lower, needed):
             fail(f"[{case}] the DLL needs {', '.join(needed)}")
@@ -558,6 +573,21 @@ class Test:
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_LAUNCHER):
             with self.game(case, steps, modes=early, launcher="1024x768") as game:
                 check_picture(case, game, self.desktop, size)
+
+    def test_old_linker(self):
+        """The DLL has to find the functions by their addresses. Direct3D is the difficult one: by the
+        time when the DLL looks, others already get another address than the game has got."""
+        for names in ("d3d9.dll",), *SECOND_NAME:
+            case = "game from an old linker with " + " and ".join(names)
+            if not self.wanted(case):
+                continue
+            # The renderer brings `d3d9.dll` along, and that is the last moment for the overlay
+            steps = "window=1024x768 renderer overlay=jumps:both device=fullscreen:1024x768"
+            with self.game(case, steps, old_linker=True, names=names) as game:
+                if not re.search(r"patched renderer.dll: .*Direct3DCreate9", game.log()):
+                    fail(f"[{case}] the DLL has not found Direct3DCreate9", game.output())
+                check_picture(case, game, self.desktop, (1024, 768))
+                self.check_overlay(case, game, "overlay.dll")
 
     def check_overlay(self, case, game, name):
         """The log has to tell who is in the process and between the game and Direct3D. Whatever the
@@ -925,6 +955,7 @@ def main():
             test.test_dependencies()
             test.test_without_the_dll()
             test.test_borderless()
+            test.test_old_linker()
             test.test_resolution_of_the_monitor()
             test.test_overlay_of_steam()
             test.test_cursor_after_the_overlay_of_steam()

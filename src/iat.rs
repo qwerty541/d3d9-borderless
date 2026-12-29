@@ -41,38 +41,39 @@ use windows_sys::Win32::System::SystemServices::IMAGE_IMPORT_DESCRIPTOR;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// What gets replaced with what. Names are NUL-terminated, as `GetProcAddress` expects.
+#[derive(Clone, Copy)]
 pub struct Hook {
     pub dll: &'static CStr,
     pub name: &'static CStr,
+    /// The addresses of the real function and of ours
+    pub original: usize,
     pub replacement: usize,
 }
 
 impl Hook {
-    /// Address of the real function
-    pub fn original(&self) -> usize {
-        unsafe {
-            let module = GetModuleHandleA(self.dll.as_ptr() as *const u8);
-            GetProcAddress(module, self.name.as_ptr() as *const u8).map_or(0, |f| f as usize)
+    /// For the function that everybody finds under this name now
+    pub fn new(dll: &'static CStr, name: &'static CStr, replacement: *const ()) -> Self {
+        let original = unsafe {
+            let module = GetModuleHandleA(dll.as_ptr() as *const u8);
+            GetProcAddress(module, name.as_ptr() as *const u8).map_or(0, |f| f as usize)
+        };
+        Self {
+            dll,
+            name,
+            original,
+            replacement: replacement as usize,
         }
     }
 }
 
 struct Setup {
     game_dir: PathBuf,
-    /// Replacements paired with the addresses of the real functions
-    hooks: Vec<(Hook, usize)>,
+    hooks: Vec<Hook>,
 }
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 
 pub fn init(game_dir: &Path, hooks: Vec<Hook>) {
-    let hooks = hooks
-        .into_iter()
-        .map(|hook| {
-            let original = hook.original();
-            (hook, original)
-        })
-        .collect();
     let _ = SETUP.set(Setup {
         game_dir: game_dir.to_path_buf(),
         hooks,
@@ -115,10 +116,11 @@ pub unsafe fn exported(base: *mut u8, name: &CStr) -> usize {
 }
 
 /// Gives another address to a function that a module exports, for those who look for it from now on.
-/// Returns whether that has worked.
-pub unsafe fn replace_export(base: *mut u8, name: &CStr, function: usize) -> bool {
-    let place = exports(base).find(|export| export.0 == name);
-    place.is_some_and(|(_, place)| write_pointer(place, function.wrapping_sub(base as usize)))
+/// Returns the one that the others have found before, unless something goes wrong.
+pub unsafe fn replace_export(base: *mut u8, name: &CStr, function: usize) -> Option<usize> {
+    let before = exported(base, name);
+    let (_, place) = exports(base).find(|export| export.0 == name)?;
+    write_pointer(place, function.wrapping_sub(base as usize)).then_some(before)
 }
 
 /// The headers of a loaded module. A program with a copy protection may have wiped them.
@@ -141,7 +143,7 @@ pub fn replacement_for(address: usize) -> Option<usize> {
     // There may be a game that looks for a function whenever it needs it
     static LOGGED: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
     let hooks = &SETUP.get()?.hooks;
-    let (hook, _) = hooks.iter().find(|(_, original)| *original == address)?;
+    let hook = hooks.iter().find(|hook| hook.original == address)?;
     if LOGGED.lock().unwrap().insert(address) {
         crate::log!("GetProcAddress: {}", hook.name.to_string_lossy());
     }
@@ -300,7 +302,7 @@ pub fn is_inside(path: &Path, dir: &Path) -> bool {
 }
 
 /// Rewrites the import table of one loaded module. Returns the names of the replaced functions.
-pub unsafe fn patch_module(base: *mut u8, hooks: &[(Hook, usize)]) -> Vec<String> {
+pub unsafe fn patch_module(base: *mut u8, hooks: &[Hook]) -> Vec<String> {
     let mut patched = Vec::new();
     let table = directory(base, IMAGE_DIRECTORY_ENTRY_IMPORT).VirtualAddress as usize;
     let Some(nt) = headers(base).filter(|_| table != 0) else {
@@ -326,10 +328,10 @@ pub unsafe fn patch_module(base: *mut u8, hooks: &[(Hook, usize)]) -> Vec<String
                 .filter(|entry| inside.contains(entry))
                 .map(|entry| CStr::from_ptr(base.add(entry + 2) as *const c_char));
 
-            for (hook, original) in hooks.iter().filter(|(hook, _)| same_name(hook.dll, dll)) {
+            for hook in hooks.iter().filter(|hook| same_name(hook.dll, dll)) {
                 let found = match name {
                     Some(name) => name == hook.name,
-                    None => slot.read() == *original,
+                    None => *slot == hook.original,
                 };
                 if found && *slot != hook.replacement && write_pointer(slot, hook.replacement) {
                     patched.push(hook.name.to_string_lossy().into_owned());
