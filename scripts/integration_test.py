@@ -351,8 +351,9 @@ def expect_pixel(case, game, desktop, what, x, y, color):
         return all(abs(a - b) <= 8 for a, b in zip(seen, expected))
 
     if not wait_until(is_right):
-        seen = desktop.ask("pixel", x, y)
-        fail(f"[{case}] {what} at {x},{y} is {seen}, not {color}", game.output())
+        seen, window = desktop.ask("pixel", x, y), desktop.ask("window", x, y)
+        fail(f"[{case}] {what} at {x},{y} is {seen}, not {color}. The window there is {window}",
+             game.output())
 
 
 def click(case, game, desktop, x, y):
@@ -847,11 +848,15 @@ class Test:
         ):
             if not self.wanted(case):
                 continue
+            pattern = r"a frame takes (\S+) ms, and a quick one (\S+) ms"
             with self.game(case, "popup=1024x768 renderer hurry " + steps) as game:
-                time.sleep(2)
-            ms = float(game.find(r"a frame takes (\S+) ms")[0].group(1))
-            if not fastest <= ms <= 50:
-                fail(f"[{case}] a frame takes {ms} ms", game.output())
+                if not wait_until(lambda: game.find(pattern)):
+                    fail(f"[{case}] the game draws too few frames", game.output())
+            usual, quick = (float(ms) for ms in game.find(pattern)[0].groups())
+            # A busy machine makes the frames slower, and never faster
+            if usual < fastest or quick > 50:
+                fail(f"[{case}] a frame takes {usual} ms, and a quick one {quick} ms",
+                     game.output())
             # Some virtual monitors are even slower
             rates = {int(found[1]) for found in game.find(r"sees (\d+) Hz")}
             if max(rates, default=0) > 50:
