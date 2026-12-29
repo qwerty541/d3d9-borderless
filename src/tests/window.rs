@@ -347,6 +347,8 @@ fn window_gets_its_frame_back() {
         unsafe { window::leave() };
         assert_eq!(styles(), before, "{role:?}");
         assert_eq!(window_rect(game.0), (0, 0, size.0, size.1), "{role:?}");
+        let inside = (size.0 - frame_x, size.1 - frame_y);
+        assert_eq!(window::client_size(game.0), inside, "{role:?}");
         assert_eq!(window::client_size(child.0), (800, 600), "{role:?}");
 
         // The game changes its mind meanwhile
