@@ -85,7 +85,11 @@ fn file_does_not_grow_forever() {
     for i in 0..LIMIT + 10 {
         crate::log!("line {i}");
     }
-    let text = fs::read_to_string(dir.join("d3d9_borderless.log")).unwrap();
-    assert_eq!(text.lines().count(), LIMIT as usize + 1);
-    assert!(text.lines().last().unwrap().contains("ends here"));
+    let text = || fs::read_to_string(dir.join("d3d9_borderless.log")).unwrap();
+    assert_eq!(text().lines().count(), LIMIT as usize + 1);
+    assert!(text().contains("] too many lines"));
+
+    // Nobody else tells whether the game has crashed
+    crate::log::end();
+    assert!(text().ends_with("] the game has ended\n"));
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- The log has a line for the end of the game. If it is missing, the game has crashed or was ended by force.
+
 ### Fixed
 
 - Games react to the mouse as soon as they should, even if the PC is very busy at the moment when they start. The DLL could take the monitor for one that it cannot wait for, and frames arrived one picture later until the next start.

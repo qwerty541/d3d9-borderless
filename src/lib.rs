@@ -47,6 +47,7 @@ mod winmm;
 use com::Object;
 use iat::Hook;
 use std::cell::Cell;
+use std::env;
 use std::ffi::CStr;
 use std::ffi::c_void;
 use std::hint::black_box;
@@ -64,6 +65,7 @@ use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows_sys::Win32::System::SystemServices::DLL_PROCESS_DETACH;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetProcessDPIAware;
 use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
@@ -71,63 +73,74 @@ use windows_sys::core::w;
 
 #[unsafe(no_mangle)]
 unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
-    if reason == DLL_PROCESS_ATTACH {
-        stay_loaded();
-        let is_winmm = iat::module_name(module).eq_ignore_ascii_case(winmm::NAME);
-        if is_winmm {
-            winmm::load();
-        }
-        if another_copy_is_active() {
-            return 1;
-        }
-        D3D9_BORDERLESS_IS_ACTIVE.store(true, Relaxed);
-
-        let exe = iat::module_path(null_mut());
-        if let Some(dir) = exe.parent() {
-            log::init(dir);
-            log!(
-                "d3d9-borderless {} loaded into {}{}",
-                env!("CARGO_PKG_VERSION"),
-                exe.display(),
-                if is_winmm { " as winmm.dll" } else { "" }
-            );
-            let fixes = iat::compatibility_fixes();
-            if !fixes.is_empty() {
-                log!("Windows has fixes for this game: {}", fixes.join(", "));
-            }
-            if !is_winmm && let Some(reason) = winmm::why_not_first(dir) {
-                log!("winmm.dll of this folder: {reason}");
-            }
-            let create9_before = take_the_place_of_direct3d(module, is_winmm);
-            // Without this, Windows virtualises sizes and coordinates when display scaling is
-            // above 100%
-            SetProcessDPIAware();
-            let has_option =
-                |option: &str| std::env::args_os().any(|arg| arg.eq_ignore_ascii_case(option));
-            if has_option(device::OPTION) {
-                log!(
-                    "{}: regular windows get the whole screen too",
-                    device::OPTION
-                );
-                device::EXPAND_WINDOWS.store(true, Relaxed);
-            }
-            if has_option(cursor::OPTION) {
-                log!("{}: the cursor of Windows stays away", cursor::OPTION);
-                cursor::HIDE.store(true, Relaxed);
-            }
-            let mut hooks = screen::hooks();
-            let ours = direct3d_create9 as *const ();
-            let create9 = Hook::new(c"d3d9.dll", c"Direct3DCreate9", ours);
-            hooks.push(create9);
-            // The modules that Windows has connected with Direct3D already know another address
-            hooks.extend(create9_before.map(|original| Hook {
-                original,
-                ..create9
-            }));
-            iat::init(dir, hooks);
-        }
+    match reason {
+        DLL_PROCESS_ATTACH => begin(module),
+        // The DLL stays until the very end, see `stay_loaded`
+        DLL_PROCESS_DETACH => log::end(),
+        _ => {}
     }
     1
+}
+
+/// The DLL has just been loaded, and Windows does not let any other library in until this is over
+unsafe fn begin(module: HMODULE) {
+    stay_loaded();
+    let is_winmm = iat::module_name(module).eq_ignore_ascii_case(winmm::NAME);
+    if is_winmm {
+        winmm::load();
+    }
+    if another_copy_is_active() {
+        return;
+    }
+    D3D9_BORDERLESS_IS_ACTIVE.store(true, Relaxed);
+
+    let exe = iat::module_path(null_mut());
+    let Some(dir) = exe.parent() else { return };
+    log::init(dir);
+    log!(
+        "d3d9-borderless {} loaded into {}{}",
+        env!("CARGO_PKG_VERSION"),
+        exe.display(),
+        if is_winmm { " as winmm.dll" } else { "" }
+    );
+    let fixes = iat::compatibility_fixes();
+    if !fixes.is_empty() {
+        log!("Windows has fixes for this game: {}", fixes.join(", "));
+    }
+    if !is_winmm && let Some(reason) = winmm::why_not_first(dir) {
+        log!("winmm.dll of this folder: {reason}");
+    }
+    let create9_before = take_the_place_of_direct3d(module, is_winmm);
+    // Without this, Windows virtualises sizes and coordinates when display scaling is above 100%
+    SetProcessDPIAware();
+    read_options();
+
+    let mut hooks = screen::hooks();
+    let ours = direct3d_create9 as *const ();
+    let create9 = Hook::new(c"d3d9.dll", c"Direct3DCreate9", ours);
+    hooks.push(create9);
+    // The modules that Windows has connected with Direct3D already know another address
+    hooks.extend(create9_before.map(|original| Hook {
+        original,
+        ..create9
+    }));
+    iat::init(dir, hooks);
+}
+
+/// The player can add options to the command line of the game
+fn read_options() {
+    let has_option = |option: &str| env::args_os().any(|arg| arg.eq_ignore_ascii_case(option));
+    if has_option(device::OPTION) {
+        log!(
+            "{}: regular windows get the whole screen too",
+            device::OPTION
+        );
+        device::EXPAND_WINDOWS.store(true, Relaxed);
+    }
+    if has_option(cursor::OPTION) {
+        log!("{}: the cursor of Windows stays away", cursor::OPTION);
+        cursor::HIDE.store(true, Relaxed);
+    }
 }
 
 /// An engine with plug-ins unloads them before it ends, and this DLL would go together with the one

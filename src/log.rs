@@ -1,6 +1,7 @@
 //! The `d3d9_borderless.log` file next to the game executable, overwritten on every launch.
 
 use std::env;
+use std::fmt::Arguments;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
@@ -42,19 +43,39 @@ fn open(dir: &Path) -> io::Result<File> {
     OpenOptions::new().append(true).open(path)
 }
 
-pub fn write(line: std::fmt::Arguments) {
+pub fn write(line: Arguments) {
     let mut log = LOG.lock().unwrap();
     let Some(log) = log.as_mut().filter(|log| log.lines < LIMIT) else {
         return;
     };
     log.lines += 1;
-    let time = log.start.elapsed().as_secs_f32();
-    let mut text = format!("[{time:8.3}] {line}\n");
+    log.append(line);
     if log.lines == LIMIT {
-        text += "The log ends here, because it is too long already.\n";
+        log.append(format_args!(
+            "too many lines: only the end of the game gets one more"
+        ));
     }
-    // In one piece, or the lines of two programs could get mixed up
-    let _ = log.file.write_all(text.as_bytes());
+}
+
+/// The last line, if the program ends by itself. There is none after a crash, or if somebody kills it.
+///
+/// Windows has stopped all other threads by now. If one of them was in the middle of a line, nobody is
+/// going to unlock the file any more.
+pub fn end() {
+    if let Ok(mut log) = LOG.try_lock()
+        && let Some(log) = log.as_mut()
+    {
+        log.append(format_args!("the game has ended"));
+    }
+}
+
+impl Log {
+    fn append(&mut self, line: Arguments) {
+        let time = self.start.elapsed().as_secs_f32();
+        // In one piece, or the lines of two programs could get mixed up
+        let text = format!("[{time:8.3}] {line}\n");
+        let _ = self.file.write_all(text.as_bytes());
+    }
 }
 
 /// Writes a line to the log file, with the time since the DLL was loaded.

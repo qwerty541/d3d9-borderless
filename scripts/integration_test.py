@@ -322,10 +322,13 @@ class Game:
 
 
     def check_log(self, case):
-        """The DLL has noticed whatever the game has done to its devices, and nothing else."""
+        """The DLL has noticed whatever the game has done to its devices, and nothing else. It has also
+        noticed that the game has ended without a crash."""
         if not self.names:
             return
         log = self.log()
+        if not log.endswith("] the game has ended\n"):
+            fail(f"[{case}] the log ends too early", self.output())
         steps = [found[1] for found in self.find(r"step ([\w-]+)")]
         devices = sum(steps.count(name) for name in ("device", "tiny-device", "video"))
         resets = steps.count("reset") + len(self.find("the device is back"))
