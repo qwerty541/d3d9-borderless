@@ -305,6 +305,29 @@ fn cursor_stays_if_the_game_has_seen_it_on_its_old_screen() {
     expect(86, 360);
 }
 
+/// The middle of the new screen is as far down as that of the old one
+#[test]
+fn cursor_gets_to_the_middle_even_if_the_game_never_looks_at_it_again() {
+    let _guard = exclusive();
+    let game = GameWindow::new();
+    let start = game.enter((1024, 768)).to_screen(POINT { x: 512, y: 384 });
+    unsafe { SetCursorPos(start.x, start.y) };
+    expect_position(get_cursor_pos, (512, 384));
+
+    let middle = game.enter((1280, 768)).to_screen(POINT { x: 640, y: 384 });
+    let aside = (middle.x + 50, middle.y);
+    for frame in 0..20 {
+        unsafe {
+            SetCursorPos(aside.0, aside.1);
+            expect_position(GetCursorPos, aside);
+            set_cursor_pos(640, 384);
+        }
+        if frame >= 10 {
+            expect_position(GetCursorPos, (middle.x, middle.y));
+        }
+    }
+}
+
 /// Windows has less than 65536 pixels along one axis
 #[test]
 fn every_pixel_has_a_place_on_the_scale() {

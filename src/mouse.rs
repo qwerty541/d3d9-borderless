@@ -37,14 +37,20 @@ struct Look {
     at: POINT,
     /// How large the screen of the game was at this moment
     screen: (i32, i32),
+    /// How often the game has used this place on another screen since then
+    used_late: u32,
 }
 
 static LAST_LOOK: Mutex<Option<Look>> = Mutex::new(None);
 
 /// The game wants to know where the cursor is
 fn look(view: View, on_monitor: POINT) -> POINT {
-    let (at, screen) = (view.to_game(on_monitor), view.game);
-    *LAST_LOOK.lock().unwrap() = Some(Look { at, screen });
+    let at = view.to_game(on_monitor);
+    *LAST_LOOK.lock().unwrap() = Some(Look {
+        at,
+        screen: view.game,
+        used_late: 0,
+    });
     at
 }
 
@@ -52,9 +58,17 @@ fn look(view: View, on_monitor: POINT) -> POINT {
 /// screen of the game is another one all of a sudden. A game that has not looked again may go on with
 /// the old one, for example to put the cursor back into its picture. This leaves at least one of the
 /// two coordinates as it was.
+///
+/// Another game may never look again, and put the cursor in the middle of its screen on every frame. The
+/// middle can have a coordinate in common with the old place too, so this ends after a few times.
 fn is_from_an_old_screen(p: POINT, view: View) -> Option<Look> {
-    let look = *LAST_LOOK.lock().unwrap();
-    look.filter(|look| look.screen != view.game && (look.at.x == p.x || look.at.y == p.y))
+    let mut last = LAST_LOOK.lock().unwrap();
+    let look = last.as_mut()?;
+    if look.screen == view.game || (look.at.x != p.x && look.at.y != p.y) {
+        return None;
+    }
+    look.used_late += 1;
+    (look.used_late <= 10).then_some(*look)
 }
 
 /// Where the cursor has to go on the monitor if the game wants it at `p` on its screen
