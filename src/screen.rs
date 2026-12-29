@@ -6,6 +6,7 @@ use crate::iat::Hook;
 use crate::messages;
 use crate::steam;
 use crate::window;
+use crate::window::View;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::null;
@@ -24,6 +25,7 @@ use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HMONITOR;
+use windows_sys::Win32::Graphics::Gdi::MONITORENUMPROC;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::System::LibraryLoader;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse;
@@ -50,6 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SM_YVIRTUALSCREEN;
 use windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
 use windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX;
+use windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT;
 use windows_sys::core::BOOL;
 
 pub fn hooks() -> Vec<Hook> {
@@ -71,6 +74,7 @@ pub fn hooks() -> Vec<Hook> {
             c"GetSystemMetrics" => get_system_metrics,
             c"GetMonitorInfoA" => get_monitor_info_a,
             c"GetMonitorInfoW" => get_monitor_info_w,
+            c"EnumDisplayMonitors" => enum_display_monitors,
             c"SystemParametersInfoA" => system_parameters_info_a,
             c"SystemParametersInfoW" => system_parameters_info_w,
             c"GetCursorPos" => get_cursor_pos,
@@ -81,14 +85,17 @@ pub fn hooks() -> Vec<Hook> {
             c"SendInput" => send_input,
             c"WindowFromPoint" => window_from_point,
             c"ClipCursor" => clip_cursor,
+            c"GetClipCursor" => get_clip_cursor,
             c"ShowCursor" => cursor::show_cursor,
             c"SetCursor" => cursor::set_cursor,
             c"SetClassLongA" => cursor::set_class_long_a,
             c"SetClassLongW" => cursor::set_class_long_w,
             c"ScreenToClient" => screen_to_client,
             c"ClientToScreen" => client_to_screen,
+            c"MapWindowPoints" => map_window_points,
             c"GetClientRect" => get_client_rect,
             c"GetWindowRect" => get_window_rect,
+            c"GetWindowPlacement" => get_window_placement,
             c"GetWindowLongA" => get_window_long_a,
             c"GetWindowLongW" => get_window_long_w,
             c"SetWindowLongA" => set_window_long_a,
@@ -402,6 +409,29 @@ unsafe fn show_monitor(ok: BOOL, info: *mut MONITORINFO) -> BOOL {
     ok
 }
 
+/// Windows calls a function of the game for each monitor, and it has to get the size that the game knows
+pub unsafe extern "system" fn enum_display_monitors(
+    dc: HDC,
+    area: *const RECT,
+    function: MONITORENUMPROC,
+    data: LPARAM,
+) -> BOOL {
+    type Wanted = (MONITORENUMPROC, LPARAM);
+    unsafe extern "system" fn tell(
+        monitor: HMONITOR,
+        dc: HDC,
+        rect: *mut RECT,
+        wanted: LPARAM,
+    ) -> BOOL {
+        let (function, data) = *(wanted as *const Wanted);
+        let mut rect = *rect;
+        shrink(&mut rect);
+        function.map_or(0, |function| function(monitor, dc, &mut rect, data))
+    }
+    let wanted: Wanted = (function, data);
+    Gdi::EnumDisplayMonitors(dc, area, Some(tell), &raw const wanted as LPARAM)
+}
+
 pub unsafe extern "system" fn system_parameters_info_a(
     action: u32,
     number: u32,
@@ -505,8 +535,30 @@ pub unsafe extern "system" fn send_input(count: u32, inputs: *const INPUT, size:
     KeyboardAndMouse::SendInput(count, inputs.as_ptr(), size)
 }
 
+/// `GetSystemMetrics`, that of Windows or ours
+type Metric = unsafe extern "system" fn(SYSTEM_METRICS_INDEX) -> i32;
+
+/// The rectangle around all monitors
+unsafe fn all_monitors(metric: Metric) -> RECT {
+    let (left, top) = (metric(SM_XVIRTUALSCREEN), metric(SM_YVIRTUALSCREEN));
+    RECT {
+        left,
+        top,
+        right: left + metric(SM_CXVIRTUALSCREEN),
+        bottom: top + metric(SM_CYVIRTUALSCREEN),
+    }
+}
+
 /// Where a screen begins and how large it is, along one axis
 type Span = (i32, i32);
+
+/// The two axes of a rectangle
+fn spans(rect: RECT) -> [Span; 2] {
+    [
+        (rect.left, rect.right - rect.left),
+        (rect.top, rect.bottom - rect.top),
+    ]
+}
 
 /// The coordinates of made-up input go from 0 to 65535, whatever the size of the screen is. This is
 /// the pixel that such a coordinate stands for, as Windows calculates it.
@@ -527,15 +579,8 @@ unsafe fn on_the_monitor(flags: u32, x: i32, y: i32) -> (u32, i32, i32) {
     let Some(view) = window::current().filter(|_| is_place) else {
         return (flags, x, y);
     };
-    type Metric = unsafe extern "system" fn(SYSTEM_METRICS_INDEX) -> i32;
-    let all_monitors = |metric: Metric| -> [Span; 2] {
-        [
-            (metric(SM_XVIRTUALSCREEN), metric(SM_CXVIRTUALSCREEN)),
-            (metric(SM_YVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN)),
-        ]
-    };
     let [across, down] = if has(MOUSEEVENTF_VIRTUALDESK) {
-        all_monitors(get_system_metrics)
+        spans(all_monitors(get_system_metrics))
     } else {
         [SM_CXSCREEN, SM_CYSCREEN].map(|size| (0, get_system_metrics(size)))
     };
@@ -544,7 +589,7 @@ unsafe fn on_the_monitor(flags: u32, x: i32, y: i32) -> (u32, i32, i32) {
         y: pixel_at(y, down),
     });
     // The window may be on any of the monitors
-    let [across, down] = all_monitors(user32::GetSystemMetrics);
+    let [across, down] = spans(all_monitors(user32::GetSystemMetrics));
     let flags = flags | MOUSEEVENTF_VIRTUALDESK;
     (flags, place_of(p.x, across), place_of(p.y, down))
 }
@@ -564,11 +609,28 @@ pub unsafe extern "system" fn clip_cursor(rect: *const RECT) -> BOOL {
     }
 }
 
-// The game window fills the game screen, so screen coordinates equal client coordinates
+/// The game does not know that the DLL confines the cursor. If the game has not done so either, the cursor
+/// can go to the edge of the screen.
+pub unsafe extern "system" fn get_clip_cursor(rect: *mut RECT) -> BOOL {
+    let ok = user32::GetClipCursor(rect);
+    if ok != 0 {
+        let real = all_monitors(user32::GetSystemMetrics);
+        if window::current().is_some() || Gdi::EqualRect(rect, &real) != 0 {
+            *rect = all_monitors(get_system_metrics);
+        }
+    }
+    ok
+}
+
+/// The window of the game fills its screen, and so does the desktop. So the coordinates in there are those
+/// of the screen.
+unsafe fn fills_the_screen(view: &View, hwnd: HWND) -> bool {
+    view.manages(hwnd) || hwnd == user32::GetDesktopWindow()
+}
 
 pub unsafe extern "system" fn screen_to_client(hwnd: HWND, point: *mut POINT) -> BOOL {
     match window::current() {
-        Some(view) if view.manages(hwnd) => 1,
+        Some(view) if fills_the_screen(&view, hwnd) => 1,
         Some(view) => {
             *point = view.to_screen(*point);
             Gdi::ScreenToClient(hwnd, point)
@@ -579,7 +641,7 @@ pub unsafe extern "system" fn screen_to_client(hwnd: HWND, point: *mut POINT) ->
 
 pub unsafe extern "system" fn client_to_screen(hwnd: HWND, point: *mut POINT) -> BOOL {
     match window::current() {
-        Some(view) if view.manages(hwnd) => 1,
+        Some(view) if fills_the_screen(&view, hwnd) => 1,
         Some(view) => {
             let ok = Gdi::ClientToScreen(hwnd, point);
             *point = view.to_game(*point);
@@ -587,6 +649,30 @@ pub unsafe extern "system" fn client_to_screen(hwnd: HWND, point: *mut POINT) ->
         }
         None => Gdi::ClientToScreen(hwnd, point),
     }
+}
+
+/// From one window to another. No window stands for the screen. Returns how far the last point has moved.
+pub unsafe extern "system" fn map_window_points(
+    from: HWND,
+    to: HWND,
+    points: *mut POINT,
+    count: u32,
+) -> i32 {
+    if window::current().is_none() || points.is_null() {
+        return Gdi::MapWindowPoints(from, to, points, count);
+    }
+    let mut moved = 0;
+    for point in slice::from_raw_parts_mut(points, count as usize) {
+        let before = *point;
+        if !from.is_null() {
+            client_to_screen(from, point);
+        }
+        if !to.is_null() {
+            screen_to_client(to, point);
+        }
+        moved = window::pack(point.x - before.x, point.y - before.y) as i32;
+    }
+    moved
 }
 
 pub unsafe extern "system" fn get_client_rect(hwnd: HWND, rect: *mut RECT) -> BOOL {
@@ -607,6 +693,19 @@ pub unsafe extern "system" fn get_window_rect(hwnd: HWND, rect: *mut RECT) -> BO
         }
         _ => show_desktop(hwnd, user32::GetWindowRect(hwnd, rect), rect),
     }
+}
+
+/// A game may remember where its window has been
+pub unsafe extern "system" fn get_window_placement(
+    hwnd: HWND,
+    placement: *mut WINDOWPLACEMENT,
+) -> BOOL {
+    let ok = user32::GetWindowPlacement(hwnd, placement);
+    let view = window::current().filter(|view| view.manages(hwnd));
+    if let (true, Some(view)) = (ok != 0, view) {
+        (*placement).rcNormalPosition = window::window_rect(view, hwnd);
+    }
+    ok
 }
 
 /// The desktop is a window as well, and many games ask it for the size of the screen

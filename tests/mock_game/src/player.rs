@@ -65,21 +65,27 @@ use windows::Win32::Graphics::Gdi::BITSPIXEL;
 use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
 use windows::Win32::Graphics::Gdi::CDS_TYPE;
 use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
 use windows::Win32::Graphics::Gdi::DISP_CHANGE;
 use windows::Win32::Graphics::Gdi::DM_DISPLAYFREQUENCY;
 use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
 use windows::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
+use windows::Win32::Graphics::Gdi::EnumDisplayMonitors;
 use windows::Win32::Graphics::Gdi::EnumDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::GetDeviceCaps;
 use windows::Win32::Graphics::Gdi::GetMonitorInfoA;
+use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Graphics::Gdi::HORZRES;
 use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
 use windows::Win32::Graphics::Gdi::MONITORINFO;
+use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::Graphics::Gdi::VERTRES;
 use windows::Win32::Graphics::Gdi::VREFRESH;
 use windows::Win32::Media::timeGetTime;
@@ -90,6 +96,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_ABSOLUTE;
 use windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::mouse_event;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::BOOL;
 use windows::core::HRESULT;
 use windows::core::PCSTR;
 use windows::core::Result;
@@ -541,10 +548,11 @@ fn run(step: &str) -> String {
 /// renderer.
 fn look() {
     let window = main_window();
+    let show = |rect: RECT| format!("{},{},{},{}", rect.left, rect.top, rect.right, rect.bottom);
     let rect_of = |get: unsafe fn(HWND, *mut RECT) -> Result<()>, window| {
         let mut rect = RECT::default();
         unsafe { get(window, &mut rect) }.unwrap();
-        format!("{},{},{},{}", rect.left, rect.top, rect.right, rect.bottom)
+        show(rect)
     };
     unsafe {
         let metrics = [
@@ -572,6 +580,13 @@ fn look() {
         let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
         let _ = GetMonitorInfoA(monitor, &mut info);
         println!("sees monitor {:?} {:?}", info.rcMonitor, info.rcWork);
+        let mut monitors: Vec<RECT> = Vec::new();
+        let data = LPARAM(&raw mut monitors as isize);
+        let _ = EnumDisplayMonitors(None, None, Some(add_monitor), data);
+        println!(
+            "sees monitors {:?}",
+            monitors.into_iter().map(show).collect::<Vec<_>>()
+        );
         let mut work = RECT::default();
         let data = Some((&raw mut work).cast());
         let _ = SystemParametersInfoA(SPI_GETWORKAREA, 0, data, Default::default());
@@ -582,6 +597,25 @@ fn look() {
             rect_of(GetWindowRect, window),
             rect_of(GetClientRect, window)
         );
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let _ = GetWindowPlacement(window, &mut placement);
+        println!("sees placement {}", show(placement.rcNormalPosition));
+        let mut clip = RECT::default();
+        let _ = GetClipCursor(&mut clip);
+        println!("sees clip {}", show(clip));
+        for (from, to) in [(window, None), (GetDesktopWindow(), Some(window))] {
+            let mut corners = [POINT { x: 10, y: 20 }, POINT { x: 30, y: 40 }];
+            MapWindowPoints(Some(from), to, &mut corners);
+            println!("sees corners {:?}", corners.map(|p| (p.x, p.y)));
+        }
+        let mut p = POINT { x: 10, y: 20 };
+        let _ = ClientToScreen(GetDesktopWindow(), &mut p);
+        print!("sees point {},{}", p.x, p.y);
+        let _ = ScreenToClient(GetDesktopWindow(), &mut p);
+        println!(" and {},{}", p.x, p.y);
 
         let place = POINT { x: 100, y: 200 };
         let _ = SetCursorPos(place.x, place.y);
@@ -598,6 +632,11 @@ fn look() {
         mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, x, y, 0, 0);
         look_at_cursor(place);
     }
+}
+
+unsafe extern "system" fn add_monitor(_: HMONITOR, _: HDC, rect: *mut RECT, list: LPARAM) -> BOOL {
+    unsafe { (*(list.0 as *mut Vec<RECT>)).push(*rect) };
+    true.into()
 }
 
 /// Windows reports success at once, but the cursor may get to its place a little later
