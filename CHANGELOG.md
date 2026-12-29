@@ -7,25 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+This version makes more games work, and the cursor no longer jumps when a game changes its resolution. If all is well with your game, you do not have to hurry.
+
 ### Added
 
 - The log has a last line for the end of the game, such as `game.exe has ended`. If it is missing, the game has crashed or was ended by force.
-- The log tells the version of Windows and the graphics card, so nobody has to ask for them in a bug report.
+- The log tells the version of Windows and the graphics card, so a bug report does not have to ask for them.
+
+### Changed
+
+- The README is for players now. It tells step by step where to put the files, when `winmm.dll` is needed, and what to do if something is wrong. There is a page about the log, too: `docs/log-file.md`.
 
 ### Fixed
 
-- Games react to the mouse as soon as they should, even if the PC is very busy at the moment when they start. The DLL could take the monitor for one that it cannot wait for, and frames arrived one picture later until the next start.
-- The mouse is in the right place in games that look at it before their window does, or that take over their window after it has gone fullscreen, as many mods and libraries do. They used to get its place on the monitor, and not that on their own screen.
-- The cursor stays where it is when a game changes its resolution. In Art of Murder: Hunt for the Puppeteer it jumped to the left edge of the picture whenever "Save the aspect ratio" was switched on.
-- The picture comes back after a video, if a game or one of its libraries plays the video with a Direct3D device of its own. From then on the picture used to be black, or it did not move any more.
-- Games that ask for a refresh rate, such as 60 Hz, get it on a faster monitor, too. With 144 Hz they could be more than twice as fast as they should.
-- Some more functions of Windows tell a game the resolution that it has chosen, and not that of the monitor: those that list the monitors, and that tell the place of a window and how far the cursor can go.
-- The DLL leaves the monitor alone if another program changes the display mode while the game is running, such as another game that you have switched to. It used to bring the old mode back, and took the screen away from that program. The window of the game fits the monitor again as soon as the mode has changed.
-- A game could crash at the start because of the DLL if the tables in its files are unusual, as those of old linkers and of some copy protections are. If there was an overlay as well, such as that of Steam, the two could go on calling each other forever.
-- The DLL works for a game in the root of a drive, too, such as `E:\game.exe`. It did not know there which modules belong to the game.
-- The log of a game stays if its launcher comes back when the game ends. The launcher began a new one if it is in the same folder and had loaded the DLL, too.
-- A game that covers several monitors at once could crash. It runs in regular fullscreen now, as without the DLL.
-- Games that do not want to wait while Direct3D is busy could get only half of their frames on the monitor.
+- The cursor stays where it is when a game changes its resolution. In Art of Murder: Hunt for the Puppeteer it jumped to the left whenever "Save the aspect ratio" was switched on.
+- Clicks land in the right place in more games: in those that read the mouse in an unusual way, and in those with mods that change the window.
+- The picture comes back after a video. In some games it stayed black from then on, or did not move any more.
+- Games that ask for 60 Hz have the right speed on a faster monitor. With 144 Hz they could be more than twice as fast as they should.
+- There is no extra delay between the mouse and the picture any more if the PC was very busy while a game started. It stayed until the next start.
+- Some games showed only half of their frames.
+- Some games could put their menu or the cursor in the wrong place, because a few functions of Windows still told them the resolution of the monitor, and not the one that they had chosen.
+- You can switch to another game that changes the resolution of the monitor. The DLL used to change it back, and took the screen away from that game.
+- Some games crashed or hung at the start because of the DLL, for example those with certain copy protections.
+- A game that covers several monitors at once no longer crashes. It runs in normal fullscreen, as without the DLL.
+- The DLL works for games in the root of a drive, too, such as `E:\game.exe`.
+- If the launcher of a game comes back when the game ends, the log still has the lines of the game.
 
 ## v0.2.0 (29.12.2026)
 

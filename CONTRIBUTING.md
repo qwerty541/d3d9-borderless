@@ -79,7 +79,7 @@ cargo build --release --target i686-pc-windows-msvc
 
 ### Trying it in a game
 
-Put `d3d9.dll` into the folder of the program that draws the game, see the [README](./README.md#installation). After every launch `d3d9_borderless.log` in the same folder shows what the DLL has done, and the README explains [the most important lines](./README.md#troubleshooting).
+Put `d3d9.dll` into the folder of the program that draws the game, see the [README](./README.md#installation). After every launch `d3d9_borderless.log` in the same folder shows what the DLL has done, and [this page](./docs/log-file.md) explains its lines.
 
 Things worth a look:
 
@@ -87,7 +87,7 @@ Things worth a look:
 - clicks in all corners of the picture;
 - Alt+Tab, there and back;
 - the options for the resolution, if there are any;
-- the overlay of Steam: open it, close it, move the mouse.
+- the Steam overlay: open it, close it, move the mouse.
 
 ### Testing
 
@@ -137,13 +137,15 @@ The editor checks the code for the target in `.cargo/config.toml`. So on Windows
 
 ## Project Structure
 
-- `src/` — the DLL. The [README](./README.md#how-it-works) says what each file is for
+- `src/` — the DLL. The list at the top of [`src/lib.rs`](./src/lib.rs) says what each file is for
 - `src/tests/` — unit tests. Those of a module are in the file of the same name, `any_game.rs` is a game that does whatever comes to its mind, and `fake_d3d.rs` stands in for Direct3D
 - `tests/mock_game/` — the game of the integration test, with a launcher, a plug-in, an overlay, and an observer that looks at the desktop from outside
 - `scripts/integration_test.py` — the integration test
 - `scripts/install_cargo_mutants.sh` — installs cargo-mutants for [this kind of code](#testing)
 - `docs/technical-overview.md` — how everything works and why
 - `docs/tested-games.md` — games that somebody has tried
+- `docs/log-file.md` — what the lines of the log mean
+- `docs/images/` — the pictures of the documents
 - `.github/` — CI, the release workflow, Dependabot, the issue forms, and who gets to review a pull request
 - `.vscode/` and `.prettierrc` — settings for the [editor](#editor)
 - `CLAUDE.md` — guidance for AI agents. The rules in there hold for people, too
@@ -162,7 +164,8 @@ The editor checks the code for the target in `.cargo/config.toml`. So on Windows
 ## Documentation
 
 - Keep the [technical overview](./docs/technical-overview.md) in line with the code
-- Update the [README](./README.md) when players have to know something new, and [tested games](./docs/tested-games.md) when it is about one game
+- Update the [README](./README.md) when players have to know something new, [tested games](./docs/tested-games.md) when it is about one game, and [the log file](./docs/log-file.md) when there is another line in the log
+- Players are not programmers. What they read should begin with what they see, and go on with what they can do about it
 - Add an entry under `## Unreleased` in [CHANGELOG.md](./CHANGELOG.md) for everything that players notice
 - Keep this guide and [CLAUDE.md](./CLAUDE.md) current when a change touches what they describe
 

@@ -1,7 +1,12 @@
-name: Bug report
-description: A game does not start, looks wrong or does not understand the mouse
+name: A game does not work
+description: The monitor still switches, the game does not start, or something is wrong with the picture or the mouse
+title: "Problem: "
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: Have you seen [Troubleshooting](https://github.com/qwerty541/d3d9-borderless#troubleshooting)? It has the answer to the most common problems.
+
   - type: input
     id: game
     attributes:
@@ -19,34 +24,6 @@ body:
     validations:
       required: true
 
-  - type: input
-    id: folder
-    attributes:
-      label: Folder with the DLL
-      description: The path inside the folder of the game.
-      placeholder: player
-    validations:
-      required: true
-
-  - type: dropdown
-    id: files
-    attributes:
-      label: Files in this folder
-      description: The DLL has two names, see [Installation](https://github.com/qwerty541/d3d9-borderless#installation).
-      options:
-        - d3d9.dll
-        - d3d9.dll and winmm.dll
-        - winmm.dll
-    validations:
-      required: true
-
-  - type: input
-    id: launch-options
-    attributes:
-      label: Launch options
-      description: What you have added in Steam, in a shortcut or in a command line, if anything.
-      placeholder: "-window -d3d9-borderless"
-
   - type: textarea
     id: problem
     attributes:
@@ -58,55 +35,57 @@ body:
   - type: dropdown
     id: without-the-dll
     attributes:
-      label: Is it the same without the DLL?
+      label: And without the DLL?
       description: Move the files to another folder and start the game again to find out.
       options:
-        - "No, it happens only with the DLL"
-        - "Yes, it is the same"
+        - There is no such problem
+        - The problem is the same
         - I have not checked
     validations:
       required: true
+
+  - type: input
+    id: folder
+    attributes:
+      label: Where have you put the files?
+      description: Write "main folder", or the name of the subfolder if they are in one.
+      placeholder: main folder
+    validations:
+      required: true
+
+  - type: dropdown
+    id: files
+    attributes:
+      label: Which files have you put there?
+      options:
+        - d3d9.dll
+        - d3d9.dll and winmm.dll
+        - winmm.dll
+    validations:
+      required: true
+
+  - type: input
+    id: launch-options
+    attributes:
+      label: Launch options
+      description: What you have added in Steam, in GOG Galaxy or in a shortcut, if anything.
+      placeholder: "-window -d3d9-borderless"
 
   - type: upload
     id: log
     attributes:
       label: Log file
       description: |
-        `d3d9_borderless.log` from the folder with the DLL. Every launch overwrites it, so take it right after the problem. It contains the path to the game, which may include your Windows user name.
+        `d3d9_borderless.log` from the folder with the DLL. Every start of the game overwrites it, so take it right after the problem. Everybody can see it here, and it contains the path to the game. If your Windows user name is a part of that, you may replace the name, but please leave the rest as it is.
 
-        No such file? Then the DLL was not loaded, see [Troubleshooting](https://github.com/qwerty541/d3d9-borderless#troubleshooting). If that does not help, attach a screenshot of the folder.
+        No such file? It may be [somewhere else](https://github.com/qwerty541/d3d9-borderless/blob/master/docs/log-file.md#where-it-is). If it is not there either, attach a screenshot of the folder instead.
     validations:
       required: true
       accept: ".log,.txt,.zip,.png,.jpg"
 
   - type: input
-    id: windows
+    id: special
     attributes:
-      label: Windows
-      description: Press Win + R and type `winver`.
-      placeholder: Windows 10, version 22H2
-    validations:
-      required: true
-
-  - type: input
-    id: graphics
-    attributes:
-      label: Graphics card
-      placeholder: GeForce GTX 750 Ti
-    validations:
-      required: true
-
-  - type: input
-    id: monitors
-    attributes:
-      label: Monitors
-      description: The resolution and the scale of each one, from the display settings of Windows.
-      placeholder: 1920x1080 at 100%
-    validations:
-      required: true
-
-  - type: input
-    id: other-programs
-    attributes:
-      label: Other programs that change the picture
-      placeholder: Steam overlay, RivaTuner Statistics Server
+      label: Is there anything special about your PC?
+      description: Such as more than one monitor, a display scale other than 100%, or other programs that draw over the game.
+      placeholder: Two monitors, 1920x1080 at 100% and 3840x2160 at 150%. RivaTuner Statistics Server

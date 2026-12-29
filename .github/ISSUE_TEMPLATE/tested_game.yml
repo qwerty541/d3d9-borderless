@@ -1,9 +1,10 @@
-name: Tested game
-description: You have tried a game that is not on the list yet
+name: A game works
+description: Tell us about it, and it gets on the list of tested games
+title: "Works: "
 body:
   - type: markdown
     attributes:
-      value: The answers go to the [list of tested games](https://github.com/qwerty541/d3d9-borderless/blob/master/docs/tested-games.md), column by column.
+      value: Your answers go to the [list of tested games](https://github.com/qwerty541/d3d9-borderless/blob/master/docs/tested-games.md). If something is wrong with the game, please take the [other form](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml).
 
   - type: input
     id: game
@@ -32,17 +33,16 @@ body:
   - type: input
     id: folder
     attributes:
-      label: Folder with the DLL
-      description: The path inside the folder of the game.
-      placeholder: player
+      label: Where have you put the files?
+      description: Write "main folder", or the name of the subfolder if they are in one.
+      placeholder: main folder
     validations:
       required: true
 
   - type: dropdown
     id: files
     attributes:
-      label: Files in this folder
-      description: The files that the game needs. The DLL has two names, see [Installation](https://github.com/qwerty541/d3d9-borderless#installation).
+      label: Which files have you put there?
       options:
         - d3d9.dll
         - d3d9.dll and winmm.dll
@@ -54,32 +54,23 @@ body:
     id: launch-options
     attributes:
       label: Launch options
-      description: What has to be added in Steam, in a shortcut or in a command line, if anything.
+      description: What you have added in Steam, in GOG Galaxy or in a shortcut, if anything.
       placeholder: "-window -d3d9-borderless"
-
-  - type: dropdown
-    id: result
-    attributes:
-      label: Result
-      options:
-        - Works
-        - Works, but something is wrong
-        - Does not work
-    validations:
-      required: true
 
   - type: textarea
     id: comment
     attributes:
       label: Comment
-      description: What others should know, such as settings of the game that matter, or what is wrong.
+      description: What others should know, such as settings of the game that matter.
 
   - type: upload
     id: log
     attributes:
       label: Log file
       description: |
-        `d3d9_borderless.log` from the folder with the DLL. It contains the path to the game, which may include your Windows user name.
+        `d3d9_borderless.log` from the folder with the DLL. Everybody can see it here, and it contains the path to the game. If your Windows user name is a part of that, you may replace the name, but please leave the rest as it is.
+
+        No such file? It may be [somewhere else](https://github.com/qwerty541/d3d9-borderless/blob/master/docs/log-file.md#where-it-is).
     validations:
       required: true
       accept: ".log,.txt,.zip"

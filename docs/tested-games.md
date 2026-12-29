@@ -1,59 +1,78 @@
 # Tested games
 
-Where to put the files, what to add to the launch options and what to expect. How to install the DLL and what to do if
-something goes wrong is in the [README](../README.md).
+Games that somebody has tried, with the files that they need and the folder where these go. If you are new here, the
+[README](../README.md) tells what this DLL does.
 
 | Game | Platform | Engine | Folder | Files | Launch options | Result | Comment |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `d3d9.dll`, `winmm.dll` | None | Works on Windows 10 | The overlay of Steam has to be on, see [below](#art-of-murder-hunt-for-the-puppeteer) |
+| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `d3d9.dll` and `winmm.dll` | None | Works on Windows 10 | The Steam overlay has to be on. [Step by step](#art-of-murder-hunt-for-the-puppeteer) |
 
-The folder is given relative to that of the game. The same game from another platform may be a different version, so it
-gets a row of its own.
+- **Folder** is where the files go. It is inside the main folder of the game, which Steam opens if you right-click the
+  game → Manage → Browse local files.
+- The same game from another platform may be a different version, so it gets a row of its own.
 
-If you have tried another game, please [tell about it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml),
-whether it works or not.
+**Your game is not here?** Then nobody has told us about it yet. The DLL is made for any 32-bit game with DirectX 9, so
+[just try it](../README.md#installation). Tell us afterwards, and others do not have to find out by themselves: [it
+works](https://github.com/qwerty541/d3d9-borderless/issues/new?template=tested_game.yml), or [it does
+not](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml). You need a GitHub account for
+that, which is free.
 
 ## Art of Murder: Hunt for the Puppeteer
 
-The game changes the display mode before it loads Direct3D, so `d3d9.dll` alone comes too late: the monitor goes black
-for a moment, and the icons on the desktop may move. `winmm.dll` is there in time, because the overlay of Steam needs it
-from the very beginning.
+1. Download [`d3d9.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/d3d9.dll) and
+   [`winmm.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/winmm.dll). This game needs both.
+   If your browser or virus scanner stops them, see [Is it safe?](../README.md#questions)
+2. In Steam, right-click the game → Manage → Browse local files, and open the folder `player`.
+3. Put both files there, next to `Player.exe`.
+4. Turn the Steam overlay on: right-click the game → Properties → General → "Enable the Steam Overlay while in-game".
+5. Start the game as always. It needs no launch options.
 
-With both files nothing switches, and the game has its own cursor and no other. For about a second at the start there is
-a black window of 1024x768 in the corner. The setting "Save the aspect ratio" works, and the picture is black for a
-moment when it changes.
+For about a second at the start there is a black window in the corner. That is normal. So is a black picture for a
+moment when you switch "Save the aspect ratio" in the settings of the game. With the DLL the picture has the right shape
+either way, and without this setting it is a bit sharper.
 
-If the monitor still switches, `d3d9_borderless.log` tells why. There are two reasons that we know:
+**The monitor still switches?**
 
-- The overlay is off. Turn it on, or start the game in a window with these launch options:
+1. Is the overlay really on? This game switches the monitor very early, and only the overlay makes Windows load
+   `winmm.dll` before that.
+2. Right-click `Player.exe` → Properties → Compatibility, and uncheck everything there. With such a setting Windows
+   takes its own `winmm.dll`.
+3. Nothing helps? Then please [report
+   it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with the file
+   `d3d9_borderless.log` from the folder `player`.
 
-  ```bat
-  cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless -d3d9-hide-cursor & rem %command%
-  ```
-
-  The setting "Save the aspect ratio" does nothing then. The picture keeps its proportions in any case.
-- Windows has a compatibility fix for the game. Versions 0.1.0 and 0.1.1 of this DLL crashed at every exit of this game,
-  and Windows may have noticed that. This line in PowerShell removes the fix, with your own path to the game:
-
-  ```powershell
-  Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' 'C:\Program Files (x86)\Steam\steamapps\common\Art of Murder - Hunt for the Puppeteer\player\Player.exe'
-  ```
-
-## Launch options
-
-In Steam they go to Properties → General → Launch options. For games from elsewhere, put them at the end of the target
-of a shortcut.
-
-A game with a launcher may not pass them on to the program that draws the picture. Then Steam has to start that program
-itself, which takes a longer line:
+**You do not want the overlay?** Then let the game run in a window, and the DLL makes this window as large as the
+monitor. These are the [launch options](../README.md#launch-options) for that, in one line:
 
 ```bat
-cmd /c start "" /d <folder> <program> <options> & rem %command%
+cmd /c start "" /d player player.exe -cmo ..\Game.cmo -window -d3d9-borderless -d3d9-hide-cursor & rem %command%
 ```
 
-- `start "" /d <folder>` starts the program in its own folder, where it looks for its files.
-- `<options>` are those of the game, plus [those of the DLL](../README.md#options).
-- Steam puts its own command in the place of `%command%`, and `rem` makes `cmd` ignore it. Without `%command%` Steam
-  would take the whole line for options of its own command.
+The setting "Save the aspect ratio" does nothing then. The picture has the right shape in any case.
 
-Steam loses track of the game at `cmd` and does not bring its overlay there, so the DLL loads the overlay by itself.
+**Have you ever used version 0.1.0 or 0.1.1 of this DLL?** The game crashed with them at every exit, and Windows may
+have added a compatibility setting that you do not see anywhere. If the monitor still switches, this line in PowerShell
+removes it. Change the path if your game is somewhere else. An error message means that there was nothing to remove, or
+that the path is wrong.
+
+```powershell
+Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' 'C:\Program Files (x86)\Steam\steamapps\common\Art of Murder - Hunt for the Puppeteer\player\Player.exe'
+```
+
+## Games with a launcher
+
+Some launchers keep your [launch options](../README.md#launch-options) for themselves, and the game never gets them. If
+the game is not from Steam, make a shortcut to the `.exe` of the game itself, and write the options into its target. In
+Steam, launch options like these start the game without its launcher:
+
+```bat
+cmd /c start "" /d "bin" "game.exe" -window -d3d9-borderless & rem %command%
+```
+
+- `bin` stands for the folder with the `.exe` of the game, inside the main folder of the game. The game has to start
+  there, or it does not find its files. If the `.exe` is in the main folder, you do not need `/d "bin"`.
+- `game.exe` stands for the `.exe` of the game.
+- After it come the launch options, those of the game and those of the DLL.
+- `& rem %command%` stays as it is. Without it, Steam hands the whole line over to the launcher.
+
+The Steam overlay works then, too: Steam does not bring it to such a game, so the DLL does.
