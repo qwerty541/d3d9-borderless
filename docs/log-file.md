@@ -58,7 +58,7 @@ You can skip these, unless you are curious.
 | --- | --- |
 | `loaded into …`, `loaded into … as winmm.dll` | The DLL is in the game. In the second case Windows has loaded `winmm.dll` first, so this file does the work, and `d3d9.dll` only passes everything on |
 | `Windows 10, build 19045` | Your version of Windows. In a compatibility mode it may be the one of that mode, such as `Windows 5.1` for Windows XP |
-| `graphics card: …` | The graphics card that the game uses, and the version of its driver |
+| `graphics card: …` | The graphics card that the game uses, and the version of its driver. If a laptop has two of them, Windows usually takes the one that saves power. You can change that in the display settings of Windows, under "Graphics" |
 | `-d3d9-borderless: …`, `-d3d9-hide-cursor: …` | This [launch option](../README.md#launch-options) has arrived |
 | `Direct3D is in …` | Where the game gets DirectX 9 from |
 | `Windows has fixes for this game: …` | There are compatibility settings for this game, made by you or by Windows itself. They only matter if the monitor still switches |

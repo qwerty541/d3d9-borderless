@@ -77,12 +77,20 @@ jobs:
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
           fi
-          # But first of all, a player wants to know which file to take and where to put it.
+          # But first of all, a player wants to know which file to take, where to put it, and whether it is
+          # safe. VirusTotal finds a file by its checksum, as soon as the maintainer has uploaded it there.
+          folder=target/i686-pc-windows-msvc/release
+          checksum="$(sha256sum < "$folder/d3d9.dll" | cut --delimiter ' ' --fields 1)"
           {
             cat << NOTES
-          **New here?** \`d3d9.dll\` goes next to the \`.exe\` of your game, and some games also need \`winmm.dll\`. The [installation]($readme#installation) shows it step by step. Do not use the files in online games with an anti-cheat program.
+          **New here?** \`d3d9.dll\` goes next to the \`.exe\` of your game, and some games also need \`winmm.dll\`. The [installation]($readme#installation) shows it step by step.
 
           **Updating?** Replace the old files with the new ones, both if you use both.
+
+          **Is it safe?** See what more than 60 virus scanners say about it [on VirusTotal](https://www.virustotal.com/gui/file/$checksum). There is one result for both files, because they are the same one under two names.
+
+          > [!WARNING]
+          > Do not use the files in online games with an anti-cheat program. This program could think that they are a cheat, and ban you.
 
           ## What is new
           NOTES
@@ -99,7 +107,6 @@ jobs:
           esac
           # The same file under its second name. Windows hides the extensions of files, so players
           # who had to rename a copy could end up with winmm.dll.dll.
-          folder=target/i686-pc-windows-msvc/release
           cp "$folder/d3d9.dll" "$folder/winmm.dll"
           gh release create "$version" "$folder/d3d9.dll" "$folder/winmm.dll" \
             --draft --title "$version" --notes-file notes.md --target "$GITHUB_SHA"
