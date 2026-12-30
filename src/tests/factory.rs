@@ -6,6 +6,7 @@ use crate::tests::device::fullscreen;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::in_dll_main;
 use crate::tests::helpers::method;
 use crate::window;
 
@@ -45,6 +46,18 @@ fn device_for_a_group_of_monitors_is_left_alone() {
     assert_eq!((got.width, got.windowed), (800, 0));
     assert!(window::current().is_none());
     assert_eq!(device.unwrap().release(), (0, 0));
+}
+
+/// The plug-in of Art of Murder that loads textures gets the object in its `DllMain`, and gives it back
+/// there
+#[test]
+fn real_object_stays_if_a_library_gives_it_back_while_it_is_being_unloaded() {
+    let _guard = exclusive();
+    let d3d = Direct3D::new();
+    d3d.query_interface();
+    let release_twice = || [d3d.release(), d3d.release()];
+    assert_eq!(in_dll_main(release_twice), [1, 0]);
+    assert_eq!(d3d.references(), 1);
 }
 
 #[test]

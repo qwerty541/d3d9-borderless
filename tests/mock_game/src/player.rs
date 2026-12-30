@@ -17,7 +17,8 @@
 //! - `device=fullscreen:1024x768` or `device=windowed:1024x768` creates the device, `:4` at the end
 //!   asks for multisampling, and `fullscreen:1024x768@50` for a refresh rate; `reset=` takes the same
 //!   values;
-//! - `tiny-device` creates one more device, as some games do for their own needs;
+//! - `tiny-device` creates one more device, as some games do for their own needs. It is only given
+//!   back when Windows unloads the renderer;
 //! - `video=fullscreen:1024x768` or `video=windowed:1024x768` plays a short video with a device and a
 //!   child window of its own, as some libraries do;
 //! - `exports` looks for every function that `d3d9.dll` should have;

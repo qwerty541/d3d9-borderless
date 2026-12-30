@@ -26,6 +26,7 @@ use crate::factory;
 use crate::tests::clock::RATE;
 use crate::tests::clock::every_picture;
 use crate::tests::helpers::edges;
+use crate::tests::helpers::is_in_dll_main;
 use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
@@ -285,6 +286,7 @@ fn methods_of(kind: &Kind) -> Methods {
     match kind {
         Kind::Direct3D => &[
             (0, query_interface as *const ()),
+            (1, add_ref as *const ()),
             (2, release as *const ()),
             (5, get_adapter_identifier as *const ()),
             (8, get_adapter_display_mode as *const ()),
@@ -414,6 +416,10 @@ unsafe extern "system" fn release(this: Object) -> u32 {
         if left == 0 && state.children > 0 {
             give_up("the last reference to a device that still has other objects");
         }
+    }
+    let ends_a_driver = matches!(com.kind, Kind::Device(_) | Kind::Direct3D);
+    if left == 0 && ends_a_driver && is_in_dll_main() {
+        give_up("a last reference from a DllMain, where a driver may wait forever");
     }
     if left == 0 && !com.device.is_null() {
         if !com.implicit {

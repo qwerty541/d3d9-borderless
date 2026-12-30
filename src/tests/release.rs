@@ -14,6 +14,7 @@ use crate::tests::fake_d3d::lock;
 use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::desktop;
 use crate::tests::helpers::exclusive;
+use crate::tests::helpers::in_dll_main;
 
 /// Our own surfaces hold the device, too, but the game must not notice that either
 #[test]
@@ -109,6 +110,31 @@ fn overlay_can_see_that_the_game_is_done() {
             assert_eq!(device.release(), (0, 0), "{overlay:?}");
             expect_screen(d3d, None, desktop());
         }
+    });
+}
+
+/// A driver may wait for a thread when the device ends, and that one for Windows, which is busy with the
+/// library. The stand-in for Direct3D does not let a device end there.
+#[test]
+fn device_stays_if_a_library_ends_it_while_it_is_being_unloaded() {
+    in_any_company(|d3d, overlay| {
+        let game = GameWindow::new();
+        let mut params = fullscreen(800, 600, game.0);
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        device.present();
+        // Only the library believes that it was the last reference
+        let left = in_dll_main(|| device.release());
+        assert_eq!(left, (0, 1), "{overlay:?}");
+        assert_eq!(devices_released(d3d), 0);
+        expect_screen(d3d, None, desktop());
+
+        // The game may go on with another device
+        if let Some(habit) = overlay {
+            d3d.will_meet_an_overlay(habit);
+        }
+        let device = d3d.create_device(game.0, &mut params).unwrap();
+        assert_eq!(device.present(), borderless());
+        assert_eq!(device.release(), (0, 0));
     });
 }
 
