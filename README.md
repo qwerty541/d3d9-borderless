@@ -31,7 +31,7 @@
 - [Troubleshooting](#troubleshooting)
   - [The monitor still switches](#the-monitor-still-switches)
   - [The game does not start, or the screen stays black](#the-game-does-not-start-or-the-screen-stays-black)
-  - [Windows 11 blocks the DLL](#windows-11-blocks-the-dll)
+  - [Windows 11 blocks the DLL or the game](#windows-11-blocks-the-dll-or-the-game)
   - [There are two cursors](#there-are-two-cursors)
   - [The game is in a small window](#the-game-is-in-a-small-window)
   - [Videos are small and in the upper left corner](#videos-are-small-and-in-the-upper-left-corner)
@@ -49,7 +49,7 @@
 **Borderless fullscreen for old DirectX 9 games that switch your monitor to a low resolution.**
 
 Does an old game switch the whole monitor to something like 1024x768? Then the screen goes black for a moment, the
-picture is stretched, Alt+Tab takes ages, and your desktop icons end up in the wrong places. Put one file into the
+picture is stretched, Alt+Tab takes ages, and your desktop icons may end up in the wrong places. Put one file into the
 folder of the game, and it runs in a borderless window that fills the monitor instead.
 
 ![Two wide monitors with the same game. Without the DLL the picture is at 1024x768 and stretched. With d3d9-borderless the monitor stays at 1920x1080, and the picture has the right shape, with black bars at the sides.](docs/images/before-and-after.svg)
@@ -58,7 +58,8 @@ folder of the game, and it runs in a borderless window that fills the monitor in
 - **The picture has the right shape.** It is as large as possible, with black bars at the sides if the game is 4:3.
 - **Alt+Tab is instant**, as with any other window.
 - **The mouse works as it should.** Clicks land in the right place, and the cursor does not get lost in the black bars.
-- **The Steam overlay is sharp**, and so are other overlays, such as an FPS counter.
+- **The Steam overlay gets the resolution of your monitor**, and so do other overlays, such as an FPS counter. They are
+  sharp, and no longer stretched together with the game.
 - **No installer, no settings.** You copy a file, and those of the game stay as they are.
 
 ## Will it work with my game?
@@ -79,8 +80,9 @@ Do you want to know it beforehand? "DirectX 9.0c" in the system requirements is 
 part of DirectX, and for "32-bit". If it is a game for DirectX 8 or older,
 [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) may help.
 
-**Do not use it in online games with an anti-cheat program.** This program could think that the DLL is a cheat, and ban
-you.
+> [!WARNING]
+> Do not use the DLL in online games with an anti-cheat program. This program could think that the DLL is a cheat, and
+> ban you.
 
 ## Installation
 
@@ -203,12 +205,16 @@ window](#run-the-game-in-a-window-that-fills-the-monitor). If that does not help
    it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with the log of such a
    start.
 
-### Windows 11 blocks the DLL
+### Windows 11 blocks the DLL or the game
 
 If Windows says that a part of the app has been blocked, or if there is an error `0xc0e90002`, this is Smart App
-Control. It stops files that it does not know and that have no signature, and this DLL has none. There are no exceptions
-for single files. You can only turn Smart App Control off completely, which makes your PC less safe, and only an
-up-to-date Windows lets you turn it on again. So think twice.
+Control. It stops files that it does not know and that have no signature. This DLL has none, and the same is true for
+many old games. So it may also be a file of the game that is missing, and the game does strange things: *Art of Murder:
+Hunt for the Puppeteer* asks for a CD key and closes, with the DLL or without it.
+
+You find Smart App Control in Windows Security → App & browser control. There are no exceptions for single files. You
+can only turn it off completely, which makes your PC less safe, and only an up-to-date Windows lets you turn it on
+again. So think twice.
 
 ### There are two cursors
 
@@ -244,8 +250,12 @@ only works in the folder where you put it. The source code is public, GitHub bui
 and the DLL does not go online.
 
 Browsers and virus scanners may still stop it. It is new, it has no signature, and it changes how another program works.
-If you trust it, choose "Keep" in the list of downloads of your browser, and make an exception for this one file in your
-virus scanner. Do not switch the scanner off.
+That is why every release goes to [VirusTotal](https://www.virustotal.com) first, where more than 60 virus scanners look
+at it. The link to the result is in the notes of the
+[release](https://github.com/qwerty541/d3d9-borderless/releases/latest).
+
+If you trust the DLL, choose "Keep" in the list of downloads of your browser, and make an exception for this one file in
+your virus scanner. Do not switch the scanner off.
 
 **Does it change the game or Windows?**
 
@@ -254,8 +264,9 @@ games and settings stay as they are.
 
 **Does it work on Windows 11?**
 
-It should. Every change is tested with a small test game on the server versions of Windows 10 and 11. Nobody has told us
-about a real game on Windows 11 yet.
+Yes. *Art of Murder: Hunt for the Puppeteer* has been played on Windows 10 and 11, and every change is tested with a
+small test game on the server versions of both. Windows 11 may [block the DLL or the
+game](#windows-11-blocks-the-dll-or-the-game), though.
 
 **Can I get rid of the black bars?**
 

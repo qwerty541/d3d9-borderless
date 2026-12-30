@@ -5,7 +5,7 @@ Games that somebody has tried, with the files that they need and the folder wher
 
 | Game | Platform | Engine | Folder | Files | Launch options | Result | Comment |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `d3d9.dll` and `winmm.dll` | None | Works on Windows 10 | The Steam overlay has to be on. [Step by step](#art-of-murder-hunt-for-the-puppeteer) |
+| Art of Murder: Hunt for the Puppeteer | Steam | Virtools | `player` | `d3d9.dll` and `winmm.dll` | None | Works on Windows 10 and 11 | The Steam overlay has to be on. [Step by step](#art-of-murder-hunt-for-the-puppeteer) |
 
 - **Folder** is where the files go. It is inside the main folder of the game, which Steam opens if you right-click the
   game → Manage → Browse local files.
@@ -19,13 +19,15 @@ that, which is free.
 
 ## Art of Murder: Hunt for the Puppeteer
 
-1. Download [`d3d9.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/d3d9.dll) and
+1. Have you just installed the game? Then start it once without the DLL, and close it again. If it asks for a CD key,
+   Windows 11 has most likely [blocked a part of the game](../README.md#windows-11-blocks-the-dll-or-the-game).
+2. Download [`d3d9.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/d3d9.dll) and
    [`winmm.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/winmm.dll). This game needs both.
    If your browser or virus scanner stops them, see [Is it safe?](../README.md#questions)
-2. In Steam, right-click the game → Manage → Browse local files, and open the folder `player`.
-3. Put both files there, next to `Player.exe`.
-4. Turn the Steam overlay on: right-click the game → Properties → General → "Enable the Steam Overlay while in-game".
-5. Start the game as always. It needs no launch options.
+3. In Steam, right-click the game → Manage → Browse local files, and open the folder `player`.
+4. Put both files there, next to `Player.exe`.
+5. Turn the Steam overlay on: right-click the game → Properties → General → "Enable the Steam Overlay while in-game".
+6. Start the game as always. It needs no launch options.
 
 For about a second at the start there is a black window in the corner. That is normal. So is a black picture for a
 moment when you switch "Save the aspect ratio" in the settings of the game. With the DLL the picture has the right shape

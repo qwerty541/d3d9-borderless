@@ -140,7 +140,7 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   when the process ends. That is so on Windows Server 2022 and 2025 and in Wine.
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
   50 ms after the change. On the virtual monitor of a GitHub runner one can be faster than that, but on a real one a
-  single change takes about 330 ms.
+  single change takes about 330 ms. Windows 11 puts the icons back by itself afterwards.
 - When a program changes the display mode, Direct3D of Windows takes the devices away from all the others, even from
   those in a window. They have to be reset (`D3DERR_DEVICENOTRESET`). A device in Wine does not mind.
 - The desktop mode is restored in `CreateDevice` and not earlier. A game that gets `WM_DISPLAYCHANGE` while it is still
