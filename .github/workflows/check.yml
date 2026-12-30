@@ -131,9 +131,11 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --target ${{ env.TARGET }}
 
-      # The tests create windows, so they need a display.
+      # The tests create windows, so they need a display. Only nightly can run them in a random order.
       - name: Tests
-        run: ${{ runner.os == 'Linux' && 'xvfb-run' || '' }} cargo test --target ${{ env.TARGET }}
+        run: >-
+          ${{ runner.os == 'Linux' && 'xvfb-run' || '' }} cargo test --target ${{ env.TARGET }}
+          ${{ matrix.rust == 'nightly' && '-- -Z unstable-options --shuffle' || '' }}
 
   integration:
     name: DLL integration test

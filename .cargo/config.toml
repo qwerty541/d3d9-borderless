@@ -9,9 +9,12 @@ runner = "wine"
 # Lets the linker match undecorated export names to stdcall symbols such as _Direct3DCreate9@4
 rustflags = ["-C", "link-arg=-Wl,--enable-stdcall-fixup"]
 
-# Wine starts its debugger when a program has crashed, and a test would wait for it forever
 [env]
+# Wine starts its debugger when a program has crashed, and a test would wait for it forever
 WINEDLLOVERRIDES = "winedbg.exe=d"
+# A test may end the whole run. If the thread of another test is just ending at this moment, Wine 10 loses
+# the exit code, and returns zero as if all were well. Nearly all tests wait for each other anyway.
+RUST_TEST_THREADS = "1"
 
 [target.i686-pc-windows-msvc]
 # Without this the DLL would need the Visual C++ runtime, which not every player has

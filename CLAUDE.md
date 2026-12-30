@@ -234,8 +234,9 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
     them. A fixed pause is right only if nothing goes wrong when it is too short;
   - the unit tests have a time of their own ([time.rs](src/tests/time.rs)). It goes on when somebody sleeps, and never
     by itself;
-  - they run in another order each time, and `start_over` forgets what the last one has left behind. Try more orders
-    with `cargo +nightly test -- -Z unstable-options --shuffle`;
+  - they do not depend on their order, because `start_over` forgets what the last one has left behind. Nightly runs them
+    in a random one: `cargo +nightly test -- -Z unstable-options --shuffle`. If that fails, the output has the number
+    for `--shuffle-seed`;
   - if a test still fails now and then, keep all processors of a runner busy, freeze the programs of the test for up to
     a second at random moments, and repeat it like that. It fails much sooner then.
 - `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later. After a change of
@@ -243,13 +244,16 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
   Then `GetCursorPos` and `GetCursorInfo` may not agree for half a second and longer, whatever the game does.
 - A crash in the end of a game does not show in the exit code if it happens in a window procedure. The case `engine that
   unloads its plug-ins` therefore waits for the last message of the window.
+- Wine 10 may return zero for a program that has failed, if one of its threads is just ending at the same moment. The
+  unit tests run one at a time for this reason (`RUST_TEST_THREADS` in [.cargo/config.toml](.cargo/config.toml)):
+  `give_up` in `fake_d3d.rs` ends the whole run, and that must not look like a success.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.
 - In a new folder the mock game is started for the first time, so the compatibility layer is there. The case
   `overlay of Steam` relies on that. A compatibility mode is a string value in
   `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`, with the path of the `.exe` as its name and
   `~ WINXPSP3`, for example, as its data.
-- On ARM Wine needs an emulator, and two things may happen that are not our bugs. The mock game hangs in a drawing call:
-  set `csmt` to 0 (`REG_DWORD`) in `HKCU\Software\Wine\Direct3D`. The unit tests crash: set `RUST_TEST_THREADS=1`.
+- On ARM Wine needs an emulator, and the mock game may hang in a drawing call. That is not our bug: set `csmt` to 0
+  (`REG_DWORD`) in `HKCU\Software\Wine\Direct3D`.
 
 ### Experiments
 
