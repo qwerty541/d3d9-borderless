@@ -27,10 +27,12 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Foundation::LRESULT;
+use windows_sys::Win32::Foundation::NTSTATUS;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::WPARAM;
@@ -39,6 +41,7 @@ use windows_sys::Win32::Graphics::Gdi::HMONITOR;
 use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
 use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::MonitorFromPoint;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExA;
 use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcA;
@@ -80,6 +83,37 @@ pub fn start_over() {
         window::leave();
         screen::change_display_settings_a(null(), 0);
     }
+}
+
+/// The thread that is in the middle of `in_dll_main`
+static IN_DLL_MAIN: AtomicU32 = AtomicU32::new(0);
+
+/// Does something as a library does it in its `DllMain`, while Windows is loading or unloading it
+pub fn in_dll_main<T>(f: impl FnOnce() -> T) -> T {
+    #[link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated")]
+    unsafe extern "system" {
+        fn LdrLockLoaderLock(flags: u32, state: *mut u32, cookie: *mut usize) -> NTSTATUS;
+        fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> NTSTATUS;
+    }
+    /// A test that fails has to let go of it, too, or the other threads would wait forever
+    struct Lock(usize);
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            IN_DLL_MAIN.store(0, Relaxed);
+            unsafe { LdrUnlockLoaderLock(0, self.0) };
+        }
+    }
+    let mut lock = Lock(0);
+    unsafe {
+        LdrLockLoaderLock(0, null_mut(), &mut lock.0);
+        IN_DLL_MAIN.store(GetCurrentThreadId(), Relaxed);
+    }
+    f()
+}
+
+/// For those who should not ask the function that is being tested
+pub fn is_in_dll_main() -> bool {
+    IN_DLL_MAIN.load(Relaxed) == unsafe { GetCurrentThreadId() }
 }
 
 /// Runs a test with many inputs that nobody has thought of. If one of them fails, simpler and simpler

@@ -185,7 +185,7 @@ A Direct3D object starts with a pointer to a table of its methods, the vtable. T
 
 - **`IDirect3D9`**, which creates the devices. On Windows all such objects share one vtable, so a change in there would
   concern everybody in the process. The game gets a wrapper instead, an object with a vtable of its own: `CreateDevice`
-  is ours, and the other methods go on to the real object.
+  is ours, and most of the others go on to the real object.
 - **`IDirect3DDevice9`**, the device. It remains the same object, because Direct3D hands it out in other ways, too, but
   it gets a vtable from us. A replacement in the original one would not last: on Windows every device carries its vtable
   inside, and Direct3D fills it anew whenever a game records a state block. In Wine all devices share one. So the new
@@ -206,6 +206,7 @@ The methods are found by their indices from `d3d9.h`:
 | `IDirect3DDevice9::SetCursorPosition` | 11 | In a window its coordinates go straight to `SetCursorPos` |
 | `IDirect3DDevice9::SetViewport` | 47 | To see whether the game draws black bars by itself |
 | `IDirect3DDevice9::Release` | 2 | To notice when a device is about to end, see [references](#the-back-buffer) |
+| `IDirect3D9::Release` | 2 | To end nothing while Windows is busy with a library, see [Threads and locks](#threads-and-locks) |
 | `IDirect3DSwapChain9::Present`, `GetFrontBufferData`, `GetBackBuffer`, `GetDisplayMode`, `GetPresentParameters` | 3, 4, 5, 7, 9 | The same for games that use the swap chain of the device. `D3DPRESENT_DONOTWAIT` is ignored: the game waits after the frame anyway, and would do so twice if Direct3D refused the frame |
 
 ### Overlays
@@ -615,6 +616,21 @@ The import tables may be patched by several threads at the same time, because ea
 of them writes at a time: the memory is read-only, and they would take the permission away from each other. Another
 thread may also unload a module at any time, so the DLL holds it while it reads the tables.
 
+**Nothing of Direct3D ends in a `DllMain`.** A library may give its device back while Windows unloads it. [Microsoft
+advises against
+that](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/d3d10-graphics-programming-guide-dxgi#dxgi-responses-from-dllmain),
+but the plug-in of Art of Murder: Hunt for the Puppeteer that loads textures does so when the game ends. Windows holds
+the loader lock at this moment, so no other thread can begin or end, and at the end of the process all the others are
+gone already. A driver that waits for one of its own threads waits forever. On a laptop with Windows 11 and newer
+graphics of Intel, the game never came to its end: the window was gone, the log stopped after the main device, and for
+Steam the game was still running. The mock game can do the same. At the end of the process it hangs under Wine, and on
+Windows Server it vanishes before the log has its last line.
+
+That is why the DLL looks who has the loader lock (*`loader.rs`*). If it is the thread that gives back the last
+reference, the reference stays, and the game gets to know that the device is gone. In fact it goes together with the
+process. The same is true for `IDirect3D9`. No function of Windows tells who has the lock, so the DLL looks it up in the
+block of data that Windows keeps for every process.
+
 The release build aborts on a panic, because unwinding through the stack frames of the game is not allowed.
 
 ## A real session, line by line
@@ -689,10 +705,14 @@ goes on drawing.
 Later versions write a few more lines. The second one is the version of Windows, such as `Windows 10, build 19045`, and
 the first device brings the name of the graphics card and the version of its driver (*`pc.rs`*).
 
-The last line is `player.exe has ended` there. Windows tells the DLL about that, but not if the game has crashed or was
-ended by force. Then the line is missing. The name is there because a launcher in the same folder may have loaded the
-DLL, too, and write to the same file. The lines of both stay if the second one starts within ten seconds after the last
-line of the first one: some launchers come back as soon as the game ends, and the log would only be about them
+When the player leaves the game, the main device goes first. The tiny one belongs to a plug-in, which does not give it
+back before Windows unloads it. So its line is `the device is gone, but it stays in memory, …`, see [Threads and
+locks](#threads-and-locks).
+
+The last line is `player.exe has ended` there. Windows tells the DLL about that, but not if the game has crashed, hangs,
+or was ended by force. Then the line is missing. The name is there because a launcher in the same folder may have loaded
+the DLL, too, and write to the same file. The lines of both stay if the second one starts within ten seconds after the
+last line of the first one: some launchers come back as soon as the game ends, and the log would only be about them
 otherwise.
 
 ## Tests

@@ -23,6 +23,7 @@ mod fake_d3d;
 mod helpers;
 mod hooks;
 mod iat;
+mod loader;
 mod log;
 mod messages;
 mod mouse;

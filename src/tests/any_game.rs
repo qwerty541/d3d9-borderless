@@ -27,6 +27,7 @@ use crate::tests::helpers::GameWindow;
 use crate::tests::helpers::edges;
 use crate::tests::helpers::exclusive;
 use crate::tests::helpers::for_any;
+use crate::tests::helpers::in_dll_main;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::start_over;
 use crate::tests::helpers::window_rect;
@@ -112,7 +113,10 @@ enum Step {
     /// Whether the device goes first, or the window
     EndVideo(bool),
     RecordStateBlock,
-    ReleaseDevice,
+    /// Whether it happens in the `DllMain` of a library, while Windows is unloading it
+    ReleaseDevice(bool),
+    /// The library with the tiny devices gives them back like that
+    ReleaseTinyDevices,
 }
 
 /// What else there is, besides the game
@@ -221,7 +225,8 @@ fn any_step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::ShowVideo),
         1 => any::<bool>().prop_map(Step::EndVideo),
         1 => Just(Step::RecordStateBlock),
-        1 => Just(Step::ReleaseDevice),
+        1 => any::<bool>().prop_map(Step::ReleaseDevice),
+        1 => Just(Step::ReleaseTinyDevices),
     ]
 }
 
@@ -335,11 +340,15 @@ impl Game {
         (self.loaded, self.is_loading) = (0, false);
     }
 
-    fn release(&mut self) {
+    fn release(&mut self, is_in_dll_main: bool) {
         self.unload();
         (self.expected, self.mode_of_device, self.cover) = (None, None, None);
         if let Some(device) = self.device.take() {
-            assert_eq!(device.release(), (0, 0), "references");
+            if is_in_dll_main {
+                assert_eq!(in_dll_main(|| device.release()), (0, 1), "references");
+            } else {
+                assert_eq!(device.release(), (0, 0), "references");
+            }
             self.overlay_is_there = false;
             self.may_be_video |= self.video.is_some();
         }
@@ -365,7 +374,7 @@ impl Game {
                 self.cover = None;
             }
             Step::CreateDevice(wish) => {
-                self.release();
+                self.release(false);
                 self.wait_for_overlay();
                 let mut params = self.params(wish);
                 self.d3d.will_return(&wish.refusals);
@@ -474,7 +483,12 @@ impl Game {
                     device.record_state_block();
                 }
             }
-            Step::ReleaseDevice => self.release(),
+            Step::ReleaseDevice(is_in_dll_main) => self.release(*is_in_dll_main),
+            Step::ReleaseTinyDevices => {
+                for device in self.tiny.drain(..) {
+                    assert_eq!(in_dll_main(|| device.release()), (0, 1));
+                }
+            }
         }
     }
 
@@ -645,7 +659,7 @@ fn game_finds_what_it_has_asked_for_whatever_it_does() {
             game.check();
         }
         game.run(&Step::EndVideo(true));
-        game.release();
+        game.release(false);
         lock(&STORY).clear();
     });
 }

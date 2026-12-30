@@ -33,6 +33,7 @@ use windows::Win32::System::LibraryLoader::GetModuleFileNameA;
 use windows::Win32::System::LibraryLoader::GetProcAddress;
 use windows::Win32::System::LibraryLoader::LoadLibraryA;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows::Win32::System::SystemServices::DLL_PROCESS_DETACH;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::BOOL;
 use windows::core::Error;
@@ -44,8 +45,14 @@ use windows::core::s;
 
 /// Under the name of the overlay of Steam this library is one, and goes to work as soon as it is
 /// loaded.
+///
+/// The tiny devices go when it is unloaded, and not earlier. The plug-in of Art of Murder that loads
+/// textures does the same, although it is dangerous.
 #[unsafe(no_mangle)]
 extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
+    if reason == DLL_PROCESS_DETACH {
+        TINY.lock().unwrap().clear();
+    }
     let mut path = [0u8; 1024];
     let length = unsafe { GetModuleFileNameA(Some(module), &mut path) } as usize;
     if reason == DLL_PROCESS_ATTACH && path[..length].ends_with(b"\\GameOverlayRenderer.dll") {
@@ -86,8 +93,6 @@ unsafe impl<T> Send for Shared<T> {}
 struct Renderer {
     direct3d: IDirect3D9,
     device: Option<IDirect3DDevice9>,
-    /// Devices that have nothing to do with the picture
-    tiny: Vec<IDirect3DDevice9>,
     params: D3DPRESENT_PARAMETERS,
     habits: Habits,
     loader: Option<JoinHandle<Shared<Vec<IDirect3DTexture9>>>>,
@@ -98,12 +103,14 @@ unsafe impl Send for Renderer {}
 
 static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
 
+/// Devices that have nothing to do with the picture, and what they have been created with
+static TINY: Mutex<Vec<Shared<(IDirect3DDevice9, IDirect3D9)>>> = Mutex::new(Vec::new());
+
 fn with_renderer(f: impl FnOnce(&mut Renderer) -> Result<()>) -> HRESULT {
     let mut renderer = RENDERER.lock().unwrap();
     let renderer = renderer.get_or_insert_with(|| Renderer {
         direct3d: unsafe { Direct3DCreate9(D3D_SDK_VERSION) }.expect("no Direct3D 9"),
         device: None,
-        tiny: Vec::new(),
         params: D3DPRESENT_PARAMETERS::default(),
         habits: Habits::default(),
         loader: None,
@@ -399,8 +406,10 @@ extern "system" fn create_tiny_device(focus: HWND) -> HRESULT {
             Windowed: true.into(),
             ..Default::default()
         };
-        let device = renderer.create_device(focus, &mut params)?;
-        renderer.tiny.extend(device);
+        if let Some(device) = renderer.create_device(focus, &mut params)? {
+            let direct3d = renderer.direct3d.clone();
+            TINY.lock().unwrap().push(Shared((device, direct3d)));
+        }
         Ok(())
     })
 }

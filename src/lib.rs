@@ -25,6 +25,7 @@
 //! - `subclass`: our window procedure in front of that of the game;
 //! - `view`: the mapping between the monitor and the screen of the game;
 //! - `iat` and `com`: how the functions of Windows and the methods of Direct3D get replaced;
+//! - `loader`: whether Windows is busy with a library, which is no time to end anything;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
 //! - `winmm`: the second name of this DLL, which gets it into the game earlier;
 //! - `log`: the log file;
@@ -48,6 +49,7 @@ mod device;
 mod factory;
 mod hooks;
 mod iat;
+mod loader;
 mod log;
 mod messages;
 mod mouse;

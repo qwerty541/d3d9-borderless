@@ -48,7 +48,7 @@ different each time.
 | `window … does not respond`, `Reset: a device that should be gone` | The game does something that the DLL does not expect | If something is wrong with the game, please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 | `d3d9.dll does not load, error …` | You have our `winmm.dll` and the `d3d9.dll` of another mod, and Windows cannot load the latter | Check the installation of that mod, or take our `d3d9.dll` |
 | You have added a launch option of the DLL, and no line begins with it | The option has not arrived | See [Launch options](../README.md#launch-options) |
-| There is no `game.exe has ended` in the end | The game has crashed, or somebody has ended it by force. Some games do that themselves | If it was a crash, please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
+| There is no `game.exe has ended` in the end | The game has crashed, or it still runs without a window: look for it in the Task Manager. It may also be that somebody has ended it by force. Some games do that themselves | If it has crashed or still runs, please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 
 ## Lines that are normal
 
@@ -79,6 +79,7 @@ You can skip these, unless you are curious.
 | `the device is lost for now` | DirectX cannot draw at the moment, for example because another program switches the monitor. The game is going to try it again |
 | `not the main device, left alone` | The game uses DirectX for something else as well, such as a look at the graphics card |
 | `the device is gone` | The game is done with DirectX. It ends now, or begins anew in the next lines |
+| `the device is gone, but it stays in memory, …` | The same, but at a moment when some graphics cards would let the game hang. The DLL leaves the rest to the end of the game |
 | `the window of a device that is already there gets the whole screen` | The game has started in a window and wants the whole screen now |
 | `window … is 1280x720 now, as far as the game knows` | The resolution of the game has changed |
 | `the cursor stays in 960x720 at (160, 0) of the game screen` | The game draws black bars by itself, and the cursor keeps out of them |

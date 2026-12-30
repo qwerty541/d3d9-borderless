@@ -60,6 +60,7 @@ changes.
 | [src/device.rs](src/device.rs) | `CreateDevice`, `Reset`, `Present` and more: what Direct3D is asked for, and what the game gets |
 | [src/owner.rs](src/owner.rs) | What is known about each device, and which of them has the screen |
 | [src/release.rs](src/release.rs) | The last reference to a device, which overlays hold as well |
+| [src/loader.rs](src/loader.rs) | Whether we have been called by a `DllMain`, where nothing of Direct3D may end |
 | [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
 | [src/clock.rs](src/clock.rs) | The monitor as a clock: the game waits for it after a frame, and not Direct3D before it |
 | [src/window.rs](src/window.rs) | The borderless window: where everything is, and how it gets there |
@@ -94,7 +95,8 @@ changes.
   only question is whether it is the last one.
 - **No lock is held during a call that can send a message.** The window procedure would wait for the same lock forever.
 - **A window is rearranged by its own thread only**, with the private message in `window.rs`.
-- **`DllMain` runs under the loader lock:** no threads, no waiting, no Direct3D.
+- **`DllMain` runs under the loader lock:** no threads, no waiting, no Direct3D. A library of the game may break this
+  rule and call us from its own `DllMain`: a device does not end there, see `release.rs`.
 - **Never take the game down.** A panic ends the process. If something can fail on the machine of a player, write a line
   to the log and go on in the next best way. The last resort is what the game would have done without the DLL.
 - **The game must not notice.** It finds its own values in the structures that it has passed, the last `Release` returns
@@ -128,6 +130,14 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   surfaces of the device, as long as nobody touches them.
 - A pure device does answer `GetViewport` and `GetScissorRect`, which should not work according to the documentation.
 - In Wine all devices share one vtable, and `GetBackBuffer` of the device goes through the vtable of the swap chain.
+- **The end of a device in a `DllMain`** is fatal at the end of the process: under Wine the game hangs, and on Windows
+  Server it vanishes right there, without an error and before our own `DllMain` is called. If a library is unloaded in
+  the middle of the process, both get away with it, at least with a software renderer. The log of a laptop with newer
+  graphics of Intel ended at the same place, and the game went on without a window. Such graphics, those of the 12th
+  generation and later, have no driver for Direct3D 9, so Windows takes D3D9On12 for them.
+- **Who has the loader lock** is in the process environment block: `fs:[0x30]`, a pointer to a critical section at the
+  offset `0xa0`, and in there `OwningThread`. It is the current thread while a library is loaded or unloaded, and also
+  when the process ends. That is so on Windows Server 2022 and 2025 and in Wine.
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
   50 ms after the change. On the virtual monitor of a GitHub runner one can be faster than that, but on a real one a
   single change takes about 330 ms.

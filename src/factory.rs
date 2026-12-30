@@ -5,12 +5,15 @@
 //! in there, it would take that for one more original, and the two would call each other forever.
 //! So the real object stays as Direct3D has made it, and only the game gets to see this one.
 
+use crate::back_buffer::references;
 use crate::com::Object;
 use crate::d3d9::DisplayMode;
 use crate::d3d9::FOR_ALL_MONITORS;
 use crate::d3d9::PresentParams;
 use crate::d3d9::direct3d;
+use crate::d3d9::unknown;
 use crate::device;
+use crate::loader;
 use std::arch::naked_asm;
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::HWND;
@@ -52,6 +55,7 @@ unsafe impl Sync for Vtable {}
 static VTABLE: Vtable = {
     let mut methods = forward_all!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21);
     methods[direct3d::query_interface::INDEX] = query_interface as *const ();
+    methods[unknown::release::INDEX] = release as *const ();
     methods[direct3d::get_adapter_display_mode::INDEX] = get_adapter_display_mode as *const ();
     methods[direct3d::create_device::INDEX] = create_device as *const ();
     Vtable(methods)
@@ -81,6 +85,16 @@ unsafe extern "system" fn query_interface(
         *out = this;
     }
     hr
+}
+
+/// With the last reference Direct3D lets go of the driver. That does not belong into a `DllMain` any
+/// more than the end of a device, see `release.rs`.
+unsafe extern "system" fn release(this: Object) -> u32 {
+    let real = real(this);
+    if loader::is_at_work() && references(real) == 1 {
+        return 0;
+    }
+    unknown::release(real)
 }
 
 unsafe extern "system" fn get_adapter_display_mode(

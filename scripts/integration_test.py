@@ -330,13 +330,15 @@ class Game:
         if not log.endswith("] player.exe has ended\n"):
             fail(f"[{case}] the log ends too early", self.output())
         steps = [found[1] for found in self.find(r"step ([\w-]+)")]
-        devices = sum(steps.count(name) for name in ("device", "tiny-device", "video"))
+        devices = sum(steps.count(name) for name in ("device", "video"))
+        tiny_devices = steps.count("tiny-device")
         resets = steps.count("reset") + len(self.find("the device is back"))
         for line, expected in ((r"Windows 1\d, build \d+$", 1),
                                (r"graphics card: .+, driver \d+\.\d+\.\d+\.\d+$", min(devices, 1)),
-                               (r"CreateDevice: \d+x\d+, ", devices),
+                               (r"CreateDevice: \d+x\d+, ", devices + tiny_devices),
                                (r"Reset: \d+x\d+, ", resets),
-                               (r"the device is gone$", devices)):
+                               (r"the device is gone$", devices),
+                               (r"the device is gone, but it stays in memory, ", tiny_devices)):
             count = len(re.findall(r"\] " + line, log, re.MULTILINE))
             if count != expected:
                 fail(f"[{case}] the log has {count} lines like `{line}`, not {expected}",
@@ -830,11 +832,13 @@ class Test:
     def test_unloading(self):
         """An engine unloads its plug-ins while its window is being destroyed, and `d3d9.dll` would go
         together with the renderer. But the window still has our window procedure. Windows may hide
-        a crash in there, so the game has to tell that it has got the last message."""
+        a crash in there, so the game has to tell that it has got the last message. The renderer still
+        has a device of its own at this moment, which must not end there."""
         case = "engine that unloads its plug-ins"
         if not self.wanted(case):
             return
-        with self.game(case, "window=1024x768 renderer device=fullscreen:1024x768 unload") as game:
+        steps = "window=1024x768 renderer device=fullscreen:1024x768 tiny-device unload"
+        with self.game(case, steps) as game:
             check_picture(case, game, self.desktop, (1024, 768))
         if not wait_until(lambda: game.find("the window is gone")):
             fail(f"[{case}] the window procedure has crashed", game.output())
