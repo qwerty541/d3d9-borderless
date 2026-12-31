@@ -70,6 +70,7 @@ changes.
 | [src/cursor.rs](src/cursor.rs) | The cursor of Windows, which has to stay as the game has left it |
 | [src/steam.rs](src/steam.rs) | Loads the overlay of Steam if it is missing, and knows whether it is open |
 | [src/winmm.rs](src/winmm.rs) | The functions of `winmm.dll`, the second name of the DLL, which gets it into the game earlier |
+| [src/ordinals.rs](src/ordinals.rs) | The functions that have a number instead of a name. The compatibility layer of Windows calls them |
 | [src/log.rs](src/log.rs) | `d3d9_borderless.log` and the `log!` macro |
 | [src/pc.rs](src/pc.rs) | The version of Windows and the graphics card, for the log |
 | [build.rs](build.rs) | The version information of the DLL, which Windows shows in the properties of the file |
@@ -169,11 +170,18 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - In the compatibility modes for Windows XP to 8, `RtlGetVersion` gives the version of the mode, such as 5.1.2600, and
   in those for Windows 95 and 98 the real one. `GetVersionEx` is of no use: without a manifest a program gets 6.2.9200
   on every newer Windows.
-- **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in some compatibility modes,
-  such as Windows XP, and also when a program is started for the first time from its folder. `GetProcAddress` returns
-  the function of the layer then, to us as well, which is why `iat::exported` reads the export table. Once a call has
-  gone through the layer, it replaces some methods of `IDirect3D9` and of the device as well, and finds the originals by
-  the address of the vtable. That does not work with a vtable of ours, so the calls of the game must not go through it.
+- **The compatibility layer** (`apphelp.dll`) puts itself in front of `Direct3DCreate9` in the compatibility modes, and
+  also when a program is started for the first time from its folder. In the import tables there is
+  `DWM8AND16BitHook_Direct3DCreate9` then. `GetProcAddress` returns it for the library of Windows, to us as well, which
+  is why `iat::exported` reads the export table, but not for this DLL. So in an import table without names it is a
+  function that nobody knows, see `place_of_the_layer`. Once a call has gone through the layer, it replaces some methods
+  of `IDirect3D9` and of the device as well, and finds the originals by the address of the vtable. That does not work
+  with a vtable of ours, so the calls of the game must not go through it.
+- **The compatibility layer calls functions by their numbers.** In the modes for Windows XP to 8, `AcLayers.DLL` calls
+  number 17 of the first `d3d9.dll` in the process, with two arguments and before the `DllMain` of this library:
+  `Direct3D9SetMaximizedWindowedModeShim`. Other fixes use 16, 18, 19, 22 and 23. The linker gives the numbers to our
+  functions in alphabetical order, so without `ordinals.rs` any new export could be the next number 17. In `winmm.dll`,
+  number 2 is `PlaySound`.
 - **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
   `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
   `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the
@@ -263,8 +271,10 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
   unit tests run one at a time for this reason (`RUST_TEST_THREADS` in [.cargo/config.toml](.cargo/config.toml)):
   `give_up` in `fake_d3d.rs` ends the whole run, and that must not look like a success.
 - On a machine without a mouse, such as a runner of GitHub, Windows shows no cursor before the first `SendInput`.
-- In a new folder the mock game is started for the first time, so the compatibility layer is there. The case
-  `overlay of Steam` relies on that. A compatibility mode is a string value in
+- In a new folder the mock game is started for the first time, so the compatibility layer is there. Two cases rely on
+  that, `first launch` and `overlay of Steam`. The first case of a run is a first launch, too, so a case may fail only
+  if it is started alone. For a compatibility mode the script sets the variable `__COMPAT_LAYER`, see `MODES`. Windows
+  itself keeps the mode as a string value in
   `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`, with the path of the `.exe` as its name and
   `~ WINXPSP3`, for example, as its data.
 - On ARM Wine needs an emulator, and the mock game may hang in a drawing call. That is not our bug: set `csmt` to 0
@@ -276,6 +286,14 @@ If you have to know what Windows really does, let the mock game print it on a Wi
 your own. `check.yml` has a manual trigger, and the branch may have another version of it:
 `gh workflow run check.yml --ref <branch>`. Start the program twice: during its first launch the compatibility layer is
 there and may give strange answers. Such code does not belong in a pull request. What you have learned does.
+
+The runners also have a debugger, and Microsoft gives away the names of the functions of Windows. Together they tell who
+has called whom before a crash:
+
+```sh
+"/c/Program Files (x86)/Windows Kits/10/Debuggers/x86/cdb.exe" \
+    -y 'srv*C:\sym*https://msdl.microsoft.com/download/symbols' -c 'g; r; kn 40; lm; q' player.exe …
+```
 
 ### Real games
 

@@ -255,13 +255,16 @@ pub unsafe fn runs_in(function: usize) -> String {
             _ => break,
         };
     }
+    module_of(at).map_or_else(|| "unknown code".to_string(), module_name)
+}
+
+/// The module that has something at this address
+unsafe fn module_of(address: usize) -> Option<HMODULE> {
     let mut module = null_mut();
     let flags =
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    if GetModuleHandleExW(flags, at as *const u16, &mut module) == 0 {
-        return "unknown code".to_string();
-    }
-    module_name(module)
+    let is_found = GetModuleHandleExW(flags, address as *const u16, &mut module) != 0;
+    is_found.then_some(module)
 }
 
 pub fn module_path(module: HMODULE) -> PathBuf {
@@ -331,7 +334,10 @@ pub unsafe fn patch_module(base: *mut u8, hooks: &[Hook]) -> Vec<String> {
             for hook in hooks.iter().filter(|hook| same_name(hook.dll, dll)) {
                 let found = match name {
                     Some(name) => name == hook.name,
-                    None => *slot == hook.original,
+                    None if *slot == hook.original => true,
+                    None => {
+                        hook.name == c"Direct3DCreate9" && place_of_the_layer(slots) == Some(slot)
+                    }
                 };
                 if found && *slot != hook.replacement && write_pointer(slot, hook.replacement) {
                     patched.push(hook.name.to_string_lossy().into_owned());
@@ -342,6 +348,24 @@ pub unsafe fn patch_module(base: *mut u8, hooks: &[Hook]) -> Vec<String> {
         desc = desc.add(1);
     }
     patched
+}
+
+/// The only place in an import table where the compatibility layer of Windows has put a function of its
+/// own, if there is exactly one. The layer is there when Windows starts a program for the first time, and
+/// in the compatibility modes.
+///
+/// In a table without names nobody could tell what such a function stands for, because its address is a
+/// secret of the layer. But it replaces no more than two functions of Direct3D 9, and an old game does
+/// not know the second one, `Direct3DCreate9Ex`.
+unsafe fn place_of_the_layer(slots: *mut usize) -> Option<*mut usize> {
+    let is_of_the_layer = |slot: &*mut usize| {
+        let module = module_of(**slot).map(module_name);
+        module.is_some_and(|name| name.eq_ignore_ascii_case("apphelp.dll"))
+    };
+    let slots = (0..).map(|i| slots.add(i));
+    let mut found = slots.take_while(|slot| **slot != 0).filter(is_of_the_layer);
+    let first = found.next();
+    first.filter(|_| found.next().is_none())
 }
 
 fn same_name(a: &CStr, b: &CStr) -> bool {

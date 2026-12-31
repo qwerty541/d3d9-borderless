@@ -54,6 +54,12 @@ when the module that asks for it is a plug-in in a subfolder.
 The DLL has to look like the real one, so it exports the same functions. `Direct3DCreate9` is wrapped. All others go
 straight to the system library, which is loaded by its full path (see `real()` in `lib.rs`).
 
+Some functions of the real library have a number and no name (see `ordinals.rs`). By way of them the compatibility layer
+of Windows tells Direct3D what it should do in another way for a game. In the compatibility modes it calls number 17,
+and asks for a window instead of exclusive fullscreen. It takes the first `d3d9.dll` of the process for the real one, so
+it calls this DLL. That is why these numbers belong to functions that do nothing. The linker does not know about them:
+in version 0.2.0 it had given number 17 to a function of `winmm.dll`, and every game in a compatibility mode crashed.
+
 `DllMain` does as little as possible, because Windows holds the loader lock while it runs. It opens the log file, turns
 off DPI virtualisation (otherwise sizes and coordinates would be scaled when Windows display scaling is above 100%),
 looks for its options in the command line and patches the import tables. Windows and Direct3D are not touched
@@ -247,6 +253,11 @@ and whenever Windows starts a program for the first time. It has a function of i
 the layer, would go past both of them. The layer recognizes the function by its address. As soon as this DLL is loaded,
 it writes another address into the export table of the `d3d9.dll` that the game gets, and the layer keeps out of it. For
 the same reason the DLL does not use `GetProcAddress` to find the real functions. It reads the export table by itself.
+
+The import tables of the game have been filled before that, so the function of the layer is still in there. This does
+not matter as long as the table has names. In one of [an old linker](#replacing-windows-functions) it has none, and the
+address says nothing. But the layer only replaces two functions of `d3d9.dll`, and old games do not know the second one,
+`Direct3DCreate9Ex`. So a single function of the layer in such a table is `Direct3DCreate9`.
 
 The log has a line `also in the process: …` with the names of such modules, and lines like `CreateDevice goes to
 GameOverlayRenderer.dll first` or `Present, Reset, Release go to …` if one of them is in front of Direct3D.

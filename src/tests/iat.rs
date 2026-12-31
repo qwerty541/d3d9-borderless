@@ -236,6 +236,40 @@ fn imports_without_a_name_are_replaced_by_address() {
     assert_eq!(image.values(&slots), [0xA1, 0x77]);
 }
 
+/// The compatibility layer of Windows has been there first, and keeps its addresses to itself
+#[test]
+fn function_of_the_compatibility_layer_is_replaced() {
+    let layer = unsafe { LoadLibraryW(w!("apphelp.dll")) } as usize;
+    let hook = Hook {
+        dll: c"d3d9.dll",
+        name: c"Direct3DCreate9",
+        original: 0x14,
+        replacement: 0xA4,
+    };
+    let patched = |functions: &[usize], keep_names: bool| {
+        let mut image = Image::new();
+        let of_somebody_else = [(Name("GetDC"), layer)];
+        let imports = functions.iter().map(|f| (Name("PSGPError"), *f));
+        let imports = imports.collect::<Vec<_>>();
+        let dlls = [
+            ("user32.dll", &of_somebody_else[..]),
+            ("d3d9.dll", &imports),
+        ];
+        let slots = image.import(&dlls, keep_names);
+        unsafe { patch_module(image.base(), &[hook]) };
+        image
+            .values(&slots)
+            .into_iter()
+            .map(|f| f as usize)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(patched(&[0x77, layer], false), [layer, 0x77, 0xA4]);
+    // Which one of them is it?
+    assert_eq!(patched(&[layer, layer], false), [layer; 3]);
+    // Nobody has to guess if there is a name
+    assert_eq!(patched(&[layer], true), [layer; 2]);
+}
+
 /// The game modules are walked through again after every LoadLibrary
 #[test]
 fn second_pass_changes_nothing() {

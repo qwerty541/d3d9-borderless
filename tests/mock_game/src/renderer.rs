@@ -368,12 +368,27 @@ extern "system" fn set_device(
         params.MultiSampleType = D3DMULTISAMPLE_TYPE(samples);
         // The old device goes first: there is one picture on the screen
         renderer.device = None;
-        let mut params = renderer.params;
-        renderer.device = renderer.create_device(focus, &mut params)?;
-        renderer.params = params;
+        let mut attempts = 0;
+        let (device, params) = loop {
+            let mut params = renderer.params;
+            match renderer.create_device(focus, &mut params) {
+                Err(error) if error.code() == NOT_READY_YET && attempts < 50 => {
+                    println!("the screen is not ready for a device yet");
+                    attempts += 1;
+                    sleep(Duration::from_millis(100));
+                }
+                result => break (result?, params),
+            }
+        };
+        (renderer.device, renderer.params) = (device, params);
         renderer.look_around()
     })
 }
+
+/// This number has no name in the documentation. It has been seen once, on Windows Server 2025 and
+/// without our DLL, in a game that had changed the display mode a moment before. So we believe that
+/// Windows was not ready for a device yet.
+const NOT_READY_YET: HRESULT = HRESULT(0x8876_0873_u32 as i32);
 
 /// The device was lost, and may come back now
 const D3DERR_DEVICENOTRESET: HRESULT = HRESULT(0x8876_0869_u32 as i32);
