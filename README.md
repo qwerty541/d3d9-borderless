@@ -29,6 +29,7 @@
   - [Launch options](#launch-options)
   - [Update and uninstall](#update-and-uninstall)
 - [Troubleshooting](#troubleshooting)
+  - [The browser or a virus scanner stops the DLL](#the-browser-or-a-virus-scanner-stops-the-dll)
   - [The monitor still switches](#the-monitor-still-switches)
   - [The game does not start, or the screen stays black](#the-game-does-not-start-or-the-screen-stays-black)
   - [Windows 11 blocks the DLL or the game](#windows-11-blocks-the-dll-or-the-game)
@@ -90,7 +91,7 @@ part of DirectX, and for "32-bit". If it is a game for DirectX 8 or older,
 For all other games:
 
 1. **Download [`d3d9.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/d3d9.dll).** If your
-   browser or virus scanner stops it, see [Is it safe?](#questions)
+   browser or virus scanner stops it, [this is why](#the-browser-or-a-virus-scanner-stops-the-dll).
 2. **Find the `.exe` of the game itself.** It is not always the one that you start, because some games have a launcher.
    Start the game, go back to the desktop with Alt+Tab, and open the Task Manager with Ctrl+Shift+Esc. Right-click the
    game there and choose "Open file location": Windows shows you the file. If it is called "launcher" or something like
@@ -182,6 +183,32 @@ options or changed the "Compatibility" tab, undo that, too.
 
 ## Troubleshooting
 
+### The browser or a virus scanner stops the DLL
+
+It is a false alarm. The scanner has not found a virus. It does not know this DLL, so it has to guess, and the DLL does
+look suspicious: it is new, it has no signature, it has the name of a file of Windows, and it changes what another
+program gets from Windows. Many viruses look like that, too. The name often shows that it is only a guess. Microsoft
+Defender may say `Trojan:Win32/Wacatac.B!ml`, for example, and `ml` stands for machine learning.
+
+This is true for the files from the [release page](https://github.com/qwerty541/d3d9-borderless/releases/latest). If you
+have got the DLL from somewhere else, delete it. And you do not have to believe us, because the notes of the release
+have two links:
+
+- **What about 70 virus scanners say about the file.** A few of them may guess wrong. A known virus would be found by
+  most of them.
+- **A certificate of GitHub.** It shows that the file has been made from the source code that everybody can read here,
+  and that nobody has changed it since. The long number that begins with `sha256:` is the same there and next to the
+  file on the release page.
+
+What you can do:
+
+- **Browser:** choose "Keep" in the list of downloads.
+- **Microsoft Defender:** open Windows Security → Virus & threat protection → Protection history, click the entry, and
+  choose "Allow on device" under Actions. If there is only "Restore", choose that first.
+- **Another scanner:** make an exception for this one file.
+
+Do not switch the scanner off. And if you still have doubts, do not use the DLL.
+
 ### The monitor still switches
 
 First go through these three, one after the other: the [table in the installation](#installation), then
@@ -245,17 +272,12 @@ file `d3d9_borderless.log`. You need a GitHub account for that, which is free.
 
 **Is it safe?**
 
-It has the name of a file of Windows, because this is how the game finds it. Nothing in Windows is replaced: the DLL
-only works in the folder where you put it. The source code is public, GitHub builds the files of every release from it,
-and the DLL does not go online.
+Yes. The source code is public, GitHub builds the files of every release from it, and the DLL does not go online. It has
+the name of a file of Windows, because this is how the game finds it. But nothing in Windows is replaced: the DLL only
+works in the folder where you put it.
 
-Browsers and virus scanners may still stop it. It is new, it has no signature, and it changes how another program works.
-That is why every release goes to [VirusTotal](https://www.virustotal.com) first, where more than 60 virus scanners look
-at it. The link to the result is in the notes of the
-[release](https://github.com/qwerty541/d3d9-borderless/releases/latest).
-
-If you trust the DLL, choose "Keep" in the list of downloads of your browser, and make an exception for this one file in
-your virus scanner. Do not switch the scanner off.
+Some virus scanners see that differently. [This is why, and how you can check it
+yourself](#the-browser-or-a-virus-scanner-stops-the-dll).
 
 **Does it change the game or Windows?**
 

@@ -7,16 +7,17 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  FOLDER: target/i686-pc-windows-msvc/release
 
 permissions:
   actions: none
   artifact-metadata: none
-  attestations: none
+  attestations: write
   checks: none
   contents: write
   deployments: none
   discussions: none
-  id-token: none
+  id-token: write
   issues: none
   models: none
   packages: none
@@ -63,10 +64,27 @@ jobs:
       - name: Build the DLL and run black-box integration test
         run: python scripts/integration_test.py
 
+      # The same file under its second name. Windows hides the extensions of files, so players
+      # who had to rename a copy could end up with winmm.dll.dll.
+      - name: Give the DLL its second name
+        shell: bash
+        run: cp "$FOLDER/d3d9.dll" "$FOLDER/winmm.dll"
+
+      # Some virus scanners take the DLL for a trojan, because they do not know it. Here GitHub confirms
+      # that the files come from this commit, so nobody has to believe the maintainer.
+      - name: Certify the origin of the files
+        id: certificate
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.FOLDER }}/d3d9.dll
+            ${{ env.FOLDER }}/winmm.dll
+
       - name: Draft a release with the DLL
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          certificate: ${{ steps.certificate.outputs.attestation-url }}
           version: ${{ steps.version.outputs.version }}
           readme: ${{ github.server_url }}/${{ github.repository }}
         run: |
@@ -79,15 +97,14 @@ jobs:
           fi
           # But first of all, a player wants to know which file to take, where to put it, and whether it is
           # safe. VirusTotal finds a file by its checksum, as soon as the maintainer has uploaded it there.
-          folder=target/i686-pc-windows-msvc/release
-          checksum="$(sha256sum < "$folder/d3d9.dll" | cut --delimiter ' ' --fields 1)"
+          checksum="$(sha256sum < "$FOLDER/d3d9.dll" | cut --delimiter ' ' --fields 1)"
           {
             cat << NOTES
           **New here?** \`d3d9.dll\` goes next to the \`.exe\` of your game, and some games also need \`winmm.dll\`. The [installation]($readme#installation) shows it step by step.
 
           **Updating?** Replace the old files with the new ones, both if you use both.
 
-          **Is it safe?** See what more than 60 virus scanners say about it [on VirusTotal](https://www.virustotal.com/gui/file/$checksum). There is one result for both files, because they are the same one under two names.
+          **Is it safe?** Yes. GitHub has built both files from the source code in this repository, and [certifies that]($certificate). About 70 virus scanners look at them [on VirusTotal](https://www.virustotal.com/gui/file/$checksum), and a few may call them a trojan. That is a [false alarm]($readme#the-browser-or-a-virus-scanner-stops-the-dll). There is one result for both files, because they are the same one under two names.
 
           > [!WARNING]
           > Do not use the files in online games with an anti-cheat program. This program could think that they are a cheat, and ban you.
@@ -105,8 +122,5 @@ jobs:
               exit 1
               ;;
           esac
-          # The same file under its second name. Windows hides the extensions of files, so players
-          # who had to rename a copy could end up with winmm.dll.dll.
-          cp "$folder/d3d9.dll" "$folder/winmm.dll"
-          gh release create "$version" "$folder/d3d9.dll" "$folder/winmm.dll" \
+          gh release create "$version" "$FOLDER/d3d9.dll" "$FOLDER/winmm.dll" \
             --draft --title "$version" --notes-file notes.md --target "$GITHUB_SHA"

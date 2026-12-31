@@ -18,7 +18,7 @@ This version makes more games work, and the cursor no longer jumps when a game c
 ### Changed
 
 - The README is for players now. It tells step by step where to put the files, when `winmm.dll` is needed, and what to do if something is wrong. There is a page about the log, too: `docs/log-file.md`.
-- The notes of a release have a link to what more than 60 virus scanners say about the DLL.
+- The notes of a release have a link to what about 70 virus scanners say about the DLL, and a certificate of GitHub: the files come from the source code in this repository, and nobody has changed them since. The README tells why a few of the scanners are wrong about them.
 
 ### Fixed
 

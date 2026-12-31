@@ -23,7 +23,8 @@ that, which is free.
    Windows 11 has most likely [blocked a part of the game](../README.md#windows-11-blocks-the-dll-or-the-game).
 2. Download [`d3d9.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/d3d9.dll) and
    [`winmm.dll`](https://github.com/qwerty541/d3d9-borderless/releases/latest/download/winmm.dll). This game needs both.
-   If your browser or virus scanner stops them, see [Is it safe?](../README.md#questions)
+   If your browser or virus scanner stops them, [this is
+   why](../README.md#the-browser-or-a-virus-scanner-stops-the-dll).
 3. In Steam, right-click the game → Manage → Browse local files, and open the folder `player`.
 4. Put both files there, next to `Player.exe`.
 5. Turn the Steam overlay on: right-click the game → Properties → General → "Enable the Steam Overlay while in-game".
