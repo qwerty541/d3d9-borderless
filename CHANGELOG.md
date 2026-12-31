@@ -13,6 +13,7 @@ This version makes more games work, and the cursor no longer jumps when a game c
 
 - The log has a last line for the end of the game, such as `game.exe has ended`. If it is missing, the game has crashed or was ended by force.
 - The log tells the version of Windows and the graphics card, so a bug report does not have to ask for them.
+- Windows shows what the file is, which version it has, and where it comes from: right-click it → Properties → Details.
 
 ### Changed
 

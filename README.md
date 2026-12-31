@@ -172,9 +172,9 @@ is [another way](docs/tested-games.md#games-with-a-launcher).
 ### Update and uninstall
 
 **To update**, download the files again and replace the old ones, both if you use both. The browser may call the new
-file `d3d9 (1)`. Then rename it to `d3d9`, or to `d3d9.dll` if Windows shows you the endings of files. The first line of
-`d3d9_borderless.log` shows which version you are using, and the [release
-page](https://github.com/qwerty541/d3d9-borderless/releases/latest) shows what is new.
+file `d3d9 (1)`. Then rename it to `d3d9`, or to `d3d9.dll` if Windows shows you the endings of files. The [release
+page](https://github.com/qwerty541/d3d9-borderless/releases/latest) shows what is new. Which version do you have?
+Right-click `d3d9.dll` → Properties → Details, or look at the first line of `d3d9_borderless.log`.
 
 **To uninstall**, delete `d3d9.dll`, `winmm.dll` and `d3d9_borderless.log` in the folder of the game, and nowhere else:
 the files with the same names in `C:\Windows` belong to Windows. If you have moved another `d3d9.dll` away, added launch
