@@ -138,6 +138,7 @@ The editor checks the code for the target in `.cargo/config.toml`. So on Windows
 ## Project Structure
 
 - `src/` — the DLL. The list at the top of [`src/lib.rs`](./src/lib.rs) says what each file is for
+- `build.rs` — the version information of the DLL, which Windows shows in the properties of the file
 - `src/tests/` — unit tests. Those of a module are in the file of the same name, `any_game.rs` is a game that does whatever comes to its mind, and `fake_d3d.rs` stands in for Direct3D
 - `tests/mock_game/` — the game of the integration test, with a launcher, a plug-in, an overlay, and an observer that looks at the desktop from outside
 - `scripts/integration_test.py` — the integration test

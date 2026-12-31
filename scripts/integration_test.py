@@ -566,6 +566,20 @@ class Test:
         print("OK   " + case)
         self.passed += 1
 
+    def test_properties(self):
+        """What the DLL is, for a player who looks at its properties, and for a virus scanner."""
+        case = "properties of the file"
+        if not self.wanted(case):
+            return
+        with open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8") as file:
+            version = re.search(r'^version = "(.+)"', file.read(), re.MULTILINE)[1]
+        dll = os.path.join(self.binaries, "d3d9.dll")
+        about = self.desktop.ask("about", dll if WINDOWS else "Z:" + dll)
+        if about != f"d3d9-borderless {version}":
+            fail(f"[{case}] Windows says that this file is {about}")
+        print("OK   " + case)
+        self.passed += 1
+
     def test_borderless(self):
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES):
             with self.game(case, steps) as game:
@@ -967,6 +981,7 @@ def main():
                 fail("the monitor has to be larger than the screen of the game")
             test = Test(start, folder, temporary, desktop, words)
             test.test_dependencies()
+            test.test_properties()
             test.test_without_the_dll()
             test.test_borderless()
             test.test_old_linker()

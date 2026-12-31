@@ -19,11 +19,14 @@
 //! - `keys down`: presses Shift+Tab, which opens and closes the overlay, and holds the keys until
 //!   `keys up`;
 //! - `leave`: switches to another window, `return`: switches back to the game;
+//! - `about FILE`: the product and its version, as Windows shows them in the properties of a file;
 //! - `close`: closes the game.
 
 use std::ffi::CStr;
+use std::ffi::CString;
 use std::io;
 use std::io::BufRead;
+use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
@@ -49,6 +52,9 @@ use windows::Win32::Graphics::Gdi::EnumDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::GetPixel;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::Storage::FileSystem::GetFileVersionInfoA;
+use windows::Win32::Storage::FileSystem::GetFileVersionInfoSizeA;
+use windows::Win32::Storage::FileSystem::VerQueryValueA;
 use windows::Win32::System::Threading::OpenProcess;
 use windows::Win32::System::Threading::PROCESS_NAME_WIN32;
 use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
@@ -350,6 +356,27 @@ impl Window {
     }
 }
 
+fn about(file: &str) -> Result<String> {
+    let file = CString::new(file).unwrap();
+    let file = PCSTR(file.as_ptr().cast());
+    let mut data = vec![0u8; unsafe { GetFileVersionInfoSizeA(file, None) } as usize];
+    unsafe { GetFileVersionInfoA(file, None, data.len() as u32, data.as_mut_ptr().cast()) }?;
+    let text = |name: &str| {
+        let path = CString::new(format!(r"\StringFileInfo\040904b0\{name}")).unwrap();
+        let (mut text, mut length) = (null_mut(), 0);
+        unsafe {
+            let path = PCSTR(path.as_ptr().cast());
+            VerQueryValueA(data.as_ptr().cast(), path, &mut text, &mut length).ok()?;
+            Ok::<_, Error>(CStr::from_ptr(text.cast()).to_string_lossy())
+        }
+    };
+    Ok(format!(
+        "{} {}",
+        text("ProductName")?,
+        text("ProductVersion")?
+    ))
+}
+
 fn main() {
     // Coordinates on a monitor with display scaling should be real too
     let _ = unsafe { SetProcessDPIAware() };
@@ -396,6 +423,7 @@ fn main() {
                 }
                 game().and_then(activate).map(|()| "done".to_string())
             }
+            "about" => about(line.split_once(' ').unwrap().1),
             "close" => game()
                 .and_then(|game| unsafe {
                     PostMessageA(Some(game), WM_CLOSE, WPARAM(0), LPARAM(0))
