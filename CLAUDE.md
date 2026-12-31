@@ -182,6 +182,14 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   `Direct3D9SetMaximizedWindowedModeShim`. Other fixes use 16, 18, 19, 22 and 23. The linker gives the numbers to our
   functions in alphabetical order, so without `ordinals.rs` any new export could be the next number 17. In `winmm.dll`,
   number 2 is `PlaySound`.
+- **Voices that stop half-way** in *Art of Murder: Hunt for the Puppeteer* are a bug of its engine, Virtools. Once in
+  every frame, `CKWaveSound::WriteDataFromReader` asks DirectSound how far a streamed sound has got. If the answer is a
+  little smaller than the last one, the engine believes that the buffer of two seconds has come around, and adds all of
+  it to what has been played. As soon as the sum is larger than the sound, it stops. So it happens more often with more
+  frames per second. The flag `DSBCAPS_TRUEPLAYPOSITION` helps against that, but the engine only uses it if
+  `GetVersionEx` says 6.0, which is Windows Vista. All of this has been read in the code of the engine and not been
+  measured. Without the compatibility mode, the DLL could help with a `GetCurrentPosition` that never goes back by a
+  small step.
 - **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
   `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
   `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the
