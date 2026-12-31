@@ -28,6 +28,7 @@
 //! - `loader`: whether Windows is busy with a library, which is no time to end anything;
 //! - `steam`: the overlay of Steam, if it has got lost on the way;
 //! - `winmm`: the second name of this DLL, which gets it into the game earlier;
+//! - `ordinals`: the functions that have a number instead of a name;
 //! - `log`: the log file;
 //! - `pc`: what the PC is like, for the log.
 //!
@@ -53,6 +54,7 @@ mod loader;
 mod log;
 mod messages;
 mod mouse;
+mod ordinals;
 mod owner;
 mod pc;
 mod release;

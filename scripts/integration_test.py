@@ -222,11 +222,11 @@ class Desktop:
 class Game:
     """One launch of the mock game, in a new folder. `steps` are the arguments of the player (see
     player.rs). With `launcher`, the game is started by a program that sets this mode first. With
-    `steam`, it is started as if by Steam, which has not brought its overlay along. With `fix`,
-    Windows has a compatibility fix for it. With `old_linker`, its import tables have no names.
-    `names` are those of the DLL in the folder of the game."""
+    `steam`, it is started as if by Steam, which has not brought its overlay along. `layer` is a
+    compatibility mode or a compatibility fix that Windows has for it. With `old_linker`, its import
+    tables have no names. `names` are those of the DLL in the folder of the game."""
 
-    def __init__(self, start, binaries, folder, steps, launcher=None, steam=False, fix=False,
+    def __init__(self, start, binaries, folder, steps, launcher=None, steam=False, layer=None,
                  old_linker=False, names=("d3d9.dll",)):
         shutil.rmtree(folder, ignore_errors=True)
         player = os.path.join(folder, "player")
@@ -247,7 +247,7 @@ class Game:
             take_the_names_away(os.path.join(player, "player.exe"))
             take_the_names_away(os.path.join(player, "plugins", "renderer.dll"))
 
-        self.names = names
+        self.names, self.layer = names, layer
         self.log_path = os.path.join(player, "d3d9_borderless.log")
         command = [os.path.join(player, "player.exe")] + steps.split()
         if launcher:
@@ -258,9 +258,9 @@ class Game:
         if steam:
             path = os.path.join(folder, "steam").replace("\\", "/")
             extra = {"SteamGameId": "480", "SteamPath": path if WINDOWS else "Z:" + path}
-        if fix:
+        if layer:
             # Wine has no fixes, but it can do the same as this one: load its own winmm.dll first
-            extra = ({"__COMPAT_LAYER": "IgnoreFreeLibrary"} if WINDOWS
+            extra = ({"__COMPAT_LAYER": layer} if WINDOWS
                      else {"WINEDLLOVERRIDES": "d3d9=n,b;winmm=b"})
         self.process = start(command, extra=extra, cwd=folder, stderr=subprocess.DEVNULL)
         self.lines = []
@@ -333,7 +333,7 @@ class Game:
         devices = sum(steps.count(name) for name in ("device", "video"))
         tiny_devices = steps.count("tiny-device")
         resets = steps.count("reset") + len(self.find("the device is back"))
-        for line, expected in ((r"Windows 1\d, build \d+$", 1),
+        for line, expected in ((MODES.get(self.layer, r"Windows 1\d, build \d+$"), 1),
                                (r"graphics card: .+, driver \d+\.\d+\.\d+\.\d+$", min(devices, 1)),
                                (r"CreateDevice: \d+x\d+, ", devices + tiny_devices),
                                (r"Reset: \d+x\d+, ", resets),
@@ -528,6 +528,14 @@ CASES_WITH_LAUNCHER = [
 # The files that the player may put into the folder if the first name alone comes too late
 SECOND_NAME = [("winmm.dll",), ("d3d9.dll", "winmm.dll")]
 
+# The compatibility modes that Windows offers for an `.exe`, and the version that a game sees there
+MODES = {
+    "WINXPSP3": "Windows 5.1, build 2600$",
+    "VISTASP2": "Windows 6.0, build 6002$",
+    "WIN7RTM": "Windows 6.1, build 7600$",
+    "WIN8RTM": "Windows 6.2, build 9200$",
+}
+
 
 class Test:
     def __init__(self, start, binaries, folder, desktop, words):
@@ -598,18 +606,32 @@ class Test:
 
     def test_old_linker(self):
         """The DLL has to find the functions by their addresses. Direct3D is the difficult one: by the
-        time when the DLL looks, others already get another address than the game has got."""
+        time when the DLL looks, others already get another address than the game has got. At the
+        first launch from a new folder it is even one of the compatibility layer."""
         for names in ("d3d9.dll",), *SECOND_NAME:
-            case = "game from an old linker with " + " and ".join(names)
-            if not self.wanted(case):
-                continue
-            # The renderer brings `d3d9.dll` along, and that is the last moment for the overlay
-            steps = "window=1024x768 renderer overlay=jumps:both device=fullscreen:1024x768"
-            with self.game(case, steps, old_linker=True, names=names) as game:
-                if not re.search(r"patched renderer.dll: .*Direct3DCreate9", game.log()):
-                    fail(f"[{case}] the DLL has not found Direct3DCreate9", game.output())
-                check_picture(case, game, self.desktop, (1024, 768))
-                self.check_overlay(case, game, "overlay.dll")
+            files = " and ".join(names)
+            for case, folder in ((f"game from an old linker with {files}", "game"),
+                                 (f"first launch with {files}", f"old game with {files}")):
+                if self.wanted(case):
+                    self.check_old_linker(case, folder=folder, names=names)
+
+    def test_compatibility_modes(self):
+        """The compatibility layer tells Direct3D what it should do in another way. For that it calls
+        functions of `d3d9.dll` that only have a number, and it takes this DLL for the real one. Wine
+        does not have these modes."""
+        for mode, names in itertools.product(MODES, (("d3d9.dll",), SECOND_NAME[-1])):
+            case = f"compatibility mode {mode} with " + " and ".join(names)
+            if WINDOWS and self.wanted(case):
+                self.check_old_linker(case, names=names, layer=mode)
+
+    def check_old_linker(self, case, **kwargs):
+        # The renderer brings `d3d9.dll` along, and that is the last moment for the overlay
+        steps = "window=1024x768 renderer overlay=jumps:both device=fullscreen:1024x768"
+        with self.game(case, steps, old_linker=True, **kwargs) as game:
+            if not re.search(r"patched renderer.dll: .*Direct3DCreate9", game.log()):
+                fail(f"[{case}] the DLL has not found Direct3DCreate9", game.output())
+            check_picture(case, game, self.desktop, (1024, 768))
+            self.check_overlay(case, game, "overlay.dll")
 
     def check_overlay(self, case, game, name):
         """The log has to tell who is in the process and between the game and Direct3D. Whatever the
@@ -767,7 +789,7 @@ class Test:
             return
         steps = "window=1024x768 mode=1024x768 renderer device=windowed:1024x768"
         early = mode_was_changed_too_early(self.desktop, "1024x768")
-        with self.game(case, steps, modes=early, names=names, fix=True) as game:
+        with self.game(case, steps, modes=early, names=names, layer="IgnoreFreeLibrary") as game:
             check_picture(case, game, self.desktop, (1024, 768))
             for line in ("Windows has fixes for this game: AcGenral.DLL",
                          "winmm.dll of this folder: too late"):
@@ -776,11 +798,12 @@ class Test:
 
     def test_what_the_game_believes(self):
         """The game asks Windows about its screen and its window, and gets the answers that it would
-        get on a real 1280x720 screen. The messages come in the same order as there, too."""
+        get on a real 1280x720 screen. The messages come in the same order as there, too. And in both
+        libraries there are all the functions that somebody could look for."""
         case = "screen in the eyes of the game"
         if not self.wanted(case):
             return
-        with self.game(case, CHANGE_RESOLUTION + " exports") as game:
+        with self.game(case, CHANGE_RESOLUTION + " exports", names=SECOND_NAME[-1]) as game:
             seen = game.find(r"screen .*")[0].group()
             expected = "screen 1280x720 client 1280x720 window 0,0,1280,720"
             if seen != expected:
@@ -985,6 +1008,7 @@ def main():
             test.test_without_the_dll()
             test.test_borderless()
             test.test_old_linker()
+            test.test_compatibility_modes()
             test.test_resolution_of_the_monitor()
             test.test_overlay_of_steam()
             test.test_cursor_after_the_overlay_of_steam()

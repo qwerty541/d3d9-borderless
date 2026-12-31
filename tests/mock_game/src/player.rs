@@ -21,7 +21,8 @@
 //!   back when Windows unloads the renderer;
 //! - `video=fullscreen:1024x768` or `video=windowed:1024x768` plays a short video with a device and a
 //!   child window of its own, as some libraries do;
-//! - `exports` looks for every function that `d3d9.dll` should have;
+//! - `exports` looks for every function that `d3d9.dll` should have, and calls those that only have a
+//!   number, here and in `winmm.dll`;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
 //! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain`, `loading` and
 //!   `direct3d-by-name`, before the device, make the renderer do something as other games do it (see
@@ -54,6 +55,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::thread::sleep;
 use std::time::Duration;
 use std::time::Instant;
+use windows::Win32::Foundation::FARPROC;
 use windows::Win32::Foundation::FreeLibrary;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::HWND;
@@ -433,12 +435,48 @@ const EXPORTS: [&str; 14] = [
     "D3DPERF_SetRegion",
 ];
 
+/// Those that only have a number, and how many arguments they take. The compatibility layer of Windows
+/// calls them in `d3d9.dll`. The one of `winmm.dll` is `PlaySound`, and some old programs know it by its
+/// number.
+const NUMBERED_EXPORTS: [(PCSTR, u16, usize); 7] = [
+    (s!("d3d9.dll"), 16, 1),
+    (s!("d3d9.dll"), 17, 2),
+    (s!("d3d9.dll"), 18, 1),
+    (s!("d3d9.dll"), 19, 1),
+    (s!("d3d9.dll"), 22, 1),
+    (s!("d3d9.dll"), 23, 1),
+    (s!("winmm.dll"), 2, 3),
+];
+
+fn export(library: PCSTR, name: PCSTR) -> FARPROC {
+    unsafe {
+        let library = GetModuleHandleA(library).expect("the library is not loaded");
+        GetProcAddress(library, name)
+    }
+}
+
 fn has_export(name: &str) -> bool {
     let name = format!("{name}\0");
+    export(s!("d3d9.dll"), PCSTR(name.as_ptr())).is_some()
+}
+
+/// Calls a function without a name, with nothing but zeros. Returns false if it does not exist.
+fn call_export(library: PCSTR, number: u16, arguments: usize) -> bool {
+    type Any = unsafe extern "system" fn() -> isize;
+    type One = unsafe extern "system" fn(usize);
+    type Two = unsafe extern "system" fn(usize, usize);
+    type Three = unsafe extern "system" fn(usize, usize, usize);
+    let Some(function) = export(library, PCSTR(number as *const u8)) else {
+        return false;
+    };
     unsafe {
-        let d3d9 = GetModuleHandleA(s!("d3d9.dll")).expect("d3d9.dll is not loaded");
-        GetProcAddress(d3d9, PCSTR(name.as_ptr())).is_some()
+        match arguments {
+            1 => transmute::<Any, One>(function)(0),
+            2 => transmute::<Any, Two>(function)(0, 0),
+            _ => transmute::<Any, Three>(function)(0, 0, 0),
+        }
     }
+    true
 }
 
 /// Gives the device back
@@ -516,6 +554,11 @@ fn run(step: &str) -> String {
         "exports" => {
             if let Some(missing) = EXPORTS.into_iter().find(|name| !has_export(name)) {
                 return format!("no {missing}");
+            }
+            for (library, number, arguments) in NUMBERED_EXPORTS {
+                if !call_export(library, number, arguments) {
+                    return format!("no number {number}");
+                }
             }
         }
         "bars" => BARS.store(true, Relaxed),

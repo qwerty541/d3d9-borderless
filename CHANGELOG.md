@@ -22,6 +22,7 @@ This version makes more games work, and the cursor no longer jumps when a game c
 
 ### Fixed
 
+- Games in a compatibility mode, such as "Windows XP (Service Pack 3)", start again. Version 0.2.0 made all of them crash.
 - Art of Murder: Hunt for the Puppeteer ends when you leave it, also with newer Intel graphics. On a laptop with Windows 11 its window was gone, but the game itself was not, and Steam showed it as running until it was stopped by hand.
 - The cursor stays where it is when a game changes its resolution. In Art of Murder: Hunt for the Puppeteer it jumped to the left whenever "Save the aspect ratio" was switched on.
 - Clicks land in the right place in more games: in those that read the mouse in an unusual way, and in those with mods that change the window.
