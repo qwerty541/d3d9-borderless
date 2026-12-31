@@ -138,6 +138,10 @@ it comes from logs of players. If you need to know more, do not rely on your mem
 - **Who has the loader lock** is in the process environment block: `fs:[0x30]`, a pointer to a critical section at the
   offset `0xa0`, and in there `OwningThread`. It is the current thread while a library is loaded or unloaded, and also
   when the process ends. That is so on Windows Server 2022 and 2025 and in Wine.
+- **Virus scanners guess** if they do not know a file. On VirusTotal two of 69 called the draft of 0.3.0 a trojan, among
+  them Microsoft with `Trojan:Win32/Wacatac.B!ml`, and none of 66 a build with MinGW from the day before. A DLL with the
+  name of a file of Windows that patches import tables cannot look harmless. So give players and scanners reasons to
+  trust it, such as the version information, the certificate of GitHub, and one day a signature.
 - A change of the display mode may move the icons on the desktop, with `CDS_FULLSCREEN` as well. Explorer does that some
   50 ms after the change. On the virtual monitor of a GitHub runner one can be faster than that, but on a real one a
   single change takes about 330 ms. Windows 11 puts the icons back by itself afterwards.
@@ -301,9 +305,10 @@ Actions are pinned to a commit, with the version in a comment if there is one. T
 Wine](.github/actions/wine/action.yml) is our own and caches the packages, because the mirror of Ubuntu is very slow at
 times. [Dependabot](.github/dependabot.yml) looks after the crates and the actions once a week.
 
-[release.yml](.github/workflows/release.yml) builds the DLL that players get and drafts a release. It works on the
-branch `v<version>` only, so this is where a fix for a version that is about to be released has to go. **Only the
-maintainer runs the workflow and publishes the draft.** Do not start it, and do not create tags or releases.
+[release.yml](.github/workflows/release.yml) builds the DLL that players get, lets GitHub certify where it comes from,
+and drafts a release. It works on the branch `v<version>` only, so this is where a fix for a version that is about to be
+released has to go. **Only the maintainer runs the workflow and publishes the draft.** Do not start it without being
+asked to, and do not create tags or releases.
 
 ## Conventions
 
