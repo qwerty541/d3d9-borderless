@@ -38,11 +38,24 @@ either way, and without this setting it is a bit sharper.
 
 1. Is the overlay really on? This game switches the monitor very early, and only the overlay makes Windows load
    `winmm.dll` before that.
-2. Right-click `Player.exe` → Properties → Compatibility, and uncheck everything there. With such a setting Windows
-   takes its own `winmm.dll`.
+2. Right-click `Player.exe` → Properties → Compatibility, and uncheck everything there. With most of these settings
+   Windows takes its own `winmm.dll`. Only the mode for Windows Vista does no harm.
 3. Nothing helps? Then please [report
    it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with the file
    `d3d9_borderless.log` from the folder `player`.
+
+**The voices stop in the middle of a sentence?** This is an old bug of the game, and it is there without the DLL as
+well. The faster your monitor is, the more often it happens. The game only plays its voices in the right way if it
+believes that it runs on Windows Vista:
+
+1. Close the game.
+2. Right-click `Player.exe` → Properties → Compatibility.
+3. Check "Run this program in compatibility mode for", and choose "Windows Vista (Service Pack 2)". Nothing else on this
+   tab should be checked.
+4. Start the game as always.
+
+This needs version 0.3.0 of the DLL or a newer one. With 0.2.0 the game crashes in this mode. You may also read about
+the mode for Windows 98: do not take that one, because the monitor would switch again.
 
 **You do not want the overlay?** Then let the game run in a window, and the DLL makes this window as large as the
 monitor. These are the [launch options](../README.md#launch-options) for that, in one line:
