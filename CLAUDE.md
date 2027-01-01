@@ -14,6 +14,9 @@ changes.
 - **The DLL is for any game.** It was written for *Art of Murder: Hunt for the Puppeteer*, a Virtools game, but no code
   may depend on a certain game. What a player has to know about a game goes to
   [docs/tested-games.md](docs/tested-games.md).
+- **The DLL is about the screen:** the display mode, the window, the picture and the mouse. It does not repair anything
+  else in a game, such as its sound, even if we know what is wrong there. A remedy that needs no code is welcome in the
+  guide of the game.
 - **Crates:** the root package `d3d9-borderless` is a `cdylib` whose file is called `d3d9.dll`. The other member of the
   workspace, `tests/mock_game`, is the game of the integration test and is never released.
 - **Rust 2024, stable. 32-bit Windows only**, version 10 or later: `i686-pc-windows-msvc` for releases,
@@ -188,8 +191,8 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   it to what has been played. As soon as the sum is larger than the sound, it stops. So it happens more often with more
   frames per second. The flag `DSBCAPS_TRUEPLAYPOSITION` helps against that, but the engine only uses it if
   `GetVersionEx` says 6.0, which is Windows Vista. All of this has been read in the code of the engine and not been
-  measured. Without the compatibility mode, the DLL could help with a `GetCurrentPosition` that never goes back by a
-  small step.
+  measured, but the remedy works: in the compatibility mode for Windows Vista, the voices were complete on Windows 11
+  with a monitor of 240 Hz. The DLL stays out of it, because [it is about the screen](#what-this-project-is).
 - **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
   `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
   `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the

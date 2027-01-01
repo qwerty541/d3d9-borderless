@@ -68,7 +68,7 @@ body:
     attributes:
       label: Log file
       description: |
-        `d3d9_borderless.log` from the folder with the DLL. Everybody can see it here, and it contains the path to the game. If your Windows user name is a part of that, you may replace the name, but please leave the rest as it is.
+        `d3d9_borderless.log` from the folder with the DLL. Take it after you have left the game, because the last lines tell whether it has really ended. Everybody can see it here, and it contains the path to the game. If your Windows user name is a part of that, you may replace the name, but please leave the rest as it is.
 
         No such file? It may be [somewhere else](https://github.com/qwerty541/d3d9-borderless/blob/master/docs/log-file.md#where-it-is).
     validations:
