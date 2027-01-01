@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## v0.3.0 (31.12.2026)
+## v0.3.0 (01.01.2027)
 
 This version makes more games work, also those in a compatibility mode, which crashed with version 0.2.0. In Art of Murder: Hunt for the Puppeteer, the cursor no longer jumps when you switch "Save the aspect ratio" on, and on some laptops the game no longer keeps running after you have left it. If all is well with your game, you do not have to hurry.
 
