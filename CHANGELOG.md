@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- The picture is much sharper. It is enlarged with FSR 1 by AMD now, which keeps lines and letters clear instead of blurring them. Your graphics card does not have to be one of AMD, but it has to be fast enough: the DLL measures that at the start, and enlarges the picture as before if it is not. You do not like it? The launch option `-d3d9-no-fsr` switches it off.
+
 ## v0.3.0 (01.01.2027)
 
 This version makes more games work, also those in a compatibility mode, which crashed with version 0.2.0. In Art of Murder: Hunt for the Puppeteer, the cursor no longer jumps when you switch "Save the aspect ratio" on, and on some laptops the game no longer keeps running after you have left it. If all is well with your game, you do not have to hurry.

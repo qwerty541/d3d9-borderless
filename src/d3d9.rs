@@ -70,6 +70,17 @@ pub struct SurfaceDesc {
     pub height: u32,
 }
 
+/// D3DVERTEXELEMENT9: what is where in the corners that something is drawn with
+#[repr(C)]
+pub struct VertexElement {
+    pub stream: u16,
+    pub offset: u16,
+    pub kind: u8,
+    pub method: u8,
+    pub usage: u8,
+    pub usage_index: u8,
+}
+
 /// D3DADAPTER_IDENTIFIER9. The texts end with a zero.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -106,8 +117,40 @@ pub const FOR_ALL_MONITORS: u32 = 0x200;
 /// D3DTEXF_NONE and D3DTEXF_LINEAR
 pub const FILTER_NONE: u32 = 0;
 pub const FILTER_LINEAR: u32 = 2;
-/// D3DRS_ZENABLE
-pub const Z_ENABLE: u32 = 7;
+/// D3DUSAGE_RENDERTARGET, for a texture
+pub const RENDER_TARGET: u32 = 1;
+/// D3DPT_TRIANGLESTRIP
+pub const TRIANGLE_STRIP: u32 = 5;
+/// D3DQUERYTYPE_EVENT: the graphics card has come to this point
+pub const EVENT: u32 = 8;
+
+/// D3DRENDERSTATETYPE
+pub mod render_state {
+    pub const Z_ENABLE: u32 = 7;
+    pub const FILL_MODE: u32 = 8;
+    pub const ALPHA_TEST: u32 = 15;
+    pub const CULL_MODE: u32 = 22;
+    pub const ALPHA_BLEND: u32 = 27;
+    pub const FOG: u32 = 28;
+    pub const STENCIL: u32 = 52;
+    pub const CLIPPING: u32 = 136;
+    pub const CLIP_PLANES: u32 = 152;
+    pub const COLOR_WRITE: u32 = 168;
+    pub const SCISSOR_TEST: u32 = 174;
+    pub const SRGB_WRITE: u32 = 194;
+}
+
+/// D3DSAMPLERSTATETYPE
+pub mod sampler_state {
+    pub const ADDRESS_U: u32 = 1;
+    pub const ADDRESS_V: u32 = 2;
+    pub const MAG_FILTER: u32 = 5;
+    pub const MIN_FILTER: u32 = 6;
+    pub const MIP_FILTER: u32 = 7;
+    pub const LOD_BIAS: u32 = 8;
+    pub const MAX_MIP_LEVEL: u32 = 9;
+    pub const SRGB_TEXTURE: u32 = 11;
+}
 
 /// D3DERR_INVALIDCALL
 pub const INVALID_CALL: HRESULT = 0x8876_086c_u32 as HRESULT;
@@ -185,6 +228,7 @@ pub mod device {
         16 reset(params: *mut PresentParams) -> HRESULT;
         17 present(from: *const c_void, to: *const c_void, window: HWND, dirty: *const c_void) -> HRESULT;
         18 get_back_buffer(chain: u32, index: u32, kind: i32, out: *mut Object) -> HRESULT;
+        23 create_texture(width: u32, height: u32, levels: u32, usage: u32, format: u32, pool: u32, out: *mut Object, shared: *mut c_void) -> HRESULT;
         28 create_render_target(width: u32, height: u32, format: u32, multisample: u32, quality: u32, lockable: BOOL, out: *mut Object, shared: *mut c_void) -> HRESULT;
         29 create_depth_stencil(width: u32, height: u32, format: u32, multisample: u32, quality: u32, discard: BOOL, out: *mut Object, shared: *mut c_void) -> HRESULT;
         32 get_render_target_data(from: Object, to: Object) -> HRESULT;
@@ -195,12 +239,36 @@ pub mod device {
         38 get_render_target(index: u32, out: *mut Object) -> HRESULT;
         39 set_depth_stencil(surface: Object) -> HRESULT;
         40 get_depth_stencil(out: *mut Object) -> HRESULT;
+        41 begin_scene() -> HRESULT;
+        42 end_scene() -> HRESULT;
         43 clear_areas(count: u32, areas: *const RECT, what: u32, color: u32, z: f32, stencil: u32) -> HRESULT;
         47 set_viewport(viewport: *const Viewport) -> HRESULT;
         48 get_viewport(viewport: *mut Viewport) -> HRESULT;
         57 set_render_state(state: u32, value: u32) -> HRESULT;
+        58 get_render_state(state: u32, value: *mut u32) -> HRESULT;
+        64 get_texture(stage: u32, out: *mut Object) -> HRESULT;
+        65 set_texture(stage: u32, texture: Object) -> HRESULT;
+        68 get_sampler_state(sampler: u32, state: u32, value: *mut u32) -> HRESULT;
+        69 set_sampler_state(sampler: u32, state: u32, value: u32) -> HRESULT;
         75 set_scissor_rect(area: *const RECT) -> HRESULT;
         76 get_scissor_rect(area: *mut RECT) -> HRESULT;
+        83 draw_primitive_up(kind: u32, count: u32, vertices: *const c_void, stride: u32) -> HRESULT;
+        86 create_vertex_declaration(elements: *const VertexElement, out: *mut Object) -> HRESULT;
+        87 set_vertex_declaration(declaration: Object) -> HRESULT;
+        88 get_vertex_declaration(out: *mut Object) -> HRESULT;
+        91 create_vertex_shader(code: *const u32, out: *mut Object) -> HRESULT;
+        92 set_vertex_shader(shader: Object) -> HRESULT;
+        93 get_vertex_shader(out: *mut Object) -> HRESULT;
+        100 set_stream_source(stream: u32, buffer: Object, offset: u32, stride: u32) -> HRESULT;
+        101 get_stream_source(stream: u32, out: *mut Object, offset: *mut u32, stride: *mut u32) -> HRESULT;
+        102 set_stream_source_frequency(stream: u32, value: u32) -> HRESULT;
+        103 get_stream_source_frequency(stream: u32, value: *mut u32) -> HRESULT;
+        106 create_pixel_shader(code: *const u32, out: *mut Object) -> HRESULT;
+        107 set_pixel_shader(shader: Object) -> HRESULT;
+        108 get_pixel_shader(out: *mut Object) -> HRESULT;
+        109 set_pixel_shader_constants(first: u32, values: *const [f32; 4], count: u32) -> HRESULT;
+        110 get_pixel_shader_constants(first: u32, values: *mut [f32; 4], count: u32) -> HRESULT;
+        118 create_query(kind: u32, out: *mut Object) -> HRESULT;
     }
 }
 
@@ -225,5 +293,24 @@ pub mod surface {
 
     methods! {
         12 get_desc(desc: *mut SurfaceDesc) -> HRESULT;
+    }
+}
+
+/// `IDirect3DTexture9`
+pub mod texture {
+    use super::*;
+
+    methods! {
+        18 get_surface_level(level: u32, out: *mut Object) -> HRESULT;
+    }
+}
+
+/// `IDirect3DQuery9`
+pub mod query {
+    use super::*;
+
+    methods! {
+        6 issue(flags: u32) -> HRESULT;
+        7 get_data(out: *mut c_void, size: u32, flags: u32) -> HRESULT;
     }
 }

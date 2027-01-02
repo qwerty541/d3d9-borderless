@@ -23,6 +23,8 @@ changes.
   `i686-pc-windows-gnu` on Linux. Anything else is a `compile_error!`.
 - **Dependencies:** `windows-sys` for the DLL, `windows` for the mock game. The finished file needs nothing but Windows,
   not even the Visual C++ runtime.
+- **FSR 1**, which enlarges the picture, is by AMD. The shaders are our version of it, and [its
+  license](src/shaders/LICENSE-FSR) has to come along with them, so it is inside the DLL.
 
 ## Where to read what
 
@@ -43,8 +45,8 @@ changes.
 2. `ChangeDisplaySettings` reports success and does nothing. The size is remembered as the mode of the game.
 3. `Direct3DCreate9` returns a wrapper. Its `CreateDevice` makes the window of the game borderless and asks the real
    Direct3D for a windowed device with a back buffer as large as the monitor.
-4. The game draws into a render target of the size that it has asked for. `Present` stretches the frame to its place
-   between the black bars.
+4. The game draws into a render target of the size that it has asked for. `Present` enlarges the frame with FSR 1, a
+   shader, and puts it between the black bars.
 5. Mouse messages and functions such as `GetCursorPos`, `GetClientRect` and `GetDisplayMode` give the values that the
    game would see on a real 1024x768 screen.
 
@@ -65,6 +67,9 @@ changes.
 | [src/release.rs](src/release.rs) | The last reference to a device, which overlays hold as well |
 | [src/loader.rs](src/loader.rs) | Whether we have been called by a `DllMain`, where nothing of Direct3D may end |
 | [src/back_buffer.rs](src/back_buffer.rs) | The render target that the game takes for its back buffer, and its way to the monitor |
+| [src/fsr.rs](src/fsr.rs) | FSR 1, which enlarges the frame: whether it is fast enough here, and how it draws |
+| [src/shaders/](src/shaders/fsr.hlsl) | The programs for the graphics card, as source and [compiled](scripts/compile_shaders.py) |
+| [src/state.rs](src/state.rs) | What the game has told the device, for everybody who draws something in between |
 | [src/clock.rs](src/clock.rs) | The monitor as a clock: the game waits for it after a frame, and not Direct3D before it |
 | [src/window.rs](src/window.rs) | The borderless window: where everything is, and how it gets there |
 | [src/subclass.rs](src/subclass.rs) | Our window procedure in front of that of the game, and what is known about its windows |
@@ -105,9 +110,9 @@ changes.
 - **Never take the game down.** A panic ends the process. If something can fail on the machine of a player, write a line
   to the log and go on in the next best way. The last resort is what the game would have done without the DLL.
 - **The game must not notice.** It finds its own values in the structures that it has passed, the last `Release` returns
-  zero, `Present` leaves the state of the device as it was, and every function that tells something about the screen
-  gives the same answer. The case `a curious game` compares what it gets with and without the DLL: if you replace a
-  function or teach the DLL something new, add the question to the step `look`.
+  zero, `Present` leaves the state of the device as it was (see `state.rs`), and every function that tells something
+  about the screen gives the same answer. The case `a curious game` compares what it gets with and without the DLL: if
+  you replace a function or teach the DLL something new, add the question to the step `look`.
 - **The log is all that you will ever see.** Every decision that matters has a line. What happens again and again, such
   as clicks and frames, has a limit.
 - **A regular window belongs to the player.** Without `-d3d9-borderless` it stays as it is.
@@ -159,6 +164,16 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   optimizations", `DISABLETHEMES`, `256COLOR`, `WIN98` or `IgnoreFreeLibrary`. This library needs `winmm.dll` too, comes
   even earlier, and always gets that of Windows. The modes for Windows XP to 8 only need `AcLayers.DLL` and do no harm.
   The variable `__COMPAT_LAYER` in the environment of a program has the same effect as the registry.
+- **The state of a device:** a pure device does not have to tell it, according to the documentation. On Windows Server
+  2022 and 2025 and in Wine it does, for everything that `state.rs` needs, and the values are right. A device keeps what
+  it draws with, such as a texture, even if the program has given back its last reference. Whoever asks for it then gets
+  a reference, and may give it back. `SetVertexDeclaration` takes null. `DrawPrimitiveUP` leaves the first stream empty.
+  `Present` in the middle of a scene fails on Windows, but not in Wine.
+- **FSR without a graphics card** takes 40 to 80 ms for a frame of 1440x1080, on a runner of GitHub and in Wine. The DLL
+  does without it there, unless the option `-d3d9-fsr` is given. The software renderer of Windows looks only every 15.6
+  ms whether something is done, so several frames have to be measured at once.
+- D3D9On12 can be tried on any Windows 10 and later: `Direct3DCreate9On12` takes an argument `Enable9On12`. The picture
+  with FSR is the same there.
 - What a game draws with GDI over the picture is visible, but it is not stretched.
 - **An engine may unload its plug-ins, and this DLL with them,** while its window is being destroyed. That is why the
   DLL pins itself. A crash in a window procedure can stay invisible: Windows and Wine swallow it and go on. Windows then
@@ -219,6 +234,12 @@ cargo +nightly fmt --all --check                        # stable skips the rule 
 git diff origin/master > /tmp/changes.diff && xvfb-run cargo mutants --in-diff /tmp/changes.diff    # see Tests
 ```
 
+On Windows, and only there, after a change of `src/shaders/fsr.hlsl`:
+
+```sh
+python scripts/compile_shaders.py   # needs fxc.exe of the Windows SDK. Without Windows, see its description
+```
+
 On Windows add `--target i686-pc-windows-msvc` to all `cargo` commands but `fmt`, and use `python` instead of `python3`.
 The monitor has to be larger than 1280x768. [CONTRIBUTING.md](CONTRIBUTING.md#prerequisites) tells what to install.
 
@@ -276,6 +297,9 @@ Both have to pass on Windows and under Wine. Each of the two is stricter than th
 - `SetCursorPos` reports success at once, but now and then the cursor gets there up to 40 ms later. After a change of
   the display mode Windows Server 2022 also puts it into the middle of the screen, sometimes a few milliseconds late.
   Then `GetCursorPos` and `GetCursorInfo` may not agree for half a second and longer, whatever the game does.
+- The unit tests cannot run a shader. Whether the picture is right is up to the cases `sharp picture`: the mock game
+  shows a pattern, and the observer calculates what FSR makes of it. The mock game leaves a mess in the device before
+  every `Present`. If you draw something and forget a setting, nothing of it is to be seen.
 - A crash in the end of a game does not show in the exit code if it happens in a window procedure. The case `engine that
   unloads its plug-ins` therefore waits for the last message of the window.
 - Wine 10 may return zero for a program that has failed, if one of its threads is just ending at the same moment. The
@@ -324,6 +348,7 @@ game by way of Steam with it, no matter how small the change of `device.rs`, `ow
 - **clippy** and **fmt** on stable, beta and nightly. Only nightly enforces the rule for [imports](#conventions);
 - **build_and_test**, the unit tests, on Ubuntu with Wine and on Windows Server 2022 and 2025, with all three
   toolchains, but only stable on the older Windows;
+- **shaders** on Windows: whether the compiled ones fit their source. If not, it prints the right ones;
 - **integration** in the same three places, with stable. The two versions of Windows are relatives of Windows 10 and 11
   and do differ, for example in how well one can wait for their virtual monitor.
 
@@ -383,6 +408,8 @@ silently: say so.
 
    No document obviously belongs to some changes, so also go through these:
    - a new module → the list at the top of [src/lib.rs](src/lib.rs) and the [module map](#module-map);
+   - another shader → the compiled files, see [Commands](#commands), and the calculation in
+     [tests/mock_game/src/fsr.rs](tests/mock_game/src/fsr.rs);
    - another text of a line in the log → [docs/log-file.md](docs/log-file.md), the technical overview, and the script of
      the integration test, which looks for some of them;
    - a workflow, an action, `rustfmt.toml`, or a command → [Commands](#commands), [Continuous

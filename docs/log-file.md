@@ -44,6 +44,8 @@ different each time.
 | `no back buffer of the size of the monitor` | DirectX has refused a part of what the DLL wants. The game works, but overlays are not sharp | Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 | `windowed mode failed …`, `falling back to real fullscreen` | DirectX has refused the borderless window, so the monitor does switch | Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 | `some functions cannot be replaced: …` | Something in the game, such as a copy protection, does not let the DLL do its work | Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
+| `no FSR 1: it takes 46 ms for each frame, …` | Your graphics card is too slow for FSR 1, so the DLL enlarges the picture in a simpler way. It is less sharp | Nothing has to be done. If a laptop has two graphics cards, let the game use the faster one: display settings of Windows → Graphics. You can also add the [launch option](../README.md#launch-options) `-d3d9-fsr` and see whether the game is still fast enough |
+| `no FSR 1: 0x…`, `a frame without FSR 1: …` | DirectX has refused something that FSR 1 needs. The picture is less sharp, and everything else works | Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 | `a frame could not be copied: …` | The DLL could not put the picture on the screen, which may stay black | Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 | `window … does not respond`, `Reset: a device that should be gone` | The game does something that the DLL does not expect | If something is wrong with the game, please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml) |
 | `d3d9.dll does not load, error …` | You have our `winmm.dll` and the `d3d9.dll` of another mod, and Windows cannot load the latter | Check the installation of that mod, or take our `d3d9.dll` |
@@ -59,7 +61,7 @@ You can skip these, unless you are curious.
 | `loaded into …`, `loaded into … as winmm.dll` | The DLL is in the game. In the second case Windows has loaded `winmm.dll` first, so this file does the work, and `d3d9.dll` only passes everything on |
 | `Windows 10, build 19045` | Your version of Windows. In a compatibility mode it may be the one of that mode, such as `Windows 5.1` for Windows XP |
 | `graphics card: …` | The graphics card that the game uses, and the version of its driver. If a laptop has two of them, Windows usually takes the one that saves power. You can change that in the display settings of Windows, under "Graphics" |
-| `-d3d9-borderless: …`, `-d3d9-hide-cursor: …` | This [launch option](../README.md#launch-options) has arrived |
+| `-d3d9-borderless: …`, `-d3d9-hide-cursor: …`, `-d3d9-no-fsr: …`, `-d3d9-fsr: …` | This [launch option](../README.md#launch-options) has arrived |
 | `Direct3D is in …` | Where the game gets DirectX 9 from |
 | `Windows has fixes for this game: …` | There are compatibility settings for this game, made by you or by Windows itself. They only matter if the monitor still switches |
 | `patched …: …`, `GetProcAddress: …` | From now on, the game gets these functions from the DLL and not from Windows |
@@ -74,6 +76,7 @@ You can skip these, unless you are curious.
 | `Steam has not brought its overlay along, and its folder is unknown`, `cannot load …` | The game was started past Steam, and there is no Steam overlay |
 | `CreateDevice: 1024x768, …`, `Reset: 1280x720, …` | The game asks DirectX for a picture of this size. It does that again when you change the resolution |
 | `windows: …, picture 1440x1080 at (240, 0)` | Size and place of the picture on the monitor |
+| `FSR 1 enlarges 1024x768 to 1440x1080, 0.9 ms for each frame` | The picture is enlarged with FSR 1, and the graphics card needs so much time for it. At 60 FPS, a frame lasts 17 ms. If this line is missing, and there is none with `no FSR 1` either, there is nothing to enlarge, or you have switched FSR 1 off |
 | `ok, the device is windowed, with a back buffer of 1920x1080` | DirectX has accepted the borderless window. The size is that of your monitor, whatever the resolution of the game is |
 | `CreateDevice: for more than one monitor, left alone` | The game covers several monitors at once. It runs in normal fullscreen, as without the DLL |
 | `the device is lost for now` | DirectX cannot draw at the moment, for example because another program switches the monitor. The game is going to try it again |

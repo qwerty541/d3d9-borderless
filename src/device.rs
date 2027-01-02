@@ -364,7 +364,7 @@ pub unsafe fn create(
             d3d, adapter, kind, focus, flags, p, out,
         ))?;
         replace_methods(*out);
-        let back_buffer = own_back_buffer(*out, view, &device.asked);
+        let back_buffer = behind_the_scenes(|| own_back_buffer(*out, view, &device.asked));
         if back_buffer.is_err() {
             release(*out);
             *out = null_mut();
@@ -406,6 +406,8 @@ unsafe fn replace_methods(device: Object) {
             ("Present", real::present::INDEX),
             ("Reset", real::reset::INDEX),
             ("Release", unknown::release::INDEX),
+            // An overlay that draws there sees two of them for each frame, that of the game and ours
+            ("EndScene", real::end_scene::INDEX),
         ],
     );
     com::replace(

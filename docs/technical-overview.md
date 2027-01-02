@@ -17,6 +17,7 @@ This document explains how the DLL works and why it works that way. The [README]
   - [What changes in the parameters](#what-changes-in-the-parameters)
   - [More than one device](#more-than-one-device)
 - [The back buffer](#the-back-buffer)
+- [A sharp picture](#a-sharp-picture)
 - [In step with the monitor](#in-step-with-the-monitor)
 - [Windows on the monitor](#windows-on-the-monitor)
 - [Coordinates and the cursor](#coordinates-and-the-cursor)
@@ -91,7 +92,7 @@ sequenceDiagram
     P-->>G: a device, "fullscreen" as requested
     loop every frame
         G->>P: Present
-        P->>S: StretchRect to the real back buffer
+        P->>S: draws the frame into the real back buffer
         P->>S: Present
     end
 ```
@@ -376,20 +377,20 @@ So there are two of them now:
 what the game draws into                    the real back buffer
 ┌──────────────────────┐                    ┌────────┬────────────────────┬────────┐
 │                      │                    │        │                    │ 60 FPS │  the overlay
-│       1024x768       │  ── StretchRect →  │ black  │      1440x1080     │ black  │  draws here,
+│       1024x768       │  ─── enlarged ──→  │ black  │      1440x1080     │ black  │  draws here,
 │                      │                    │        │                    │        │  in 1920x1080
 └──────────────────────┘                    └────────┴────────────────────┴────────┘
 ```
 
 The left one is a render target with everything that the game has asked for: size, format, multisampling, a depth buffer
 if it should come along, and access to the memory. It takes the place of the real one as soon as the device is there.
-The game gets it from `GetBackBuffer`, and its size from the swap chain. Direct3D cannot resolve multisampling and
-stretch at the same time, so a multisampled frame makes a stop in a third surface.
+The game gets it from `GetBackBuffer`, and its size from the swap chain.
 
-`Present` copies the frame, paints the bars black and puts the real back buffer into the place of the render target.
-Then comes the real `Present`, and with it the overlays: whether they ask for the back buffer or take what they find,
-they get the right one. After that everything is as it was: the render targets, the depth buffer, the viewport and the
-scissor rectangle. Most games do not set them again for the next frame.
+`Present` puts the real back buffer into the place of the render target, paints the bars black and draws the frame
+between them, see [A sharp picture](#a-sharp-picture). Then comes the real `Present`, and with it the overlays: whether
+they ask for the back buffer or take what they find, they get the right one. After that everything is as it was: the
+render targets, the depth buffer, the viewport and the scissor rectangle. Most games do not set them again for the next
+frame.
 
 A game in the resolution of the monitor has nothing to stretch and keeps the real back buffer.
 
@@ -397,10 +398,10 @@ Some games take a picture of the screen, for a saved game for example. `GetFront
 the display mode, and in a window that would be the whole monitor. So the game gets a copy of its own last frame.
 
 **References.** Everything that belongs to a device holds a reference to it, and the device ends with the last one. The
-game does not know about our surfaces and expects its last `Release` to return zero. Overlays do not know about them
-either. They have objects of their own and give them back as soon as nobody else holds the device. So nobody may count
-our references: the DLL gives them back while the surfaces are still there, and from then on the count is what it would
-be without this DLL.
+game does not know about our surfaces and shaders, and expects its last `Release` to return zero. Overlays do not know
+about them either. They have objects of their own and give them back as soon as nobody else holds the device. So nobody
+may count our references: the DLL gives them back while these objects are still there, and from then on the count is
+what it would be without this DLL.
 
 In return, the surfaces have to go before the device does. The DLL sees every `Release` of the device, because Direct3D
 calls it by way of the vtable, too, whenever an object of the device goes. If it is the last one, the surfaces go first.
@@ -418,6 +419,65 @@ at its back buffer twice, and the DLL believed that it was done with the device 
 picture was in the upper left corner of the monitor from then on, as small as the game had drawn it.
 
 A `Reset` works only if every such surface is gone, so they are released before and created again after it.
+
+## A sharp picture
+
+*`fsr.rs`, `state.rs` and `shaders/fsr.hlsl`*
+
+`StretchRect` enlarges a picture with a linear filter: each pixel of the monitor is a mixture of the four pixels of the
+game around it, no matter what they show. Edges get blurred, and letters most of all. All versions up to 0.3.0 did it
+like that.
+
+Now it is the work of [FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD, or
+FSR 1 for short. Later versions of FSR need to know from the game how everything moves. This one looks at the finished
+picture and nothing else, so it works with any game and any graphics card. There are two steps:
+
+```text
+  render target           texture                texture                    real back buffer
+┌──────────────┐      ┌──────────────┐      ┌─────────────────┐      ┌───────┬─────────────────┬───────┐
+│   1024x768   │  →   │   1024x768   │  →   │    1440x1080    │  →   │ black │    1440x1080    │ black │
+└──────────────┘      └──────────────┘      └─────────────────┘      └───────┴─────────────────┴───────┘
+            StretchRect               EASU                      RCAS
+```
+
+1. **EASU** (edge adaptive spatial upsampling) looks at twelve pixels of the game for each one of the monitor. It finds
+   out where the edge runs, if there is one, and mixes the pixels along it.
+2. **RCAS** (robust contrast adaptive sharpening) makes every pixel stand out from its neighbors, as far as that is
+   possible without getting darker than black or brighter than white.
+
+The copy before that is necessary because a shader can only read a texture. Multisampling goes away on the way, too.
+
+**The shaders** are written anew for pixel shader 3.0, the last one of Direct3D 9, with the formulas and the numbers of
+AMD. The original reads four pixels at once, with an instruction that does not exist there. For most divisions it takes
+a rough but fast way, which needs integers, and here they are exact. Nobody is going to see that: in the menu of *Art of
+Murder: Hunt for the Puppeteer*, a color differs by 0.6 of 255 steps on average.
+
+The compiled shaders are next to their source, because the compiler (`fxc.exe`) comes with the Windows SDK, and not
+everybody who builds the DLL has that. `scripts/compile_shaders.py` makes them, and CI checks that they fit their
+source. The license of AMD is a part of the DLL.
+
+**The state of the device.** The DLL draws two rectangles with a shader, right after the game has drawn its frame.
+Anything that the game has told the device could get in the way: a depth test, blending, a clip plane, a scissor
+rectangle. So `state.rs` asks for all settings that matter, changes them, and puts them back afterwards, together with
+the shaders, the texture, the vertex buffer and the constant that it has replaced. A game would not set them again,
+because it does not know that somebody else has been there. According to the documentation, a *pure* device does not
+tell what state it is in, and the one of *Art of Murder: Hunt for the Puppeteer* is such a device. That of Windows 10
+and later does. Should a device ever refuse, nothing is changed, and the frame goes the old way.
+
+**Time.** When a device is created or reset, the DLL draws a few frames and waits until the graphics card is done with
+them. If one of them takes more than 12 ms, a game could hardly show 60 per second any more, and the picture is enlarged
+with `StretchRect` from then on. Graphics cards save power when there is nothing to do, so a slow one gets half a second
+to wake up. This also happens if there is no graphics card at all and the processor does its work, as in most virtual
+machines. The [launch options](../README.md#launch-options) `-d3d9-fsr` and `-d3d9-no-fsr` are for everybody who knows
+better.
+
+FSR is not in use if
+
+- the picture of the game is as large as the monitor, or larger. Then there is nothing to enlarge, and every pixel stays
+  as it is;
+- Direct3D refuses something that it needs. An old graphics card may not know pixel shader 3.0;
+- the picture has got another size, because the game has changed the display mode but not reset its device yet;
+- Direct3D itself has to stretch the frames over a [canvas](#windows-on-the-monitor).
 
 ## In step with the monitor
 
@@ -714,7 +774,9 @@ resets the device. Then it draws black bars at the sides of its 4:3 picture, and
 goes on drawing.
 
 Later versions write a few more lines. The second one is the version of Windows, such as `Windows 10, build 19045`, and
-the first device brings the name of the graphics card and the version of its driver (*`pc.rs`*).
+the first device brings the name of the graphics card and the version of its driver (*`pc.rs`*). Before the `ok` of a
+device there is a line about [FSR 1](#a-sharp-picture), such as `FSR 1 enlarges 1024x768 to 1440x1080, 0.9 ms for each
+frame`.
 
 When the player leaves the game, the main device goes first. The tiny one belongs to a plug-in, which does not give it
 back before Windows unloads it. So its line is `the device is gone, but it stays in memory, …`, see [Threads and
@@ -738,10 +800,12 @@ otherwise.
 - **The integration test** (`scripts/integration_test.py`) starts a mock game (`tests/mock_game/`) that goes fullscreen
   in every way described above, with real devices. Another program looks at the desktop from outside: display mode,
   colors of pixels, results of clicks. The game itself checks on every frame that the back buffer is what it has asked
-  for and that `Present` has not changed anything. The same game is also run without the DLL, to prove that the test can
-  see a mode change, and with an overlay of its own (`overlay.rs`). This one replaces the methods in every way described
-  above, counts references as that of Steam seems to do, and leaves an arrow behind, which that of Steam might do. In
-  the end the script compares the log with what the game has done to its devices.
+  for and that `Present` has not changed anything. Before that it leaves the device in a state in which nobody else
+  could draw. In some cases it shows a pattern that is difficult to enlarge, and the other program calculates what FSR
+  has to make of it, pixel by pixel. The same game is also run without the DLL, to prove that the test can see a mode
+  change, and with an overlay of its own (`overlay.rs`). This one replaces the methods in every way described above,
+  counts references as that of Steam seems to do, and leaves an arrow behind, which that of Steam might do. In the end
+  the script compares the log with what the game has done to its devices.
 
 Both run on Windows, and under Wine on Linux. The [guide for contributors](../CONTRIBUTING.md#testing) has the commands.
 
@@ -771,7 +835,9 @@ player.exe mode=1024x768 window=1024x768 renderer device=windowed:1024x768 reset
   blocks.
 - A regular window with a menu keeps it, and the picture is too low by the height of the menu.
 - If a game changes the display mode after it has created a windowed device, overlays get stretched together with the
-  picture until the next `Reset`.
+  picture until the next `Reset`, and FSR has to wait for that as well.
 - A screenshot of the back buffer, as overlays make it, shows the whole monitor and not only the picture.
-- The picture is stretched with a linear filter, and there is no choice.
+- FSR only makes up for what is lost when the picture is enlarged. A game in the resolution of the monitor may have
+  blurred pictures of its own, and they stay as they are.
+- There is no choice of the sharpness. It is the one that AMD recommends.
 - Windows 10 or later: the Rust standard library does not support older versions.

@@ -77,6 +77,14 @@ On Windows:
 cargo build --release --target i686-pc-windows-msvc
 ```
 
+The programs for the graphics card are in `src/shaders/fsr.hlsl`, and their compiled files next to it, so you do not need their compiler to build the DLL. Only if you change them, run this on Windows, with the Windows SDK installed:
+
+```bash
+python scripts/compile_shaders.py
+```
+
+No Windows? Then open a pull request without the compiled files. The check `Shaders` prints them.
+
 ### Trying it in a game
 
 Put `d3d9.dll` into the folder of the program that draws the game, see the [README](./README.md#installation). After every launch `d3d9_borderless.log` in the same folder shows what the DLL has done, and [this page](./docs/log-file.md) explains its lines.
@@ -139,9 +147,11 @@ The editor checks the code for the target in `.cargo/config.toml`. So on Windows
 
 - `src/` — the DLL. The list at the top of [`src/lib.rs`](./src/lib.rs) says what each file is for
 - `build.rs` — the version information of the DLL, which Windows shows in the properties of the file
+- `src/shaders/` — programs for the graphics card: [FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD, rewritten for Direct3D 9, with its own license
 - `src/tests/` — unit tests. Those of a module are in the file of the same name, `any_game.rs` is a game that does whatever comes to its mind, and `fake_d3d.rs` stands in for Direct3D
 - `tests/mock_game/` — the game of the integration test, with a launcher, a plug-in, an overlay, and an observer that looks at the desktop from outside
 - `scripts/integration_test.py` — the integration test
+- `scripts/compile_shaders.py` — compiles the [shaders](#building)
 - `scripts/install_cargo_mutants.sh` — installs cargo-mutants for [this kind of code](#testing)
 - `docs/technical-overview.md` — how everything works and why
 - `docs/tested-games.md` — games that somebody has tried
