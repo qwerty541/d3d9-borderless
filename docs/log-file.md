@@ -76,7 +76,7 @@ You can skip these, unless you are curious.
 | `Steam has not brought its overlay along, and its folder is unknown`, `cannot load …` | The game was started past Steam, and there is no Steam overlay |
 | `CreateDevice: 1024x768, …`, `Reset: 1280x720, …` | The game asks DirectX for a picture of this size. It does that again when you change the resolution |
 | `windows: …, picture 1440x1080 at (240, 0)` | Size and place of the picture on the monitor |
-| `FSR 1 enlarges 1024x768 to 1440x1080, 0.9 ms for each frame` | The picture is enlarged with FSR 1, and the graphics card needs so much time for it. At 60 FPS, a frame lasts 17 ms. If this line is missing, and there is none with `no FSR 1` either, there is nothing to enlarge, or you have switched FSR 1 off |
+| `FSR 1 enlarges 1024x768 to 1440x1080, 1.6 ms for each frame` | The picture is enlarged with FSR 1, and the graphics card needs so much time for it. At 60 FPS, a frame lasts 17 ms. If this line is missing, and there is none with `no FSR 1` either, there is nothing to enlarge, or you have switched FSR 1 off |
 | `ok, the device is windowed, with a back buffer of 1920x1080` | DirectX has accepted the borderless window. The size is that of your monitor, whatever the resolution of the game is |
 | `CreateDevice: for more than one monitor, left alone` | The game covers several monitors at once. It runs in normal fullscreen, as without the DLL |
 | `the device is lost for now` | DirectX cannot draw at the moment, for example because another program switches the monitor. The game is going to try it again |

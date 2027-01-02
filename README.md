@@ -66,6 +66,12 @@ folder of the game, and it runs in a borderless window that fills the monitor in
   sharp, and no longer stretched together with the game.
 - **No installer, no settings.** You copy a file, and those of the game stay as they are.
 
+The next picture shows what FSR 1 does. It is a small part of the menu of *Art of Murder: Hunt for the Puppeteer* on a
+monitor with 2560x1600, and the game itself draws only 1024x768. On the left, DirectX enlarges it, as in all versions up
+to 0.3.0. On the right, FSR 1 does:
+
+![A part of an old map, twice. On the left the lines are blurred, and on the right they are clear.](docs/images/fsr.png)
+
 ## Will it work with my game?
 
 The DLL is made for any game that
@@ -316,8 +322,10 @@ page](docs/log-file.md#lines-that-you-can-do-something-about) explains it.
 
 **Does it cost FPS?**
 
-Hardly any. The only extra work is to enlarge the finished picture once per frame. At the start, the DLL measures how
-long the graphics card needs for that, and does without FSR 1 if it is too slow.
+Hardly any. The only extra work is to enlarge the finished picture once per frame. A GeForce GTX 750 Ti from 2014 needs
+2 to 3 ms for that on a monitor with 1920x1080, and the built-in graphics of an Intel processor 2 to 4 ms with
+2560x1600. At 60 FPS, there are 17 ms for each frame. At the start, the DLL measures how long your graphics card needs,
+and does without FSR 1 if it is too slow.
 
 **What about my second monitor?**
 
@@ -359,6 +367,9 @@ at your option.
 
 The DLL also contains [FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR), rewritten for
 DirectX 9. It is Copyright (c) 2021 Advanced Micro Devices, Inc., under [the MIT license](src/shaders/LICENSE-FSR).
+
+The [picture of a map](docs/images/fsr.png) is from *Art of Murder: Hunt for the Puppeteer*. It belongs to the makers of
+the game and is not covered by these licenses.
 
 ## Contribution
 

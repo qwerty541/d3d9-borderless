@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The picture is much sharper. It is enlarged with FSR 1 by AMD now, which keeps lines and letters clear instead of blurring them. Your graphics card does not have to be one of AMD, but it has to be fast enough: the DLL measures that at the start, and enlarges the picture as before if it is not. You do not like it? The launch option `-d3d9-no-fsr` switches it off.
+- The picture is much sharper. It is enlarged with FSR 1 by AMD now, which keeps lines and letters clear instead of blurring them. The README shows the difference. Your graphics card does not have to be one of AMD, but it has to be fast enough: the DLL measures that at the start, and enlarges the picture as before if it is not. You do not like it? The launch option `-d3d9-no-fsr` switches it off.
 
 ## v0.3.0 (01.01.2027)
 

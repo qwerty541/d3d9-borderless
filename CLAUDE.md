@@ -171,7 +171,8 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   `Present` in the middle of a scene fails on Windows, but not in Wine.
 - **FSR without a graphics card** takes 40 to 80 ms for a frame of 1440x1080, on a runner of GitHub and in Wine. The DLL
   does without it there, unless the option `-d3d9-fsr` is given. The software renderer of Windows looks only every 15.6
-  ms whether something is done, so several frames have to be measured at once.
+  ms whether something is done, so several frames have to be measured at once. In the logs of a player, a GeForce GTX
+  750 Ti took 1.6 to 2.9 ms for 1440x1080, and built-in graphics of Intel with D3D9On12 2.1 to 4.1 ms for 2133x1600.
 - D3D9On12 can be tried on any Windows 10 and later: `Direct3DCreate9On12` takes an argument `Enable9On12`. The picture
   with FSR is the same there.
 - What a game draws with GDI over the picture is visible, but it is not stretched.
@@ -209,12 +210,12 @@ it comes from logs of players. If you need to know more, do not rely on your mem
   measured, but the remedy works: in the compatibility mode for Windows Vista, the voices were complete on Windows 11
   with a monitor of 240 Hz. The DLL stays out of it, because [it is about the screen](#what-this-project-is).
 - **The overlay of Steam** follows from a program to those that this one starts, but not past a console program such as
-  `cmd`. It puts jumps at the beginning of `CreateDevice` and `Present`, and draws into the back buffer from there.
-  `SteamOverlayIsUsingMouse` tells whether it is open. According to its log, `GameOverlayRenderer.log`, it remembers the
-  count of `ShowCursor`, the shape of the cursor and the cursor of the window class when it opens. In the logs of a
-  player the class had no cursor while the overlay was open, and got its arrow back afterwards. What becomes of a class
-  that had none before, nobody has seen yet. Under Proton there is another library of the same name, which may not have
-  the function.
+  `cmd`. It puts jumps at the beginning of `CreateDevice`, `Present`, `Reset` and `Release`, but not of `EndScene`, and
+  draws into the back buffer from `Present`. `SteamOverlayIsUsingMouse` tells whether it is open. According to its log,
+  `GameOverlayRenderer.log`, it remembers the count of `ShowCursor`, the shape of the cursor and the cursor of the
+  window class when it opens. In the logs of a player the class had no cursor while the overlay was open, and got its
+  arrow back afterwards. What becomes of a class that had none before, nobody has seen yet. Under Proton there is
+  another library of the same name, which may not have the function.
 - **The overlay of Steam and references:** whenever somebody releases the device, it seems to take one more reference by
   way of the vtable and to give it back past the vtable, to see how many there are. This is a conclusion: a version of
   ours lost the device of a player between `CreateDevice` and `Reset`, and the overlay of the mock game does the same to

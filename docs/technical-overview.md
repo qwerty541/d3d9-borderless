@@ -430,7 +430,8 @@ like that.
 
 Now it is the work of [FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD, or
 FSR 1 for short. Later versions of FSR need to know from the game how everything moves. This one looks at the finished
-picture and nothing else, so it works with any game and any graphics card. There are two steps:
+picture and nothing else, so it works with any game and any graphics card. The [README](../README.md#description) shows
+the difference. There are two steps:
 
 ```text
   render target           texture                texture                    real back buffer
@@ -467,9 +468,10 @@ and later does. Should a device ever refuse, nothing is changed, and the frame g
 **Time.** When a device is created or reset, the DLL draws a few frames and waits until the graphics card is done with
 them. If one of them takes more than 12 ms, a game could hardly show 60 per second any more, and the picture is enlarged
 with `StretchRect` from then on. Graphics cards save power when there is nothing to do, so a slow one gets half a second
-to wake up. This also happens if there is no graphics card at all and the processor does its work, as in most virtual
-machines. The [launch options](../README.md#launch-options) `-d3d9-fsr` and `-d3d9-no-fsr` are for everybody who knows
-better.
+to wake up. In the logs of a player, a GeForce GTX 750 Ti from 2014 took 1.6 to 2.9 ms for a picture of 1440x1080, and
+the built-in graphics of an Intel processor 2.1 to 4.1 ms for one of 2133x1600. It is far too slow if there is no
+graphics card at all and the processor does its work, as in most virtual machines. The [launch
+options](../README.md#launch-options) `-d3d9-fsr` and `-d3d9-no-fsr` are for everybody who knows better.
 
 FSR is not in use if
 
@@ -775,7 +777,7 @@ goes on drawing.
 
 Later versions write a few more lines. The second one is the version of Windows, such as `Windows 10, build 19045`, and
 the first device brings the name of the graphics card and the version of its driver (*`pc.rs`*). Before the `ok` of a
-device there is a line about [FSR 1](#a-sharp-picture), such as `FSR 1 enlarges 1024x768 to 1440x1080, 0.9 ms for each
+device there is a line about [FSR 1](#a-sharp-picture), such as `FSR 1 enlarges 1024x768 to 1440x1080, 1.6 ms for each
 frame`.
 
 When the player leaves the game, the main device goes first. The tiny one belongs to a plug-in, which does not give it
