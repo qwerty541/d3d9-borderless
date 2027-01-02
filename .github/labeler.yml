@@ -1,0 +1,33 @@
+# Which labels a pull request gets, by the files that it changes. The labels have to be there already:
+# the workflow may not create any.
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/actions/**
+          - .github/workflows/*
+          - .github/labeler.yml
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/Cargo.toml"
+          - Cargo.lock
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "*.md"
+          - docs/**
+
+github_actions:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/actions/**
+          - .github/workflows/*
+          - .github/labeler.yml
+
+rust:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.rs"

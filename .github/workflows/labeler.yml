@@ -1,0 +1,43 @@
+name: labeler
+
+# Labels a pull request by the files that it changes, see `.github/labeler.yml`.
+#
+# In a pull request from a fork, `pull_request` may only read, so it has to be `pull_request_target`. This
+# one runs with the rights of this repository. It is safe as long as nothing of the pull request is ever
+# run here: no checkout, no script, no cache. The action only asks GitHub for the names of the files, and
+# this file and the list of labels are always those of `master`.
+#
+# GitHub blocks `pull_request_target` in public repositories unless a policy allows it, see "Continuous
+# integration" in `CLAUDE.md`.
+
+on:
+  - pull_request_target
+
+permissions:
+  actions: none
+  artifact-metadata: none
+  attestations: none
+  checks: none
+  contents: read
+  deployments: none
+  discussions: none
+  id-token: none
+  issues: none
+  models: none
+  packages: none
+  pages: none
+  pull-requests: write
+  repository-projects: none
+  security-events: none
+  statuses: none
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Triage
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          # A label goes away again if the files that it was for do
+          sync-labels: true
