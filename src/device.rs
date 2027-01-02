@@ -364,7 +364,7 @@ pub unsafe fn create(
             d3d, adapter, kind, focus, flags, p, out,
         ))?;
         replace_methods(*out);
-        let back_buffer = own_back_buffer(*out, view, &device.asked);
+        let back_buffer = behind_the_scenes(|| own_back_buffer(*out, view, &device.asked));
         if back_buffer.is_err() {
             release(*out);
             *out = null_mut();

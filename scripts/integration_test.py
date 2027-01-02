@@ -510,6 +510,20 @@ CASES_WITH_OPTION = [
     ("Art of Murder 2 in a window", (1024, 768), ART_OF_MURDER_IN_A_WINDOW + "tiny-device"),
 ]
 
+# FSR 1 is a program for the graphics card, and the processor does that work on a machine without one. That
+# is too slow, so the DLL would go on without FSR. With the option it does not.
+WITH_FSR = "-d3d9-fsr "
+CASES_WITH_FSR = [(case + " with FSR", size, WITH_FSR + steps) for case, size, steps in CASES if case in (
+    "fullscreen device",
+    "fullscreen device with multisampling and a reset",
+    "another resolution later",
+    "video with a device of its own",
+    "16-bit colors",
+    "pure device",
+    "writing into the back buffer",
+    "swap chain",
+)]
+
 # The same with an overlay that replaces the same methods of Direct3D (see overlay.rs)
 CASES_WITH_OVERLAY = [
     (f"overlay with {way} in {library}", (1024, 768),
@@ -567,10 +581,14 @@ class Test:
         if not self.wanted(case):
             return
         with open(os.path.join(self.binaries, "d3d9.dll"), "rb") as file:
-            needed = [name for name, _ in imports(file.read())]
+            data = file.read()
+        needed = [name for name, _ in imports(data)]
         extra = [name for name in needed if re.match("vcruntime|msvcp|lib", name, re.IGNORECASE)]
         if extra or "kernel32.dll" not in map(str.lower, needed):
             fail(f"[{case}] the DLL needs {', '.join(needed)}")
+        # FSR is by AMD, and its license says that it has to come along with every copy
+        if b"Advanced Micro Devices, Inc." not in data:
+            fail(f"[{case}] the license of FSR is not in the DLL")
         print("OK   " + case)
         self.passed += 1
 
@@ -589,9 +607,11 @@ class Test:
         self.passed += 1
 
     def test_borderless(self):
-        for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES):
+        for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES + CASES_WITH_FSR):
             with self.game(case, steps) as game:
                 check_picture(case, game, self.desktop, size)
+                if steps.startswith(WITH_FSR) and "] FSR 1 enlarges" not in game.log():
+                    fail(f"[{case}] the DLL does not use FSR", game.output())
         for case, size, steps in filter(lambda c: self.wanted(c[0]), CASES_WITH_OPTION):
             with self.game(case, OPTION + steps) as game:
                 check_picture(case, game, self.desktop, size)
@@ -711,6 +731,36 @@ class Test:
         if not wait_until(lambda: self.desktop.ask("visible") == expected):
             what = "hidden" if expected == "yes" else "visible"
             fail(f"[{case}] the cursor of Windows is {what}", game.output())
+
+    def test_sharpness(self):
+        """The game shows a pattern that is difficult to enlarge. The observer knows what FSR makes of it,
+        pixel by pixel. Two graphics cards do not calculate exactly the same, but nobody would see that."""
+        size = (320, 240)
+        picture = self.desktop.picture(*size)
+        device = "device=fullscreen:320x240"
+        for case, steps, is_sharp in (
+            ("sharp picture", f"-d3d9-fsr window=320x240 renderer pattern {device}", True),
+            ("sharp picture of a pure device with multisampling",
+             f"-d3d9-fsr window=320x240 renderer pattern pure-device {device}:4", True),
+            ("sharp picture after a reset", "-d3d9-fsr window=320x240 renderer pattern"
+             f" {device} frames=3 reset=fullscreen:320x240", True),
+            ("picture without FSR",
+             f"-d3d9-fsr -d3d9-no-fsr window=320x240 renderer pattern {device}", False),
+        ):
+            if not self.wanted(case):
+                continue
+            with self.game(case, steps) as game:
+                def compare():
+                    answer = self.desktop.ask("sharp", "320x240", *picture)
+                    return [int(number) for number in answer.split()]
+
+                if is_sharp:
+                    if not wait_until(lambda: compare()[1] < 100):
+                        largest, wrong = compare()
+                        fail(f"[{case}] {wrong} of a million colors are wrong, by up to {largest}",
+                             game.output())
+                elif compare()[1] < 100000:
+                    fail(f"[{case}] FSR is at work", game.output())
 
     def test_resolution_of_the_monitor(self):
         """There is nothing to stretch, so there is no need for a second back buffer. What the game
@@ -1009,6 +1059,7 @@ def main():
             test.test_borderless()
             test.test_old_linker()
             test.test_compatibility_modes()
+            test.test_sharpness()
             test.test_resolution_of_the_monitor()
             test.test_overlay_of_steam()
             test.test_cursor_after_the_overlay_of_steam()

@@ -13,12 +13,14 @@ use crate::d3d9::INTERVAL_TWO;
 use crate::d3d9::INVALID_CALL;
 use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::PresentParams;
+use crate::d3d9::STILL_DRAWING;
 use crate::d3d9::SWAP_EFFECT_DISCARD;
 use crate::d3d9::device as methods;
 use crate::device::CHECK_EVERY;
 use crate::device::EXPAND_WINDOWS;
 use crate::device::between_bars;
 use crate::device::fullscreen_size;
+use crate::fsr::OFF;
 use crate::mouse;
 use crate::screen;
 use crate::tests::clock::PICTURE;
@@ -32,7 +34,6 @@ use crate::tests::fake_d3d::Call;
 use crate::tests::fake_d3d::Device;
 use crate::tests::fake_d3d::Direct3D;
 use crate::tests::fake_d3d::Frame;
-use crate::tests::fake_d3d::STILL_DRAWING;
 use crate::tests::fake_d3d::X8R8G8B8;
 use crate::tests::fake_d3d::describe;
 use crate::tests::fake_d3d::viewport;
@@ -329,7 +330,7 @@ fn targets_created(d3d: &Direct3D) -> Vec<(u32, i32)> {
 }
 
 /// What has been copied from one surface to another, as (from, to)
-fn copies(d3d: &Direct3D) -> Vec<(Object, Object)> {
+pub fn copies(d3d: &Direct3D) -> Vec<(Object, Object)> {
     d3d.calls(|_, call| match call {
         Call::StretchRect(from, to, _) => Some((from, to)),
         _ => None,
@@ -359,10 +360,11 @@ fn game_finds_the_back_buffer_that_it_has_asked_for() {
         assert_eq!(device.back_buffer_of_chain(), back_buffer);
 
         // As after a real CreateDevice, the game can begin to draw right away
-        let ([target, ..], depth, viewport, scissor) = device.state();
-        assert_eq!(target, back_buffer);
-        assert_eq!(describe(depth), ((800, 600), D24S8, 0));
-        assert_eq!((viewport, scissor), ([0, 0, 800, 600], (0, 0, 800, 600)));
+        let state = device.state();
+        assert_eq!(state.targets[0], back_buffer);
+        assert_eq!(describe(state.depth), ((800, 600), D24S8, 0));
+        assert_eq!(state.viewport, [0, 0, 800, 600]);
+        assert_eq!(state.scissor, (0, 0, 800, 600));
         assert!(device.has_depth_test());
         // There may be anything in the memory of a new surface
         let cleared = d3d.calls(|_, call| match call {
@@ -508,8 +510,9 @@ fn game_can_take_a_picture_of_its_screen() {
             };
             let before = pictures().len();
             assert_eq!(device.take_a_picture((800, 600), by_chain), 0);
-            let [(frame, converted)] = copies(&d3d)[copied..] else {
-                panic!("one copy was expected")
+            // A frame with multisampling needs one more copy before that
+            let [.., (frame, converted)] = copies(&d3d)[copied..] else {
+                panic!("a copy was expected")
             };
             assert_eq!(describe(frame), ((800, 600), format, 0));
             assert_eq!(pictures()[before..], [converted]);
@@ -537,12 +540,14 @@ fn frame_is_copied_and_the_game_does_not_notice() {
         };
         let device = d3d.create_device(game.0, &mut params).unwrap();
         assert_eq!(device.has_depth_test(), auto_depth_stencil == 1);
-        for _ in 0..2 {
+        for number in 2..4 {
             device.set_viewport((10, 20, 30, 40));
             device.set_scissor((5, 6, 70, 80));
+            device.change_settings(number);
             let before = device.state();
-            assert_eq!((before.2, before.3), ([10, 20, 30, 40], (5, 6, 70, 80)));
-            assert_eq!(before.1.is_null(), auto_depth_stencil == 0);
+            assert_eq!(before.viewport, [10, 20, 30, 40]);
+            assert_eq!(before.scissor, (5, 6, 70, 80));
+            assert_eq!(before.depth.is_null(), auto_depth_stencil == 0);
 
             let copied = copies(&d3d).len();
             assert_eq!(device.present(), borderless());
@@ -563,13 +568,14 @@ fn frame_is_copied_and_the_game_does_not_notice() {
 #[test]
 fn multisampled_frame_is_copied_in_two_steps() {
     let _guard = exclusive();
+    OFF.store(true, Relaxed);
     let (game, d3d) = (GameWindow::new(), Direct3D::new());
     let mut params = fullscreen(800, 600, game.0);
     params.multisample = 4;
     let device = d3d.create_device(game.0, &mut params).unwrap();
     let back_buffer = device.back_buffer(0).unwrap();
     assert_eq!(describe(back_buffer), ((800, 600), X8R8G8B8, 4));
-    assert_eq!(describe(device.state().1), ((800, 600), D24S8, 4));
+    assert_eq!(describe(device.state().depth), ((800, 600), D24S8, 4));
     assert_eq!(targets_created(&d3d), [(4, 0), (0, 0)]);
     assert_eq!(d3d.requests()[0].multisample, 0);
 

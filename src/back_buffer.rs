@@ -3,7 +3,7 @@
 //! The real one is as large as the monitor. Whatever others draw over the picture, such as the
 //! overlay of Steam, goes there, so it is sharp and has the whole monitor to itself. The game draws
 //! into a render target of the size that it has asked for and takes it for the back buffer. Every
-//! frame is copied from there to its place between the black bars.
+//! frame goes from there to its place between the black bars, by way of FSR if that is possible.
 
 use crate::com::Object;
 use crate::d3d9::A8R8G8B8;
@@ -16,18 +16,18 @@ use crate::d3d9::LOCKABLE_BACK_BUFFER;
 use crate::d3d9::MULTISAMPLE_NONE;
 use crate::d3d9::PresentParams;
 use crate::d3d9::SurfaceDesc;
-use crate::d3d9::Viewport;
-use crate::d3d9::Z_ENABLE;
 use crate::d3d9::check;
 use crate::d3d9::device;
+use crate::d3d9::render_state::Z_ENABLE;
 use crate::d3d9::surface;
 use crate::d3d9::unknown;
+use crate::fsr::Fsr;
+use crate::state::Bound;
 use crate::view::View;
 use std::cell::Cell;
 use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::Once;
-use windows_sys::Win32::Foundation::RECT;
 use windows_sys::core::BOOL;
 use windows_sys::core::HRESULT;
 
@@ -82,7 +82,8 @@ pub unsafe fn references(device: Object) -> u32 {
 /// may want to know how many references there are, and overlays give their own objects back when they
 /// see that nobody else holds the device any more. So these references are given back while the
 /// surfaces are still there. Everybody counts what there would be without this DLL, and nobody has to
-/// guess whose references these are. In return the surfaces have to go before the device does.
+/// guess whose references these are. In return the surfaces have to go before the device does. The same
+/// goes for what FSR needs.
 #[derive(Clone, Copy)]
 pub struct BackBuffer {
     /// What the game draws into
@@ -91,7 +92,9 @@ pub struct BackBuffer {
     resolved: Object,
     /// The depth buffer that the game wants to come along with the device
     depth: Object,
-    /// How many references to the device have been given back for the surfaces
+    /// What enlarges the frames, if it is not Direct3D itself
+    fsr: Option<Fsr>,
+    /// How many references to the device have been given back for all of these
     given_back: u32,
 }
 
@@ -109,16 +112,18 @@ impl BackBuffer {
             target: null_mut(),
             resolved: null_mut(),
             depth: null_mut(),
+            fsr: None,
             given_back: 0,
         };
         let real = real(device)?;
         let before = references(device);
         let result = new.fill(device, real, view, asked);
         if result.is_ok() {
-            // One for each surface. Not every Direct3D has to do it like that of Windows, and another
+            // One for each object. Not every Direct3D has to do it like that of Windows, and another
             // thread may create something meanwhile, but it must never be more than there are.
             let more = references(device).saturating_sub(before);
-            new.given_back = more.min(new.surfaces().count() as u32);
+            let objects = new.surfaces().count() + new.fsr.map_or(0, |fsr| fsr.objects().len());
+            new.given_back = more.min(objects as u32);
             for _ in 0..new.given_back {
                 unknown::release(device);
             }
@@ -187,10 +192,14 @@ impl BackBuffer {
             // This is the default for a device that has come with a depth buffer
             check(device::set_render_state(device, Z_ENABLE, 1))?;
         }
+        self.fsr = Fsr::create(device, view, self.target, real);
         // The game may show a frame before it has drawn one. And if this device cannot copy such a
         // surface, it is better to know it now.
         device::clear(device, BLACK);
-        self.copy(device, real, Some(view))
+        let bound = Bound::replace(device, real);
+        let result = self.copy(device, real, Some(view));
+        bound.restore(device);
+        result
     }
 
     pub unsafe fn size(&self) -> (u32, u32) {
@@ -203,30 +212,44 @@ impl BackBuffer {
         self.target
     }
 
-    /// Puts the frame into its place on the real back buffer, black around it. Without a view it fills
-    /// all of it, and Direct3D stretches that over the window.
-    unsafe fn copy(&self, device: Object, to: Object, view: Option<&View>) -> Result<(), HRESULT> {
-        let mut from = self.target;
-        if !self.resolved.is_null() {
-            let whole = null();
-            check(device::stretch_rect(
-                device,
-                from,
-                whole,
-                self.resolved,
-                whole,
-                FILTER_NONE,
-            ))?;
-            from = self.resolved;
+    /// The frame as a surface that can be scaled
+    unsafe fn without_samples(&self, device: Object) -> Result<Object, HRESULT> {
+        if self.resolved.is_null() {
+            return Ok(self.target);
         }
+        let whole = null();
+        check(device::stretch_rect(
+            device,
+            self.target,
+            whole,
+            self.resolved,
+            whole,
+            FILTER_NONE,
+        ))?;
+        Ok(self.resolved)
+    }
+
+    /// Puts the frame into its place on the real back buffer, black around it. The device has to draw into
+    /// that one already. Without a view the frame fills all of it, and Direct3D stretches that over the
+    /// window.
+    unsafe fn copy(&self, device: Object, to: Object, view: Option<&View>) -> Result<(), HRESULT> {
         if view.is_some_and(View::has_bars) {
             check(device::color_fill(device, to, null(), BLACK))?;
         }
         let place = view.map(View::picture_in_window);
+        if let (Some(fsr), Some(place)) = (self.fsr, &place)
+            && fsr.fits(place)
+        {
+            let Err(hr) = fsr.draw(device, self.target, to, place) else {
+                return Ok(());
+            };
+            static LOGGED: Once = Once::new();
+            LOGGED.call_once(|| crate::log!("a frame without FSR 1: {hr:#010x}"));
+        }
         let place = place.as_ref().map_or(null(), |place| &raw const *place);
         check(device::stretch_rect(
             device,
-            from,
+            self.without_samples(device)?,
             null(),
             to,
             place,
@@ -241,11 +264,7 @@ impl BackBuffer {
         if size(to) != (width, height) {
             return Err(INVALID_CALL);
         }
-        let from = if self.resolved.is_null() {
-            self.target
-        } else {
-            self.resolved
-        };
+        let from = self.without_samples(device)?;
         // The format of the frame may be another one, and only this method converts it
         let (whole, shared) = (null(), null_mut());
         let mut converted = null_mut();
@@ -279,11 +298,11 @@ impl BackBuffer {
         let Ok(real) = real(device) else {
             return present();
         };
+        let bound = Bound::replace(device, real);
         if let Err(hr) = self.copy(device, real, view) {
             static LOGGED: Once = Once::new();
             LOGGED.call_once(|| crate::log!("a frame could not be copied: {hr:#010x}"));
         }
-        let bound = Bound::replace(device, real);
         let result = behind_the_scenes(present);
         bound.restore(device);
         unknown::release(real);
@@ -298,76 +317,15 @@ impl BackBuffer {
             device::set_depth_stencil(device, null_mut());
             unknown::release(real);
         }
-        // Every surface is going to give its reference back
+        // Each of them is going to give its reference back
         for _ in 0..self.given_back {
             unknown::add_ref(device);
         }
         for surface in self.surfaces() {
             unknown::release(surface);
         }
-    }
-}
-
-/// What the device draws into, and where
-struct Bound {
-    targets: [Object; 4],
-    depth: Object,
-    /// Direct3D sets these two anew together with the target
-    viewport: Option<Viewport>,
-    scissor: Option<RECT>,
-}
-
-impl Bound {
-    /// Puts `target` into the place of everything
-    unsafe fn replace(device: Object, target: Object) -> Self {
-        let mut targets = [null_mut(); 4];
-        for (index, slot) in (0..).zip(&mut targets) {
-            device::get_render_target(device, index, slot);
-        }
-        let mut depth = null_mut();
-        device::get_depth_stencil(device, &mut depth);
-        let mut viewport = Viewport::default();
-        let knows_viewport = device::get_viewport(device, &mut viewport) >= 0;
-        let mut scissor = RECT::default();
-        let knows_scissor = device::get_scissor_rect(device, &mut scissor) >= 0;
-        let bound = Self {
-            targets,
-            depth,
-            viewport: knows_viewport.then_some(viewport),
-            scissor: knows_scissor.then_some(scissor),
-        };
-
-        bound.each_target(|index, _| {
-            let target = if index == 0 { target } else { null_mut() };
-            device::set_render_target(device, index, target);
-        });
-        // A depth buffer has to be as large as the target
-        device::set_depth_stencil(device, null_mut());
-        bound
-    }
-
-    unsafe fn restore(self, device: Object) {
-        self.each_target(|index, target| {
-            device::set_render_target(device, index, target);
-            unknown::release(target);
-        });
-        device::set_depth_stencil(device, self.depth);
-        if !self.depth.is_null() {
-            unknown::release(self.depth);
-        }
-        if let Some(viewport) = self.viewport {
-            device::set_viewport(device, &viewport);
-        }
-        if let Some(scissor) = self.scissor {
-            device::set_scissor_rect(device, &scissor);
-        }
-    }
-
-    fn each_target(&self, mut f: impl FnMut(u32, Object)) {
-        for (index, &target) in (0..).zip(&self.targets) {
-            if !target.is_null() {
-                f(index, target);
-            }
+        if let Some(fsr) = self.fsr {
+            fsr.release();
         }
     }
 }

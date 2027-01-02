@@ -9,6 +9,9 @@
 //!   the old one back;
 //! - `pixel X Y`: the color of a point on the monitor, such as `ff0000`;
 //! - `window X Y`: which window is there, in case that something else gets in front of the game;
+//! - `sharp 320x240 LEFT TOP RIGHT BOTTOM`: compares this part of the monitor with what FSR 1 makes of the
+//!   pattern of the renderer in that size. The answer is the largest difference, from 0 to 255, and how
+//!   many of a million colors differ by more than 4;
 //! - `cursor`: where the cursor is;
 //! - `visible`: whether it is visible. Without a mouse Windows does not show it before the first
 //!   `click`;
@@ -22,11 +25,16 @@
 //! - `about FILE`: the product and its version, as Windows shows them in the properties of a file;
 //! - `close`: closes the game.
 
+mod fsr;
+mod pattern;
+
+use fsr::Picture;
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::io;
 use std::io::BufRead;
 use std::ptr::null_mut;
+use std::slice;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
@@ -41,17 +49,28 @@ use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Gdi::BI_RGB;
+use windows::Win32::Graphics::Gdi::BITMAPINFO;
+use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::Graphics::Gdi::BitBlt;
 use windows::Win32::Graphics::Gdi::CDS_FULLSCREEN;
 use windows::Win32::Graphics::Gdi::ChangeDisplaySettingsA;
+use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
+use windows::Win32::Graphics::Gdi::CreateDIBSection;
 use windows::Win32::Graphics::Gdi::DEVMODEA;
+use windows::Win32::Graphics::Gdi::DIB_RGB_COLORS;
 use windows::Win32::Graphics::Gdi::DISP_CHANGE_SUCCESSFUL;
 use windows::Win32::Graphics::Gdi::DM_PELSHEIGHT;
 use windows::Win32::Graphics::Gdi::DM_PELSWIDTH;
+use windows::Win32::Graphics::Gdi::DeleteDC;
+use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS;
 use windows::Win32::Graphics::Gdi::EnumDisplaySettingsA;
 use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::GetPixel;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::Graphics::Gdi::SRCCOPY;
+use windows::Win32::Graphics::Gdi::SelectObject;
 use windows::Win32::Storage::FileSystem::GetFileVersionInfoA;
 use windows::Win32::Storage::FileSystem::GetFileVersionInfoSizeA;
 use windows::Win32::Storage::FileSystem::VerQueryValueA;
@@ -143,6 +162,69 @@ fn pixel(x: i32, y: i32) -> String {
         (color >> 8) as u8,
         (color >> 16) as u8
     )
+}
+
+/// The colors of a part of the monitor, line by line. Each is 0x00rrggbb.
+fn photo((left, top): (i32, i32), (width, height): (i32, i32)) -> Result<Vec<u32>> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // From top to bottom
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (mut pixels, count) = (null_mut(), (width * height) as usize);
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let usage = DIB_RGB_COLORS;
+        let bitmap = CreateDIBSection(Some(screen), &info, usage, &mut pixels, None, 0)?;
+        let before = SelectObject(memory, bitmap.into());
+        let result = BitBlt(
+            memory,
+            0,
+            0,
+            width,
+            height,
+            Some(screen),
+            left,
+            top,
+            SRCCOPY,
+        );
+        let photo = slice::from_raw_parts(pixels.cast::<u32>(), count).to_vec();
+        SelectObject(memory, before);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        result.map(|()| photo)
+    }
+}
+
+/// Compares the pattern on the monitor, `width` x `height` at this place, with what FSR makes of it
+fn compare(small: (i32, i32), from: (i32, i32), to: (i32, i32)) -> Result<String> {
+    let size = (to.0 - from.0, to.1 - from.1);
+    let expected = Picture::new(small, |x, y| pattern::color(x, y, small));
+    let expected = expected.enlarge(size).sharpen();
+    let (mut largest, mut wrong) = (0, 0);
+    for (place, pixel) in (0..).zip(photo(from, size)?) {
+        let [blue, green, red, _] = pixel.to_le_bytes();
+        let color = expected.color(place % size.0, place / size.0);
+        for (seen, expected) in [red, green, blue].into_iter().zip(color) {
+            let difference = seen.abs_diff(expected);
+            largest = largest.max(difference);
+            // One graphics card rounds up where another one rounds down. Sharpening makes that 3 times as
+            // large.
+            wrong += u64::from(difference > 4);
+        }
+    }
+    let colors = size.0 as u64 * size.1 as u64 * 3;
+    Ok(format!("{largest} {}", wrong * 1_000_000 / colors))
 }
 
 /// The class, the title and the program of the window at this point, if there is any
@@ -401,6 +483,12 @@ fn main() {
             "switch" => switch_mode(words[1]),
             "pixel" => Ok(pixel(number(1), number(2))),
             "window" => Ok(describe_window(number(1), number(2))),
+            "sharp" => {
+                let (width, height) = words[1].split_once('x').expect("not a size");
+                let small = [width, height].map(|v| v.parse().expect("not a number"));
+                let (from, to) = ((number(2), number(3)), (number(4), number(5)));
+                compare(small.into(), from, to)
+            }
             "cursor" => cursor(),
             "visible" => is_cursor_visible(),
             "move" => move_cursor(number(1), number(2)),
