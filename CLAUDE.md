@@ -354,8 +354,9 @@ game by way of Steam with it, no matter how small the change of `device.rs`, `ow
   and do differ, for example in how well one can wait for their virtual monitor.
 
 [mutants.yml](.github/workflows/mutants.yml) tries [mutants](#tests) of the lines that a pull request changes. Survivors
-do not make it fail, so **read its summary**: they are listed there, and shown as warnings next to the code. Started by
-hand, it takes all of the code and an hour of eight runners.
+do not make it fail, so **read its summary**: they are listed there, and shown as warnings next to the code. Every push
+cancels the run of the commit before. That one does not have to be started again, the last commit counts. Started by
+hand, the workflow takes all of the code and an hour of eight runners.
 
 Actions are pinned to a commit, with the version in a comment if there is one. The [action that installs
 Wine](.github/actions/wine/action.yml) is our own and caches the packages, because the mirror of Ubuntu is very slow at

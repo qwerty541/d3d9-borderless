@@ -19,7 +19,9 @@ on:
 
 concurrency:
   group: mutants-${{ github.ref }}
-  cancel-in-progress: true
+  # After a push, nobody needs the run of the last commit any more. But if somebody starts that one again, it
+  # must not cancel the run of the new commit, and waits for its end instead.
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 env:
   CARGO_TERM_COLOR: always
