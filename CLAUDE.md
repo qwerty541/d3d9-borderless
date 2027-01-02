@@ -360,6 +360,15 @@ Actions are pinned to a commit, with the version in a comment if there is one. T
 Wine](.github/actions/wine/action.yml) is our own and caches the packages, because the mirror of Ubuntu is very slow at
 times. [Dependabot](.github/dependabot.yml) looks after the crates and the actions once a week.
 
+[labeler.yml](.github/workflows/labeler.yml) labels a pull request by [the files that it changes](.github/labeler.yml).
+A new label has to be created in the repository first. The workflow runs on `pull_request_target`, with rights that a
+pull request from a fork must not get at, so **it never checks out or runs anything of the pull request**. GitHub blocks
+this event in public repositories. The maintainer allows it for this one file with a policy, in the settings of the
+repository under Actions, Policies. Without that the run fails before it has begun, which does no harm. Do not add
+another workflow with this event: [somebody has found
+out](https://dev.to/fullstackschool/allowing-one-pullrequesttarget-workflow-unblocks-all-of-them-4m40) that such a
+policy lets the other files through as well.
+
 [release.yml](.github/workflows/release.yml) builds the DLL that players get, lets GitHub certify where it comes from,
 and drafts a release. It works on the branch `v<version>` only, so this is where a fix for a version that is about to be
 released has to go. **Only the maintainer runs the workflow and publishes the draft.** Do not start it without being

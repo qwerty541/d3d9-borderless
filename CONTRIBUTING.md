@@ -157,7 +157,7 @@ The editor checks the code for the target in `.cargo/config.toml`. So on Windows
 - `docs/tested-games.md` — games that somebody has tried
 - `docs/log-file.md` — what the lines of the log mean
 - `docs/images/` — the pictures of the documents
-- `.github/` — CI, the release workflow, Dependabot, the issue forms, and who gets to review a pull request
+- `.github/` — CI, the release workflow, Dependabot, the labels of pull requests, the issue forms, and who gets to review a pull request
 - `.vscode/` and `.prettierrc` — settings for the [editor](#editor)
 - `CLAUDE.md` — guidance for AI agents. The rules in there hold for people, too
 - `CHANGELOG.md` — release notes
