@@ -5,9 +5,11 @@
 //! the lower right corner. The blue comes last, so the squares would be gone without a depth buffer.
 //!
 //! The renderer is a suspicious one: as soon as there is a device, and on every frame, it checks that
-//! the back buffer is what it has asked for, and that `Present` leaves the device as it was.
+//! the back buffer is what it has asked for, and that `Present` leaves the device as it was. It is also
+//! an untidy one: after a frame, the device is in a state in which nobody else could draw anything.
 
 mod overlay;
+mod pattern;
 
 use std::ffi::c_void;
 use std::mem::forget;
@@ -82,6 +84,8 @@ struct Habits {
     swap_chain: bool,
     /// Another thread loads textures during the first frames, as behind a loading screen
     loading: bool,
+    /// There is a pattern instead of the squares, to see what becomes of every pixel
+    pattern: bool,
 }
 
 /// Something of Direct3D that goes from one thread to another
@@ -96,6 +100,7 @@ struct Renderer {
     params: D3DPRESENT_PARAMETERS,
     habits: Habits,
     loader: Option<JoinHandle<Shared<Vec<IDirect3DTexture9>>>>,
+    pattern: Option<IDirect3DTexture9>,
 }
 
 // The player calls everything from one thread
@@ -114,6 +119,7 @@ fn with_renderer(f: impl FnOnce(&mut Renderer) -> Result<()>) -> HRESULT {
         params: D3DPRESENT_PARAMETERS::default(),
         habits: Habits::default(),
         loader: None,
+        pattern: None,
     });
     f(renderer).into()
 }
@@ -209,30 +215,219 @@ impl Renderer {
         Ok(())
     }
 
-    /// What `Present` must not change
-    fn state(&self) -> impl PartialEq + use<> {
+    /// What `Present` must not change: everything that the device tells about itself, as a name, a number
+    /// and a value
+    fn state(&self) -> Vec<(&'static str, u32, u32)> {
         let device = self.device();
-        let (mut viewport, mut scissor) = <(D3DVIEWPORT9, RECT)>::default();
+        let mut state = Vec::new();
+        // A device does not have to tell everything, and nothing is an answer too
+        let mut add = |name, number, value: Option<u32>| {
+            state.push((name, number, value.unwrap_or(u32::MAX)));
+        };
+        fn address(object: Option<&impl Interface>) -> Option<u32> {
+            object.map(|object| object.as_raw() as u32)
+        }
         unsafe {
-            // A pure device may refuse to tell
-            let _ = device.GetViewport(&mut viewport);
-            let _ = device.GetScissorRect(&mut scissor);
-            let targets = [0, 1, 2, 3].map(|index| device.GetRenderTarget(index).ok());
+            for number in 7..210 {
+                let mut value = 0;
+                let result = device.GetRenderState(D3DRENDERSTATETYPE(number), &mut value);
+                add("render state", number as u32, result.ok().map(|()| value));
+            }
+            for stage in 0..4 {
+                add(
+                    "texture",
+                    stage,
+                    address(device.GetTexture(stage).ok().as_ref()),
+                );
+                for number in 1..14 {
+                    let (mut value, kind) = (0, D3DSAMPLERSTATETYPE(number));
+                    let result = device.GetSamplerState(stage, kind, &mut value);
+                    let number = stage * 100 + number as u32;
+                    add("sampler state", number, result.ok().map(|()| value));
+                }
+                for number in 1..33 {
+                    let (mut value, kind) = (0, D3DTEXTURESTAGESTATETYPE(number));
+                    let result = device.GetTextureStageState(stage, kind, &mut value);
+                    let number = stage * 100 + number as u32;
+                    add("stage state", number, result.ok().map(|()| value));
+                }
+                let target = device.GetRenderTarget(stage).ok();
+                add("render target", stage, address(target.as_ref()));
+                let (mut buffer, mut offset, mut stride, mut frequency) = Default::default();
+                let _ = device.GetStreamSource(stage, &mut buffer, &mut offset, &mut stride);
+                let _ = device.GetStreamSourceFreq(stage, &mut frequency);
+                add("vertex buffer", stage, address(buffer.as_ref()));
+                add("offset", stage, Some(offset));
+                add("stride", stage, Some(stride));
+                add("frequency", stage, Some(frequency));
+            }
             let depth = device.GetDepthStencilSurface().ok();
-            (viewport, scissor, targets, depth)
+            add("depth buffer", 0, address(depth.as_ref()));
+            add(
+                "vertex shader",
+                0,
+                address(device.GetVertexShader().ok().as_ref()),
+            );
+            add(
+                "pixel shader",
+                0,
+                address(device.GetPixelShader().ok().as_ref()),
+            );
+            let declaration = device.GetVertexDeclaration().ok();
+            add("declaration", 0, address(declaration.as_ref()));
+            let (mut format, mut constants) = (0, [[0f32; 4]; 8]);
+            add(
+                "format",
+                0,
+                device.GetFVF(&mut format).ok().map(|()| format),
+            );
+            let _ = device.GetPixelShaderConstantF(0, constants.as_mut_ptr().cast(), 8);
+            for (number, value) in (0..).zip(constants.iter().flatten()) {
+                add("constant", number, Some(value.to_bits()));
+            }
+            let (mut viewport, mut area) = <(D3DVIEWPORT9, RECT)>::default();
+            let _ = device.GetViewport(&mut viewport);
+            let _ = device.GetScissorRect(&mut area);
+            let D3DVIEWPORT9 { MinZ, MaxZ, .. } = viewport;
+            let sides = [viewport.X, viewport.Y, viewport.Width, viewport.Height];
+            let depths = [MinZ, MaxZ].map(f32::to_bits);
+            for (number, value) in (0..).zip(sides.into_iter().chain(depths)) {
+                add("viewport", number, Some(value));
+            }
+            let sides = [area.left, area.top, area.right, area.bottom];
+            for (number, value) in (0..).zip(sides) {
+                add("scissor", number, Some(value as u32));
+            }
+        }
+        state
+    }
+
+    /// Leaves a mess behind. Whoever draws over the picture now has to tell the device everything that
+    /// matters, or there is nothing to be seen of it.
+    fn make_a_mess(&self) -> Result<()> {
+        // `mov r0, v0` and `dcl_position v0; mov oPos, v0`
+        let pixel_shader = [0xffff_0101, 1, 0x800f_0000, 0x90e4_0000, 0xffff_u32];
+        let vertex_shader = [
+            0xfffe_0101,
+            0x1f,
+            0x8000_0000,
+            0x900f_0000,
+            1,
+            0xc00f_0000,
+            0x90e4_0000,
+            0xffff_u32,
+        ];
+        let device = self.device();
+        let (pool, nothing) = (D3DPOOL_MANAGED, null_mut());
+        let (mut texture, mut buffer) = (None, None);
+        unsafe {
+            device.CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, pool, &mut texture, nothing)?;
+            device.CreateVertexBuffer(256, 0, 0, pool, &mut buffer, nothing)?;
+            // From now on, nobody but the device holds these
+            device.SetTexture(0, &texture.expect("no texture"))?;
+            device.SetStreamSource(0, buffer.as_ref(), 32, 24)?;
+            device.SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL)?;
+            device.SetVertexShader(&device.CreateVertexShader(vertex_shader.as_ptr())?)?;
+            device.SetPixelShader(&device.CreatePixelShader(pixel_shader.as_ptr())?)?;
+            let constant = [0.1f32, 0.2, 0.3, 0.4];
+            device.SetPixelShaderConstantF(0, constant.as_ptr(), 1)?;
+            let _ = device.SetStreamSourceFreq(0, 3);
+            // Nothing is on the right side of this one
+            device.SetClipPlane(0, [0f32, 0.0, 0.0, -1.0].as_ptr())?;
+            for (state, value) in [
+                (D3DRS_FILLMODE, D3DFILL_POINT.0),
+                (D3DRS_CULLMODE, D3DCULL_CW.0),
+                (D3DRS_ZFUNC, D3DCMP_NEVER.0),
+                (D3DRS_ALPHATESTENABLE, 1),
+                (D3DRS_ALPHAFUNC, D3DCMP_NEVER.0),
+                (D3DRS_ALPHABLENDENABLE, 1),
+                (D3DRS_SRCBLEND, D3DBLEND_ZERO.0),
+                (D3DRS_DESTBLEND, D3DBLEND_ONE.0),
+                (D3DRS_STENCILENABLE, 1),
+                (D3DRS_STENCILFUNC, D3DCMP_NEVER.0),
+                (D3DRS_FOGENABLE, 1),
+                (D3DRS_FOGTABLEMODE, D3DFOG_LINEAR.0),
+                (D3DRS_CLIPPING, 0),
+                (D3DRS_CLIPPLANEENABLE, 1),
+                (D3DRS_COLORWRITEENABLE, 0),
+                (D3DRS_SCISSORTESTENABLE, 1),
+                (D3DRS_SRGBWRITEENABLE, 1),
+            ] {
+                device.SetRenderState(state, value as u32)?;
+            }
+            for (state, value) in [
+                (D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER.0),
+                (D3DSAMP_ADDRESSV, D3DTADDRESS_MIRROR.0),
+                (D3DSAMP_MAGFILTER, D3DTEXF_LINEAR.0),
+                (D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC.0),
+                (D3DSAMP_MIPFILTER, D3DTEXF_LINEAR.0),
+                (D3DSAMP_MIPMAPLODBIAS, 4f32.to_bits() as i32),
+                (D3DSAMP_MAXMIPLEVEL, 2),
+                (D3DSAMP_SRGBTEXTURE, 1),
+            ] {
+                device.SetSamplerState(0, state, value as u32)?;
+            }
+            device.SetViewport(&D3DVIEWPORT9 {
+                MinZ: 0.25,
+                ..viewport_of(area(1, 2, 30, 40))
+            })?;
+            device.SetScissorRect(&area(5, 6, 70, 80))
+        }
+    }
+
+    /// The pattern as a texture, which is as large as the screen of the game
+    fn load_pattern(&self, size: (i32, i32)) -> Result<IDirect3DTexture9> {
+        let (width, height, format) = (size.0 as u32, size.1 as u32, D3DFMT_X8R8G8B8);
+        let (pool, mut texture, mut locked) = (D3DPOOL_MANAGED, None, Default::default());
+        unsafe {
+            let texture = {
+                let (device, nothing) = (self.device(), null_mut());
+                device.CreateTexture(width, height, 1, 0, format, pool, &mut texture, nothing)?;
+                texture.expect("no texture")
+            };
+            texture.LockRect(0, &mut locked, null(), 0)?;
+            for y in 0..size.1 {
+                let line = locked.pBits.offset(y as isize * locked.Pitch as isize);
+                for x in 0..size.0 {
+                    let [red, green, blue] = pattern::color(x, y, size);
+                    let pixel = u32::from_le_bytes([blue, green, red, 0xff]);
+                    line.cast::<u32>().add(x as usize).write(pixel);
+                }
+            }
+            texture.UnlockRect(0)?;
+            Ok(texture)
+        }
+    }
+
+    /// Draws it pixel by pixel
+    fn draw_pattern(&self, (width, height): (i32, i32)) -> Result<()> {
+        #[repr(C)]
+        struct Vertex([f32; 4], [f32; 2]);
+        let corner = |x: i32, y: i32| {
+            let (right, down) = ((x * width) as f32 - 0.5, (y * height) as f32 - 0.5);
+            Vertex([right, down, 0.5, 1.0], [x as f32, y as f32])
+        };
+        let corners = [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)];
+        let (corners, stride) = (corners.as_ptr().cast(), size_of::<Vertex>() as u32);
+        let device = self.device();
+        unsafe {
+            device.BeginScene()?;
+            device.SetViewport(&viewport_of(area(0, 0, width, height)))?;
+            let what = (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER) as u32;
+            device.Clear(0, null(), what, BLACK, 1.0, 0)?;
+            device.SetTexture(0, self.pattern.as_ref().expect("no pattern"))?;
+            device.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1.0 as u32)?;
+            device.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE)?;
+            device.SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1)?;
+            device.DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners, stride)?;
+            device.SetTexture(0, None)?;
+            device.EndScene()
         }
     }
 
     fn present(&self) -> Result<()> {
-        // Something that nobody would guess
-        let (viewport, scissor) = (area(1, 2, 30, 40), area(5, 6, 70, 80));
-        unsafe {
-            self.device().SetViewport(&D3DVIEWPORT9 {
-                MinZ: 0.25,
-                ..viewport_of(viewport)
-            })?;
-            self.device().SetScissorRect(&scissor)?;
-        }
+        let usual = unsafe { self.device().CreateStateBlock(D3DSBT_ALL)? };
+        self.make_a_mess()?;
         let before = self.state();
         unsafe {
             if self.habits.swap_chain {
@@ -244,7 +439,13 @@ impl Renderer {
                     .Present(null(), null(), HWND::default(), null())?;
             }
         }
-        expect("the state after Present", before == self.state())
+        for (before, after) in before.iter().zip(self.state()) {
+            if *before != after {
+                println!("{before:?} has become {after:?}");
+                expect("the state after Present", false)?;
+            }
+        }
+        unsafe { usual.Apply() }
     }
 
     /// Writes a square into the memory of the back buffer
@@ -469,9 +670,12 @@ extern "system" fn play_video(
 extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
     with_renderer(|renderer| {
         renderer.load();
-        let (device, habits) = (renderer.device(), renderer.habits);
-        unsafe { device.TestCooperativeLevel()? };
+        unsafe { renderer.device().TestCooperativeLevel()? };
         renderer.check_back_buffer()?;
+        if renderer.habits.pattern && renderer.pattern.is_none() {
+            renderer.pattern = Some(renderer.load_pattern((width, height))?);
+        }
+        let (device, habits) = (renderer.device(), renderer.habits);
 
         let draw_into = |left: i32, right: i32| {
             let viewport = viewport_of(area(left, 0, right, height));
@@ -505,6 +709,10 @@ extern "system" fn draw(width: i32, height: i32, bar: i32) -> HRESULT {
             clear(1, &area, color, 0.0)
         };
         let red = (bar + 100, 100);
+        if habits.pattern {
+            renderer.draw_pattern((width, height))?;
+            return renderer.present();
+        }
         unsafe {
             device.BeginScene()?;
             draw_into(0, width)?;
@@ -649,6 +857,7 @@ extern "system" fn adopt_habit(name: PCSTR) -> bool {
             b"pure-device" => &mut habits.pure_device,
             b"swap-chain" => &mut habits.swap_chain,
             b"loading" => &mut habits.loading,
+            b"pattern" => &mut habits.pattern,
             b"direct3d-by-name" => {
                 renderer.direct3d = unsafe { direct3d_by_name() };
                 return Ok(());

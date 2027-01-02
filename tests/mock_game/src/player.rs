@@ -24,7 +24,7 @@
 //! - `exports` looks for every function that `d3d9.dll` should have, and calls those that only have a
 //!   number, here and in `winmm.dll`;
 //! - `bars` draws a 4:3 picture in the middle of a wide screen, with black bars at its sides;
-//! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain`, `loading` and
+//! - `state-blocks`, `lock`, `high-color`, `pure-device`, `swap-chain`, `loading`, `pattern` and
 //!   `direct3d-by-name`, before the device, make the renderer do something as other games do it (see
 //!   `Habits` in renderer.rs);
 //! - `hardware-cursor` lets Direct3D draw the cursor;

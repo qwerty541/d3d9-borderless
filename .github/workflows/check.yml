@@ -137,6 +137,20 @@ jobs:
           ${{ runner.os == 'Linux' && 'xvfb-run' || '' }} cargo test --target ${{ env.TARGET }}
           ${{ matrix.rust == 'nightly' && '-- -Z unstable-options --shuffle' || '' }}
 
+  # The compiled shaders are in the repository, because not everybody has their compiler. Nobody can read
+  # such a file, so this makes it again and compares the two.
+  shaders:
+    name: Shaders
+    runs-on: windows-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compile them and compare
+        run: python scripts/compile_shaders.py --check
+
   integration:
     name: DLL integration test
     runs-on: ${{ matrix.os }}

@@ -8,9 +8,16 @@ use crate::com::Object;
 use crate::d3d9::DEVICE_LOST;
 use crate::d3d9::INVALID_CALL;
 use crate::d3d9::PresentParams;
+use crate::d3d9::device::begin_scene;
+use crate::d3d9::device::create_pixel_shader;
 use crate::d3d9::device::create_render_target;
+use crate::d3d9::device::draw_primitive_up;
+use crate::d3d9::device::get_render_state;
 use crate::d3d9::device::stretch_rect;
 use crate::device::EXPAND_WINDOWS;
+use crate::fsr::LIMIT;
+use crate::fsr::OFF;
+use crate::fsr::ON;
 use crate::screen;
 use crate::tests::clock::RATE;
 use crate::tests::device::fullscreen;
@@ -113,6 +120,8 @@ enum Step {
     /// Whether the device goes first, or the window
     EndVideo(bool),
     RecordStateBlock,
+    /// The device has to draw in another way from now on
+    ChangeSettings(u32),
     /// Whether it happens in the `DllMain` of a library, while Windows is unloading it
     ReleaseDevice(bool),
     /// The library with the tiny devices gives them back like that
@@ -129,6 +138,10 @@ struct World {
     overlay: Option<Habit>,
     /// The index of a method that this graphics card cannot do
     refused: Option<usize>,
+    /// Whether the graphics card is too slow for FSR
+    slow: bool,
+    /// Whether the player wants FSR in any case, or in no case
+    fsr: Option<bool>,
 }
 
 fn any_world() -> impl Strategy<Value = World> {
@@ -136,20 +149,29 @@ fn any_world() -> impl Strategy<Value = World> {
         None,
         Some(create_render_target::INDEX),
         Some(stretch_rect::INDEX),
+        Some(create_pixel_shader::INDEX),
+        Some(begin_scene::INDEX),
+        Some(draw_primitive_up::INDEX),
+        Some(get_render_state::INDEX),
     ];
     let refused = prop_oneof![4 => Just(None), 1 => select(cannot.to_vec())];
-    let flags = [any::<bool>(), any::<bool>()];
+    let flags = any::<[bool; 2]>();
+    let fsr = (any::<bool>(), select(vec![None, Some(false), Some(true)]));
     let overlay = select(vec![
         None,
         Some(Habit::CountsBefore),
         Some(Habit::LooksAfter),
         Some(Habit::CountsAfter),
     ]);
-    (flags, overlay, refused).prop_map(|([windows, option], overlay, refused)| World {
-        windows,
-        option,
-        overlay,
-        refused,
+    (flags, overlay, refused, fsr).prop_map(|([windows, option], overlay, refused, (slow, fsr))| {
+        World {
+            windows,
+            option,
+            overlay,
+            refused,
+            slow,
+            fsr,
+        }
     })
 }
 
@@ -225,6 +247,7 @@ fn any_step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(Step::ShowVideo),
         1 => any::<bool>().prop_map(Step::EndVideo),
         1 => Just(Step::RecordStateBlock),
+        2 => (2..9u32).prop_map(Step::ChangeSettings),
         1 => any::<bool>().prop_map(Step::ReleaseDevice),
         1 => Just(Step::ReleaseTinyDevices),
     ]
@@ -279,6 +302,11 @@ impl Game {
         if let Some(method) = world.refused {
             d3d.will_refuse(method);
         }
+        if world.slow {
+            d3d.will_take(LIMIT * 2, 0);
+        }
+        OFF.store(world.fsr == Some(false), Relaxed);
+        ON.store(world.fsr == Some(true), Relaxed);
         let window = GameWindow::new();
         Self {
             world,
@@ -483,6 +511,11 @@ impl Game {
                     device.record_state_block();
                 }
             }
+            Step::ChangeSettings(number) => {
+                if let Some(device) = &self.device {
+                    device.change_settings(*number);
+                }
+            }
             Step::ReleaseDevice(is_in_dll_main) => self.release(*is_in_dll_main),
             Step::ReleaseTinyDevices => {
                 for device in self.tiny.drain(..) {
@@ -633,9 +666,9 @@ impl Game {
             let found: Result<Object, _> = device.back_buffer(index);
             assert_eq!(found.is_ok(), index < expected.back_buffers, "{index}");
         }
-        let ([target, ..], depth, _, _) = device.state();
-        assert_eq!(target, back_buffer);
-        assert_eq!(depth.is_null(), expected.auto_depth_stencil == 0);
+        let state = device.state();
+        assert_eq!(state.targets[0], back_buffer);
+        assert_eq!(state.depth.is_null(), expected.auto_depth_stencil == 0);
 
         let chain = device.parameters_of_chain();
         assert_eq!((chain.width, chain.height), size);

@@ -37,6 +37,7 @@
   - [The game is in a small window](#the-game-is-in-a-small-window)
   - [Videos are small and in the upper left corner](#videos-are-small-and-in-the-upper-left-corner)
   - [The game is too fast](#the-game-is-too-fast)
+  - [The picture is too sharp, or the game is slower](#the-picture-is-too-sharp-or-the-game-is-slower)
   - [Something else is wrong](#something-else-is-wrong)
 - [Questions](#questions)
 - [How it works](#how-it-works)
@@ -57,11 +58,19 @@ folder of the game, and it runs in a borderless window that fills the monitor in
 
 - **Nothing switches.** The monitor keeps its resolution, and the desktop icons stay where they are.
 - **The picture has the right shape.** It is as large as possible, with black bars at the sides if the game is 4:3.
+- **The picture is sharp.** It is enlarged with [FSR 1](https://gpuopen.com/fidelityfx-superresolution/) by AMD, which
+  keeps lines and letters clear instead of blurring them. Your graphics card does not have to be one of AMD.
 - **Alt+Tab is instant**, as with any other window.
 - **The mouse works as it should.** Clicks land in the right place, and the cursor does not get lost in the black bars.
 - **The Steam overlay gets the resolution of your monitor**, and so do other overlays, such as an FPS counter. They are
   sharp, and no longer stretched together with the game.
 - **No installer, no settings.** You copy a file, and those of the game stay as they are.
+
+The next picture shows what FSR 1 does. It is a small part of the menu of *Art of Murder: Hunt for the Puppeteer* on a
+monitor with 2560x1600, and the game itself draws only 1024x768. On the left, DirectX enlarges it, as in all versions up
+to 0.3.0. On the right, FSR 1 does:
+
+![A part of an old map, twice. On the left the lines are blurred, and on the right they are clear.](docs/images/fsr.png)
 
 ## Will it work with my game?
 
@@ -150,12 +159,14 @@ If the monitor still switches, look into the [log](#the-monitor-still-switches).
 
 ### Launch options
 
-The DLL works without any options. There are two for the special cases above:
+The DLL works without any options. These are for special cases:
 
 | Option | What it does |
 | --- | --- |
 | `-d3d9-borderless` | A game that runs in a window fills the monitor |
 | `-d3d9-hide-cursor` | The arrow of Windows is hidden over the game |
+| `-d3d9-no-fsr` | The picture is enlarged without FSR 1. It is less sharp, and the graphics card has a bit less to do |
+| `-d3d9-fsr` | FSR 1 is used even if the graphics card is too slow for it. Without this option, the DLL checks that at the start |
 
 This is where they go, with a space between them:
 
@@ -263,6 +274,13 @@ Some old games are as fast as the monitor. They were made for 60 Hz, and at 144 
 game down if it asks for 60 Hz, but not every game does. Then set the monitor to 60 Hz in the display settings of
 Windows while you play.
 
+### The picture is too sharp, or the game is slower
+
+Add the [launch option](#launch-options) `-d3d9-no-fsr`. The DLL enlarges the picture in a simpler way then. Is it
+better now? If the game was slower because of FSR 1, please [tell
+us](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), because the DLL should have
+noticed that by itself.
+
 ### Something else is wrong
 
 Please [report it](https://github.com/qwerty541/d3d9-borderless/issues/new?template=bug_report.yml), together with the
@@ -297,12 +315,17 @@ monitor is wider, so there is nothing to show at the sides.
 
 **Why is the picture a bit blurry?**
 
-The game draws a small picture, and it is enlarged to the size of the monitor. Choose the highest resolution that the
-game offers.
+The game draws a small picture, and the DLL enlarges it to the size of the monitor. FSR 1 keeps lines and letters clear,
+but it cannot show what the game has not drawn. So choose the highest resolution that the game offers. Is there a line
+in `d3d9_borderless.log` that begins with `no FSR 1`? [This
+page](docs/log-file.md#lines-that-you-can-do-something-about) explains it.
 
 **Does it cost FPS?**
 
-Hardly any. The only extra work is to enlarge the finished picture once per frame.
+Hardly any. The only extra work is to enlarge the finished picture once per frame. A GeForce GTX 750 Ti from 2014 needs
+2 to 3 ms for that on a monitor with 1920x1080, and the built-in graphics of an Intel processor 2 to 4 ms with
+2560x1600. At 60 FPS, there are 17 ms for each frame. At the start, the DLL measures how long your graphics card needs,
+and does without FSR 1 if it is too slow.
 
 **What about my second monitor?**
 
@@ -321,7 +344,8 @@ This part is for the curious. You do not need it to play.
 1. The game loads this `d3d9.dll` instead of the one of Windows, because it looks into its own folder first.
 2. When the game wants to switch the monitor, the DLL answers that this has worked, and does nothing.
 3. When the game asks DirectX for fullscreen, it gets a borderless window as large as the monitor.
-4. The game draws a picture of the size that it has asked for. The DLL enlarges it and puts it between the black bars.
+4. The game draws a picture of the size that it has asked for. The DLL enlarges it with FSR 1 and puts it between the
+   black bars.
 5. Whenever the game asks about the screen or the mouse, the DLL answers as if the monitor had really switched.
 
 The [technical overview](docs/technical-overview.md) has all the details: how the DLL gets into the game, why some games
@@ -340,6 +364,12 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or https://opensource.org/licenses/MIT)
 
 at your option.
+
+The DLL also contains [FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR), rewritten for
+DirectX 9. It is Copyright (c) 2021 Advanced Micro Devices, Inc., under [the MIT license](src/shaders/LICENSE-FSR).
+
+The [picture of a map](docs/images/fsr.png) is from *Art of Murder: Hunt for the Puppeteer*. It belongs to the makers of
+the game and is not covered by these licenses.
 
 ## Contribution
 

@@ -17,6 +17,8 @@
 //! - `owner`: what is known about the devices, and which of them has the screen;
 //! - `release`: the end of a device;
 //! - `back_buffer`: what the game draws into, while the real back buffer is as large as the monitor;
+//! - `fsr`: what enlarges the picture and keeps it sharp;
+//! - `state`: what the device has been told by the game, which has to stay like that;
 //! - `clock`: the monitor, which the game waits for after a frame;
 //! - `d3d9`: the structures and methods of Direct3D 9.
 //!
@@ -48,6 +50,7 @@ mod cursor;
 mod d3d9;
 mod device;
 mod factory;
+mod fsr;
 mod hooks;
 mod iat;
 mod loader;
@@ -59,6 +62,7 @@ mod owner;
 mod pc;
 mod release;
 mod screen;
+mod state;
 mod steam;
 mod subclass;
 #[cfg(test)]
@@ -164,6 +168,14 @@ fn read_options() {
     if has_option(cursor::OPTION) {
         log!("{}: the cursor of Windows stays away", cursor::OPTION);
         cursor::HIDE.store(true, Relaxed);
+    }
+    if has_option(fsr::OPTION_OFF) {
+        log!("{}: the picture is enlarged without FSR 1", fsr::OPTION_OFF);
+        fsr::OFF.store(true, Relaxed);
+    }
+    if has_option(fsr::OPTION_ON) {
+        log!("{}: FSR 1 may take its time", fsr::OPTION_ON);
+        fsr::ON.store(true, Relaxed);
     }
 }
 

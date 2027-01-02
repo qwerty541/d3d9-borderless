@@ -13,15 +13,20 @@ use crate::com::Object;
 use crate::d3d9;
 use crate::d3d9::A8R8G8B8;
 use crate::d3d9::AdapterIdentifier;
+use crate::d3d9::DEVICE_LOST;
 use crate::d3d9::DO_NOT_WAIT;
 use crate::d3d9::DisplayMode;
+use crate::d3d9::EVENT;
 use crate::d3d9::FORMAT_UNKNOWN;
 use crate::d3d9::INVALID_CALL;
 use crate::d3d9::MULTISAMPLE_NONE;
 use crate::d3d9::PresentParams;
+use crate::d3d9::RENDER_TARGET;
 use crate::d3d9::SurfaceDesc;
+use crate::d3d9::TRIANGLE_STRIP;
+use crate::d3d9::VertexElement;
 use crate::d3d9::Viewport;
-use crate::d3d9::Z_ENABLE;
+use crate::d3d9::render_state::Z_ENABLE;
 use crate::factory;
 use crate::tests::clock::RATE;
 use crate::tests::clock::every_picture;
@@ -30,11 +35,13 @@ use crate::tests::helpers::is_in_dll_main;
 use crate::tests::helpers::method;
 use crate::tests::helpers::primary_monitor;
 use crate::tests::helpers::rect;
+use crate::tests::time;
 use crate::window;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::Write;
 use std::io::stderr;
+use std::mem;
 use std::mem::forget;
 use std::mem::take;
 use std::mem::transmute;
@@ -45,6 +52,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::thread;
+use std::time::Duration;
 use windows_sys::Wdk::Graphics::Direct3D::D3DKMT_WAITFORVERTICALBLANKEVENT;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Foundation::NTSTATUS;
@@ -87,6 +95,8 @@ pub enum Call {
     Clear(Object),
     /// From one surface to another, into this part of it
     StretchRect(Object, Object, Edges),
+    /// A picture has been drawn with a shader
+    Draw(Draw),
     /// From this render target into the memory
     GetRenderTargetData(Object),
     /// With the number of references that are left
@@ -97,6 +107,18 @@ pub enum Call {
 
 // Nothing but numbers, window handles and addresses inside
 unsafe impl Send for Call {}
+
+/// A rectangle with a picture in it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Draw {
+    /// The surface that the picture comes from, and the one that it gets into
+    pub from: Object,
+    pub to: Object,
+    pub area: Edges,
+    /// How many words the pixel shader has, and what it knows besides the picture
+    pub shader: usize,
+    pub constant: [f32; 4],
+}
 
 /// How a frame gets to the monitor
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,6 +145,12 @@ struct Wishes {
     loaded: Option<Vec<usize>>,
     /// The handle of the monitor, if it is not the real one
     monitor: Option<usize>,
+    /// How long this graphics card needs for everything between BeginScene and EndScene, and for how many
+    /// of these it needs ten times as long, because it is not awake yet
+    time: Duration,
+    slow_scenes: u32,
+    /// Whether nobody hears from the graphics card any more
+    hangs: bool,
     /// Whether the device is that of Windows and not that of Wine. The one of Wine asks its swap
     /// chain for the back buffer by way of the vtable. The one of Windows is held for a moment
     /// whenever one of its objects gets back a reference, even if that is not the last one.
@@ -179,6 +207,9 @@ static WISHES: Mutex<Wishes> = Mutex::new(Wishes {
     overlay: None,
     loaded: None,
     monitor: None,
+    time: Duration::ZERO,
+    slow_scenes: 0,
+    hangs: false,
     windows: false,
 });
 
@@ -224,14 +255,23 @@ struct Com {
     device: Object,
     /// Whether the object has come with the device. It stays, even if nobody holds it.
     implicit: bool,
+    /// The texture that this surface is a part of. The two have one count of references, and the texture
+    /// holds the device for both.
+    texture: Object,
     kind: Kind,
 }
 
 enum Kind {
     Direct3D,
-    Device(State),
+    Device(Box<State>),
     SwapChain,
     Surface(SurfaceDesc),
+    /// With its only surface
+    Texture(Object),
+    /// With its version and the number of its words
+    Shader(u32, usize),
+    Query,
+    /// A state block, or anything else that only has to be there
     StateBlock,
 }
 
@@ -245,10 +285,89 @@ struct State {
     depth: Object,
     viewport: Viewport,
     scissor: RECT,
-    z_enable: u32,
+    settings: Settings,
+    is_in_scene: bool,
+    /// What the graphics card has not done yet
+    work: Duration,
     /// How many objects of this device there are, besides those that have come with it
     children: u32,
 }
+
+/// How the device draws, as far as somebody has told it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    render: [u32; 210],
+    sampler: [u32; 14],
+    texture: Object,
+    vertex_shader: Object,
+    pixel_shader: Object,
+    constant: [f32; 4],
+    declaration: Object,
+    buffer: Object,
+    offset: u32,
+    stride: u32,
+    frequency: u32,
+}
+
+impl Settings {
+    const fn new() -> Self {
+        Self {
+            render: [0; _],
+            sampler: [0; _],
+            texture: null_mut(),
+            vertex_shader: null_mut(),
+            pixel_shader: null_mut(),
+            constant: [0.0; _],
+            declaration: null_mut(),
+            buffer: null_mut(),
+            offset: 0,
+            stride: 0,
+            frequency: 1,
+        }
+    }
+
+    /// The objects that the device keeps, even if nobody else holds them
+    fn objects(&self) -> [Object; 5] {
+        [
+            self.texture,
+            self.vertex_shader,
+            self.pixel_shader,
+            self.declaration,
+            self.buffer,
+        ]
+    }
+}
+
+/// The numbers of some states in `d3d9types.h`, and the values with which a picture gets on the screen as it
+/// is: solid and from both sides, without a depth buffer, a stencil, fog, an alpha test, blending, clip
+/// planes, a scissor rectangle and sRGB
+const RENDER_STATES: [(usize, u32); 12] = [
+    (7, 0),
+    (8, 3),
+    (15, 0),
+    (22, 1),
+    (27, 0),
+    (28, 0),
+    (52, 0),
+    (136, 1),
+    (152, 0),
+    (168, 0xf),
+    (174, 0),
+    (194, 0),
+];
+
+/// The same for a texture that is read pixel by pixel, up to its edges: clamp, point, no smaller versions, no
+/// bias and no sRGB
+const SAMPLER_STATES: [(usize, u32); 8] = [
+    (1, 3),
+    (2, 3),
+    (5, 1),
+    (6, 1),
+    (7, 0),
+    (8, 0),
+    (9, 0),
+    (11, 0),
+];
 
 type Methods = &'static [(usize, *const ())];
 
@@ -262,6 +381,7 @@ const DEVICE: Methods = &[
     (16, reset as *const ()),
     (17, present as *const ()),
     (18, get_back_buffer as *const ()),
+    (23, create_texture as *const ()),
     (28, create_render_target as *const ()),
     (29, create_depth_stencil as *const ()),
     (32, get_render_target_data as *const ()),
@@ -272,14 +392,38 @@ const DEVICE: Methods = &[
     (38, get_render_target as *const ()),
     (39, set_depth_stencil as *const ()),
     (40, get_depth_stencil as *const ()),
+    (41, begin_scene as *const ()),
+    (42, end_scene as *const ()),
     (43, clear as *const ()),
     (47, set_viewport as *const ()),
     (48, get_viewport as *const ()),
     (57, set_render_state as *const ()),
+    (58, get_render_state as *const ()),
     (BEGIN_STATE_BLOCK, begin_state_block as *const ()),
     (END_STATE_BLOCK, end_state_block as *const ()),
+    (64, get_texture as *const ()),
+    (65, set_texture as *const ()),
+    (68, get_sampler_state as *const ()),
+    (69, set_sampler_state as *const ()),
     (75, set_scissor_rect as *const ()),
     (76, get_scissor_rect as *const ()),
+    (83, draw_primitive_up as *const ()),
+    (86, create_vertex_declaration as *const ()),
+    (87, set_vertex_declaration as *const ()),
+    (88, get_vertex_declaration as *const ()),
+    (91, create_vertex_shader as *const ()),
+    (92, set_vertex_shader as *const ()),
+    (93, get_vertex_shader as *const ()),
+    (100, set_stream_source as *const ()),
+    (101, get_stream_source as *const ()),
+    (102, set_stream_source_frequency as *const ()),
+    (103, get_stream_source_frequency as *const ()),
+    (106, create_pixel_shader as *const ()),
+    (107, set_pixel_shader as *const ()),
+    (108, get_pixel_shader as *const ()),
+    (109, set_pixel_shader_constants as *const ()),
+    (110, get_pixel_shader_constants as *const ()),
+    (118, create_query as *const ()),
 ];
 
 fn methods_of(kind: &Kind) -> Methods {
@@ -309,7 +453,19 @@ fn methods_of(kind: &Kind) -> Methods {
             (2, release as *const ()),
             (12, get_desc as *const ()),
         ],
-        Kind::StateBlock => &[(2, release as *const ())],
+        Kind::Texture(_) => &[
+            (1, add_ref as *const ()),
+            (2, release as *const ()),
+            (18, get_surface_level as *const ()),
+        ],
+        Kind::Query => &[
+            (2, release as *const ()),
+            (6, issue as *const ()),
+            (7, get_data as *const ()),
+        ],
+        Kind::Shader(..) | Kind::StateBlock => {
+            &[(1, add_ref as *const ()), (2, release as *const ())]
+        }
     }
 }
 
@@ -330,15 +486,13 @@ fn new_object(device: Object, implicit: bool, kind: Kind) -> Object {
         is_gone: false,
         device,
         implicit,
+        texture: null_mut(),
         kind,
     }));
     com.vtable = com.table.as_mut_ptr();
     fill(&mut com.table, methods_of(&com.kind));
     let object = (&raw mut *com).cast();
     if !implicit {
-        if !device.is_null() {
-            state(device).children += 1;
-        }
         unsafe { add_ref(object) };
     }
     object
@@ -392,15 +546,38 @@ extern "system" fn unexpected() {
 
 unsafe extern "system" fn add_ref(this: Object) -> u32 {
     let com = com(this);
+    if !com.texture.is_null() {
+        return add_ref(com.texture);
+    }
     if com.references == 0 && !com.device.is_null() {
+        if !com.implicit {
+            state(com.device).children += 1;
+        }
         call!(unknown::add_ref(com.device));
     }
     com.references += 1;
     com.references
 }
 
+/// Whether the device needs the object to draw. Then it stays, even if nobody holds it.
+fn is_in_use(com: &Com, object: Object) -> bool {
+    !com.device.is_null() && state(com.device).settings.objects().contains(&object)
+}
+
+/// The device does not need the object any more
+fn put_away(object: Object) {
+    if object.is_null() {
+        return;
+    }
+    let com = com(object);
+    com.is_gone = com.references == 0;
+}
+
 unsafe extern "system" fn release(this: Object) -> u32 {
     let com = com(this);
+    if !com.texture.is_null() {
+        return release(com.texture);
+    }
     if com.references == 0 {
         give_up("an object back that nobody holds");
     }
@@ -410,7 +587,10 @@ unsafe extern "system" fn release(this: Object) -> u32 {
     }
     com.references -= 1;
     let left = com.references;
-    com.is_gone = left == 0 && !com.implicit;
+    com.is_gone = left == 0 && !com.implicit && !is_in_use(com, this);
+    if let (true, Kind::Texture(surface)) = (com.is_gone, &com.kind) {
+        self::com(*surface).is_gone = true;
+    }
     if let Kind::Device(state) = &com.kind {
         write_down(this, Call::ReleaseDevice(left));
         if left == 0 && state.children > 0 {
@@ -599,10 +779,12 @@ unsafe extern "system" fn create_device(
             depth: null_mut(),
             viewport: Viewport::default(),
             scissor: RECT::default(),
-            z_enable: 0,
+            settings: Settings::new(),
+            is_in_scene: false,
+            work: Duration::ZERO,
             children: 0,
         };
-        *out = new_object(null_mut(), false, Kind::Device(device));
+        *out = new_object(null_mut(), false, Kind::Device(Box::new(device)));
         state(*out).chain = new_object(*out, true, Kind::SwapChain);
         begin(*out, params);
     }
@@ -642,7 +824,9 @@ unsafe fn begin(device: Object, params: *mut PresentParams) {
     state.targets = [null_mut(); 4];
     set_render_target(device, 0, state.back_buffer);
     let has_depth = params.auto_depth_stencil != 0;
-    state.z_enable = has_depth.into();
+    let before = mem::replace(&mut state.settings, Settings::new());
+    before.objects().into_iter().for_each(put_away);
+    state.settings.render[Z_ENABLE as usize] = has_depth.into();
     state.depth = if has_depth {
         surface(params.depth_stencil_format)
     } else {
@@ -692,8 +876,13 @@ unsafe extern "system" fn present(
 
 unsafe fn show(device: Object, window: HWND) {
     let state = state(device);
-    let place = match lock(&CALLS).last() {
+    if state.is_in_scene {
+        give_up("a frame before the end of the scene");
+    }
+    let is_about_the_picture = |call: &&(usize, Call)| !matches!(call.1, Call::ReleaseDevice(_));
+    let place = match lock(&CALLS).iter().rfind(is_about_the_picture) {
         Some((_, Call::StretchRect(_, to, place))) if *to == state.back_buffer => Some(*place),
+        Some((_, Call::Draw(draw))) if draw.to == state.back_buffer => Some(draw.area),
         _ => None,
     };
     // An overlay draws now. It asks for the back buffer, or it draws into the render target and
@@ -772,6 +961,41 @@ unsafe extern "system" fn get_back_buffer(
         return chain_get_back_buffer(chain, index, kind, out);
     }
     call!(swap_chain::get_back_buffer(chain, index, kind, out))
+}
+
+unsafe extern "system" fn create_texture(
+    this: Object,
+    width: u32,
+    height: u32,
+    levels: u32,
+    usage: u32,
+    format: u32,
+    pool: u32,
+    out: *mut Object,
+    _: *mut c_void,
+) -> HRESULT {
+    let is_usual = (levels, usage, pool) == (1, RENDER_TARGET, 0);
+    if is_refused(23) || !is_usual || format == FORMAT_UNKNOWN {
+        return INVALID_CALL;
+    }
+    let desc = SurfaceDesc {
+        format,
+        width,
+        height,
+        ..Default::default()
+    };
+    let surface = new_object(this, true, Kind::Surface(desc));
+    *out = new_object(this, false, Kind::Texture(surface));
+    com(surface).texture = *out;
+    0
+}
+
+unsafe extern "system" fn get_surface_level(this: Object, _: u32, out: *mut Object) -> HRESULT {
+    match com(this).kind {
+        Kind::Texture(_) if is_refused(18) => INVALID_CALL,
+        Kind::Texture(surface) => hand_out(surface, out),
+        _ => give_up("something else instead of a texture"),
+    }
 }
 
 unsafe extern "system" fn create_render_target(
@@ -942,10 +1166,365 @@ unsafe extern "system" fn get_viewport(this: Object, out: *mut Viewport) -> HRES
 }
 
 unsafe extern "system" fn set_render_state(this: Object, name: u32, value: u32) -> HRESULT {
-    if name == Z_ENABLE {
-        state(this).z_enable = value;
-    }
+    state(this).settings.render[name as usize] = value;
     0
+}
+
+unsafe extern "system" fn get_render_state(this: Object, name: u32, out: *mut u32) -> HRESULT {
+    if is_refused(58) {
+        return INVALID_CALL;
+    }
+    *out = state(this).settings.render[name as usize];
+    0
+}
+
+unsafe extern "system" fn set_sampler_state(
+    this: Object,
+    sampler: u32,
+    name: u32,
+    value: u32,
+) -> HRESULT {
+    assert_first(sampler);
+    state(this).settings.sampler[name as usize] = value;
+    0
+}
+
+unsafe extern "system" fn get_sampler_state(
+    this: Object,
+    sampler: u32,
+    name: u32,
+    out: *mut u32,
+) -> HRESULT {
+    assert_first(sampler);
+    *out = state(this).settings.sampler[name as usize];
+    0
+}
+
+/// This device has one sampler, one texture and one stream
+fn assert_first(number: u32) {
+    if number != 0 {
+        give_up("the number of a texture that nobody needs");
+    }
+}
+
+/// Methods that give the device an object that it needs for drawing, and tell which one it has. Having none is
+/// fine.
+macro_rules! bind {
+    ($($set:ident $get:ident($($number:ident)?) = $field:ident;)+) => {
+        $(
+            unsafe extern "system" fn $set(this: Object, $($number: u32,)? new: Object) -> HRESULT {
+                $(assert_first($number);)?
+                if !new.is_null() {
+                    com(new);
+                }
+                let old = mem::replace(&mut state(this).settings.$field, new);
+                if old != new {
+                    put_away(old);
+                }
+                0
+            }
+
+            unsafe extern "system" fn $get(
+                this: Object,
+                $($number: u32,)?
+                out: *mut Object,
+            ) -> HRESULT {
+                $(assert_first($number);)?
+                let found = state(this).settings.$field;
+                hand_out(found, out);
+                0
+            }
+        )+
+    };
+}
+
+bind! {
+    set_texture get_texture(number) = texture;
+    set_vertex_shader get_vertex_shader() = vertex_shader;
+    set_pixel_shader get_pixel_shader() = pixel_shader;
+    set_vertex_declaration get_vertex_declaration() = declaration;
+    set_buffer get_buffer() = buffer;
+}
+
+unsafe extern "system" fn set_stream_source(
+    this: Object,
+    number: u32,
+    buffer: Object,
+    offset: u32,
+    stride: u32,
+) -> HRESULT {
+    assert_first(number);
+    let settings = &mut state(this).settings;
+    (settings.offset, settings.stride) = (offset, stride);
+    set_buffer(this, buffer)
+}
+
+unsafe extern "system" fn get_stream_source(
+    this: Object,
+    number: u32,
+    out: *mut Object,
+    offset: *mut u32,
+    stride: *mut u32,
+) -> HRESULT {
+    assert_first(number);
+    let settings = &state(this).settings;
+    (*offset, *stride) = (settings.offset, settings.stride);
+    get_buffer(this, out)
+}
+
+unsafe extern "system" fn set_stream_source_frequency(
+    this: Object,
+    number: u32,
+    value: u32,
+) -> HRESULT {
+    assert_first(number);
+    state(this).settings.frequency = value;
+    0
+}
+
+unsafe extern "system" fn get_stream_source_frequency(
+    this: Object,
+    number: u32,
+    out: *mut u32,
+) -> HRESULT {
+    assert_first(number);
+    if is_refused(103) {
+        return INVALID_CALL;
+    }
+    *out = state(this).settings.frequency;
+    0
+}
+
+unsafe extern "system" fn set_pixel_shader_constants(
+    this: Object,
+    first: u32,
+    values: *const [f32; 4],
+    count: u32,
+) -> HRESULT {
+    assert_first(first + count - 1);
+    state(this).settings.constant = *values;
+    0
+}
+
+unsafe extern "system" fn get_pixel_shader_constants(
+    this: Object,
+    first: u32,
+    out: *mut [f32; 4],
+    count: u32,
+) -> HRESULT {
+    assert_first(first + count - 1);
+    *out = state(this).settings.constant;
+    0
+}
+
+/// Creates a shader, if its version is the right one. Whoever reads it goes from one instruction to the
+/// next.
+unsafe fn create_shader(
+    device: Object,
+    code: *const u32,
+    version: u32,
+    out: *mut Object,
+) -> HRESULT {
+    const COMMENT: u32 = 0xfffe;
+    const END: u32 = 0xffff;
+    if *code != version {
+        return INVALID_CALL;
+    }
+    let mut words = 1;
+    while *code.add(words) != END {
+        let token = *code.add(words);
+        if token & 0xffff == COMMENT {
+            give_up("a shader with comments for nobody");
+        }
+        words += 1 + (token >> 24 & 0xf) as usize;
+    }
+    *out = new_object(device, false, Kind::Shader(version, words + 1));
+    0
+}
+
+const VS_3_0: u32 = 0xfffe_0300;
+const PS_3_0: u32 = 0xffff_0300;
+
+unsafe extern "system" fn create_vertex_shader(
+    this: Object,
+    code: *const u32,
+    out: *mut Object,
+) -> HRESULT {
+    if is_refused(91) {
+        return INVALID_CALL;
+    }
+    create_shader(this, code, VS_3_0, out)
+}
+
+unsafe extern "system" fn create_pixel_shader(
+    this: Object,
+    code: *const u32,
+    out: *mut Object,
+) -> HRESULT {
+    if is_refused(106) {
+        return INVALID_CALL;
+    }
+    create_shader(this, code, PS_3_0, out)
+}
+
+/// The only vertices that this device knows are places with two numbers
+unsafe extern "system" fn create_vertex_declaration(
+    this: Object,
+    elements: *const VertexElement,
+    out: *mut Object,
+) -> HRESULT {
+    let [place, end] = &*elements.cast::<[VertexElement; 2]>();
+    let all = |e: &VertexElement| [e.offset as u8, e.kind, e.method, e.usage, e.usage_index];
+    let is_place = place.stream == 0 && all(place) == [0, 1, 0, 0, 0];
+    let is_end = end.stream == 0xff && all(end) == [0, 17, 0, 0, 0];
+    if is_refused(86) || !is_place || !is_end {
+        return INVALID_CALL;
+    }
+    *out = new_object(this, false, Kind::StateBlock);
+    0
+}
+
+unsafe extern "system" fn begin_scene(this: Object) -> HRESULT {
+    if is_refused(41) || state(this).is_in_scene {
+        return INVALID_CALL;
+    }
+    state(this).is_in_scene = true;
+    0
+}
+
+unsafe extern "system" fn end_scene(this: Object) -> HRESULT {
+    let state = state(this);
+    if !state.is_in_scene {
+        return INVALID_CALL;
+    }
+    state.is_in_scene = false;
+    let mut wishes = lock(&WISHES);
+    let is_slow = wishes.slow_scenes > 0;
+    wishes.slow_scenes -= u32::from(is_slow);
+    state.work += wishes.time * if is_slow { 10 } else { 1 };
+    0
+}
+
+/// Draws nothing but a rectangle with a picture in it, and only if nothing can go wrong
+unsafe extern "system" fn draw_primitive_up(
+    this: Object,
+    kind: u32,
+    count: u32,
+    corners: *const c_void,
+    stride: u32,
+) -> HRESULT {
+    let state = state(this);
+    if is_refused(83) || !state.is_in_scene || (kind, count, stride) != (TRIANGLE_STRIP, 2, 8) {
+        return INVALID_CALL;
+    }
+    let settings = &mut state.settings;
+    for (values, wanted) in [
+        (&settings.render[..], &RENDER_STATES[..]),
+        (&settings.sampler[..], &SAMPLER_STATES[..]),
+    ] {
+        if let Some((name, _)) = wanted.iter().find(|(name, value)| values[*name] != *value) {
+            give_up(&format!("a wrong value for state {name}"));
+        }
+    }
+    if settings.frequency != 1 || settings.declaration.is_null() {
+        give_up("corners that it does not understand");
+    }
+    let shaders = [settings.vertex_shader, settings.pixel_shader].map(|shader| {
+        if shader.is_null() {
+            give_up("no shader");
+        }
+        match com(shader).kind {
+            Kind::Shader(version, words) => (version, words),
+            _ => give_up("something else instead of a shader"),
+        }
+    });
+    let [(VS_3_0, _), (PS_3_0, shader)] = shaders else {
+        give_up("shaders that do not fit together");
+    };
+    let from = match com(settings.texture).kind {
+        Kind::Texture(surface) => surface,
+        _ => give_up("something else instead of a texture"),
+    };
+    let to = state.targets[0];
+    if from == to {
+        give_up("a picture that it should draw into itself");
+    }
+    let desc = desc_of(to);
+    let whole = viewport(0, 0, desc.width, desc.height);
+    let viewport = [state.viewport, whole].map(|v| [v.x, v.y, v.width, v.height]);
+    if viewport[0] != viewport[1] {
+        give_up("a viewport that hides a part of the picture");
+    }
+    // The middle of a pixel is a whole number, so the edges of the rectangle are between two of them
+    let pixel = |v: f32, size: u32| {
+        let edge = (v + 1.0) / 2.0 * size as f32 + 0.5;
+        if (edge - edge.round()).abs() > 0.01 {
+            give_up("an edge in the middle of a pixel");
+        }
+        edge.round() as i32
+    };
+    let [left_top, right_top, left_bottom, right_bottom] = &*corners.cast::<[[f32; 2]; 4]>();
+    let [left, top] = [
+        pixel(left_top[0], desc.width),
+        pixel(-left_top[1], desc.height),
+    ];
+    let [right, bottom] = [
+        pixel(right_bottom[0], desc.width),
+        pixel(-right_bottom[1], desc.height),
+    ];
+    let others = [right_bottom[0], left_top[1], left_top[0], right_bottom[1]];
+    if [right_top[0], right_top[1], left_bottom[0], left_bottom[1]] != others {
+        give_up("something that is not a rectangle");
+    }
+    let draw = Draw {
+        from,
+        to,
+        area: (left, top, right, bottom),
+        shader,
+        constant: settings.constant,
+    };
+    write_down(this, Call::Draw(draw));
+    // The stream is empty after that
+    set_stream_source(this, 0, null_mut(), 0, 0)
+}
+
+unsafe extern "system" fn create_query(this: Object, kind: u32, out: *mut Object) -> HRESULT {
+    if is_refused(118) || kind != EVENT {
+        return INVALID_CALL;
+    }
+    *out = new_object(this, false, Kind::Query);
+    0
+}
+
+unsafe extern "system" fn issue(_: Object, flags: u32) -> HRESULT {
+    if flags == 1 { 0 } else { INVALID_CALL }
+}
+
+/// Whether the graphics card has done everything. It has to be told that somebody waits for it.
+unsafe extern "system" fn get_data(
+    this: Object,
+    out: *mut c_void,
+    size: u32,
+    flags: u32,
+) -> HRESULT {
+    const NOT_YET: HRESULT = 1;
+    if is_refused(7) {
+        return DEVICE_LOST;
+    }
+    if (size, flags) != (4, 1) {
+        return INVALID_CALL;
+    }
+    if lock(&WISHES).hangs {
+        time::sleep(Duration::from_millis(7));
+        return NOT_YET;
+    }
+    let work = take(&mut state(com(this).device).work);
+    if work == Duration::ZERO {
+        out.cast::<BOOL>().write(1);
+        return 0;
+    }
+    time::sleep(work);
+    NOT_YET
 }
 
 unsafe extern "system" fn set_scissor_rect(this: Object, area: *const RECT) -> HRESULT {
@@ -1046,6 +1625,8 @@ impl Direct3D {
         wishes.results.clear();
         (wishes.refused, wishes.overlay, wishes.loaded) = (None, None, None);
         (wishes.monitor, wishes.windows) = (None, false);
+        (wishes.time, wishes.slow_scenes) = (Duration::ZERO, 0);
+        wishes.hangs = false;
         let real = new_object(null_mut(), false, Kind::Direct3D);
         let object = unsafe { factory::wrap(real) };
         Self { object, real }
@@ -1162,6 +1743,18 @@ impl Direct3D {
         });
     }
 
+    /// The graphics card needs so much time for a frame that is enlarged by a shader, and ten times as
+    /// much for the first ones
+    pub fn will_take(&self, time: Duration, slow: u32) {
+        let mut wishes = lock(&WISHES);
+        (wishes.time, wishes.slow_scenes) = (time, slow);
+    }
+
+    /// The graphics card never says that it is done
+    pub fn will_hang(&self) {
+        lock(&WISHES).hangs = true;
+    }
+
     /// Direct3D knows the monitor by a handle that Windows does not know any more
     pub fn will_lose_the_monitor(&self) {
         lock(&WISHES).monitor = Some(0x1234);
@@ -1206,6 +1799,16 @@ impl Direct3D {
 
 fn references(object: Object) -> u32 {
     unsafe { (*object.cast::<Com>()).references }
+}
+
+/// What a device knows, and the game must find again after a frame
+#[derive(Clone, Debug, PartialEq)]
+pub struct Everything {
+    pub targets: [Object; 4],
+    pub depth: Object,
+    pub viewport: [u32; 4],
+    pub scissor: Edges,
+    pub settings: Settings,
 }
 
 /// IDirect3DDevice9. Released at the end, as the game would do.
@@ -1269,6 +1872,11 @@ impl Device {
             call!(unknown::release(chain));
             result
         }
+    }
+
+    /// The object that the game has
+    pub fn object(&self) -> Object {
+        self.0
     }
 
     /// The back buffer with this index, as the game gets it
@@ -1345,18 +1953,60 @@ impl Device {
         hr
     }
 
-    /// Everything about the device that `Present` must not change: the render targets, the depth
-    /// buffer, the viewport and the scissor rectangle
-    pub fn state(&self) -> ([Object; 4], Object, [u32; 4], Edges) {
+    /// Everything about the device that `Present` must not change
+    pub fn state(&self) -> Everything {
         let state = state(self.0);
         let v = state.viewport;
-        let viewport = [v.x, v.y, v.width, v.height];
-        (state.targets, state.depth, viewport, edges(state.scissor))
+        Everything {
+            targets: state.targets,
+            depth: state.depth,
+            viewport: [v.x, v.y, v.width, v.height],
+            scissor: edges(state.scissor),
+            settings: state.settings.clone(),
+        }
     }
 
     /// Whether the depth buffer is in use
     pub fn has_depth_test(&self) -> bool {
-        state(self.0).z_enable != 0
+        state(self.0).settings.render[Z_ENABLE as usize] != 0
+    }
+
+    /// The game tells the device to draw in another way, and leaves it like that. The objects that it takes
+    /// for that belong to nobody but the device afterwards.
+    pub fn change_settings(&self, number: u32) {
+        let desc = SurfaceDesc {
+            width: 8,
+            height: 8,
+            ..Default::default()
+        };
+        let surface = new_object(self.0, true, Kind::Surface(desc));
+        let texture = new_object(self.0, false, Kind::Texture(surface));
+        com(surface).texture = texture;
+        let shader = |version| new_object(self.0, false, Kind::Shader(version, 5));
+        let [vertex_shader, pixel_shader] = [0xfffe_0101, 0xffff_0101].map(shader);
+        let other = |_| new_object(self.0, false, Kind::StateBlock);
+        let [declaration, buffer] = [0, 1].map(other);
+        let constant = [1.0, 2.0, 3.0, number as f32];
+        unsafe {
+            for (state, _) in RENDER_STATES {
+                let value = number + state as u32;
+                call!(device::set_render_state(self.0, state as u32, value));
+            }
+            for (state, _) in SAMPLER_STATES {
+                let value = number + state as u32;
+                call!(device::set_sampler_state(self.0, 0, state as u32, value));
+            }
+            call!(device::set_texture(self.0, 0, texture));
+            call!(device::set_vertex_shader(self.0, vertex_shader));
+            call!(device::set_pixel_shader(self.0, pixel_shader));
+            call!(device::set_pixel_shader_constants(self.0, 0, &constant, 1));
+            call!(device::set_vertex_declaration(self.0, declaration));
+            call!(device::set_stream_source(self.0, 0, buffer, number, number));
+            call!(device::set_stream_source_frequency(self.0, 0, number));
+            for object in [texture, vertex_shader, pixel_shader, declaration, buffer] {
+                call!(unknown::release(object));
+            }
+        }
     }
 
     /// Draws into this part of the screen, as (left, top, width, height)
