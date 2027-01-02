@@ -7,36 +7,62 @@ permissions:
   contents: read
 
 jobs:
-  trial:
-    name: trial (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  front:
+    name: front ${{ matrix.dll }} ${{ matrix.part }}
+    runs-on: windows-2022
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        dll: [new, old]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           targets: i686-pc-windows-msvc
           toolchain: stable
       - name: Set the resolution of the monitor
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-      - name: Everything
+      - name: Who is in front
         shell: bash
         run: |
           set +e
-          cargo build --release --workspace --target i686-pc-windows-msvc 2>&1 | grep -v Compiling | tail -20
-          ls -l target/i686-pc-windows-msvc/release/d3d9.dll
+          cat > watch.ps1 <<'P'
+          Add-Type -TypeDefinition @"
+          using System; using System.Text; using System.Runtime.InteropServices;
+          public struct P { public int x, y; }
+          public static class U {
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
+            [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+            [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+            public static string Name(IntPtr h) { var s = new StringBuilder(200); GetClassName(h, s, 200); uint p; GetWindowThreadProcessId(h, out p); return h.ToString("x") + " " + s + " of " + p; }
+            public static string Now() { var p = new P(); p.x = 451; p.y = 211; return "front: " + Name(GetForegroundWindow()) + " | at 451,211: " + Name(GetAncestor(WindowFromPoint(p), 2)); }
+          }
+          "@
+          $last = ""
+          while ($true) { $now = [U]::Now(); if ($now -ne $last) { "$(Get-Date -Format 'HH:mm:ss.fff') $now"; $last = $now }; Start-Sleep -Milliseconds 20 }
+          P
+          cargo build --release --workspace --target i686-pc-windows-msvc 2>&1 | grep -v Compiling | tail -3
+          mkdir bin; cp target/i686-pc-windows-msvc/release/*.{dll,exe} bin/
+          if [ "${{ matrix.dll }}" = old ]; then
+            git checkout -q origin/master -- src build.rs Cargo.toml Cargo.lock && rm -f src/fsr.rs src/state.rs && cargo build --release --target i686-pc-windows-msvc 2>&1 | tail -2
+            cp target/i686-pc-windows-msvc/release/d3d9.dll bin/
+          fi
+          sed -i 's/CASES + CASES_WITH_FSR/CASES/; s/^TIMEOUT = 60.0/TIMEOUT = 8.0 /' scripts/integration_test.py
+          ls -l bin/d3d9.dll
           echo "testing "
-          python scripts/compile_shaders.py --check
-          export D3D9_BORDERLESS_BIN=target/i686-pc-windows-msvc/release
-          timeout 300 python scripts/integration_test.py "sharp picture" "picture without FSR" "with FSR" "no dep" 2>&1 | tail -60
-          date +%T
-          timeout 900 python scripts/integration_test.py > out.txt 2>&1
-          date +%T
-          grep -c "^OK" out.txt
-          grep -v "^OK" out.txt | tail -60
-          cargo test --target i686-pc-windows-msvc 2>&1 | grep -v "\.\.\. ok$" | tail -30
+          powershell -ExecutionPolicy Bypass -File watch.ps1 > front.txt &
+          sleep 3
+          export D3D9_BORDERLESS_BIN=bin PYTHONUNBUFFERED=1
+          for round in 1 2 3 4; do
+            echo "== round $round"
+            timeout 200 python scripts/integration_test.py "fullscreen device" "windowed device" "mode change" "resolution" "window procedure" "colors" "pure" 2>&1 | while IFS= read -r line; do echo "$(date +%T.%3N) $line"; done | grep "OK\|FAIL\|passed\|monitor"
+          done
+          echo "== who was in front"
+          cat front.txt | head -400
           exit 0
