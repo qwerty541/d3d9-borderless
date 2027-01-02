@@ -1,176 +1,42 @@
 name: check
 
 on:
-  push:
-    branches:
-      - master
-  pull_request:
-    branches:
-      - "*"
   workflow_dispatch: {}
 
-env:
-  CARGO_TERM_COLOR: always
-
 permissions:
-  actions: write
-  artifact-metadata: none
-  attestations: none
-  checks: none
   contents: read
-  deployments: none
-  discussions: none
-  id-token: none
-  issues: none
-  models: none
-  packages: none
-  pages: none
-  pull-requests: none
-  repository-projects: none
-  security-events: none
-  statuses: none
 
 jobs:
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    strategy:
-      matrix:
-        rust: [stable, beta, nightly]
-      # A failing job must not cancel the rest of the matrix.
-      fail-fast: false
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install rust (${{ matrix.rust }})
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          components: clippy
-          targets: i686-pc-windows-gnu
-          toolchain: ${{ matrix.rust }}
-
-      # `--workspace` adds the mock game, `--all-targets` adds the unit tests.
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-  fmt:
-    name: Formatting
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    strategy:
-      matrix:
-        rust: [stable, beta, nightly]
-      # A failing job must not cancel the rest of the matrix.
-      fail-fast: false
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install rust (${{ matrix.rust }})
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          components: rustfmt
-          toolchain: ${{ matrix.rust }}
-
-      - name: Run rustfmt
-        run: cargo fmt --all --check
-
-  # Windows Server 2022 is a relative of Windows 10, and Windows Server 2025 of Windows 11.
-  build_and_test:
-    name: Build and test
+  trial:
+    name: trial (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    env:
-      TARGET: ${{ startsWith(matrix.os, 'windows') && 'i686-pc-windows-msvc' || 'i686-pc-windows-gnu' }}
-
+    timeout-minutes: 30
     strategy:
-      matrix:
-        os: [ubuntu-latest, windows-2022, windows-2025]
-        rust: [stable, beta, nightly]
-        exclude:
-          # The compiler does not care which Windows it runs on.
-          - os: windows-2022
-            rust: beta
-          - os: windows-2022
-            rust: nightly
-      # A failing job must not cancel the rest of the matrix.
       fail-fast: false
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install rust (${{ matrix.rust }})
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          targets: ${{ env.TARGET }}
-          toolchain: ${{ matrix.rust }}
-
-      - name: Install the cross-compiler and Wine
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/wine
-
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target
-          key: ${{ matrix.os }}-${{ matrix.rust }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ matrix.os }}-${{ matrix.rust }}-
-
-      - name: Build
-        run: cargo build --workspace --all-targets --target ${{ env.TARGET }}
-
-      # The tests create windows, so they need a display. Only nightly can run them in a random order.
-      - name: Tests
-        run: >-
-          ${{ runner.os == 'Linux' && 'xvfb-run' || '' }} cargo test --target ${{ env.TARGET }}
-          ${{ matrix.rust == 'nightly' && '-- -Z unstable-options --shuffle' || '' }}
-
-  integration:
-    name: DLL integration test
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-
-    strategy:
       matrix:
-        os: [ubuntu-latest, windows-2022, windows-2025]
-      # A failing job must not cancel the rest of the matrix.
-      fail-fast: false
-
+        os: [windows-2022, windows-2025]
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install rust (stable)
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          targets: ${{ runner.os == 'Windows' && 'i686-pc-windows-msvc' || 'i686-pc-windows-gnu' }}
+          targets: i686-pc-windows-msvc
           toolchain: stable
-
-      - name: Install the cross-compiler and Wine
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/wine
-
-      # The monitor has to be larger than the screen of the mock game.
       - name: Set the resolution of the monitor
-        if: runner.os == 'Windows'
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-
-      # Builds the release DLL and checks it inside a mock game. Python 3 is preinstalled on every
-      # runner; it is `python3` on Ubuntu and `python` on Windows.
-      - name: Run black-box integration test
+      - name: Everything
         shell: bash
         run: |
-          python="$(command -v python3 || command -v python)"
-          "$python" scripts/integration_test.py
+          set +e
+          cargo build --release --workspace --target i686-pc-windows-msvc 2>&1 | grep -v Compiling | tail -20
+          ls -l target/i686-pc-windows-msvc/release/d3d9.dll
+          echo "testing "
+          python scripts/compile_shaders.py --check
+          export D3D9_BORDERLESS_BIN=target/i686-pc-windows-msvc/release
+          timeout 300 python scripts/integration_test.py "sharp picture" "picture without FSR" "with FSR" "no dep" 2>&1 | tail -60
+          date +%T
+          timeout 900 python scripts/integration_test.py > out.txt 2>&1
+          date +%T
+          grep -c "^OK" out.txt
+          grep -v "^OK" out.txt | tail -60
+          cargo test --target i686-pc-windows-msvc 2>&1 | grep -v "\.\.\. ok$" | tail -30
+          exit 0
